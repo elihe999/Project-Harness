@@ -392,6 +392,8 @@ const el = {
   confirmCancel: $('confirm-cancel'),
   confirmOk: $('confirm-ok'),
   sectionTabs: $('section-tabs'),
+  itemsCount: $('items-count'),
+  testCount: $('test-count'),
   itemsToolbar: $('items-toolbar'),
   itemsContent: $('items-content'),
   testPage: $('test-page'),
@@ -2642,6 +2644,20 @@ async function exportHandoff(format) {
   }
 }
 
+/** 三个分区页签上的数量角标：工单总数 / 测试（用例 + 计划）总数。资料数量由 renderFiles 维护。 */
+function renderSectionCounts() {
+  const itemTotal = Object.values(state.overallStats || {}).reduce(
+    (sum, n) => sum + (Number(n) || 0),
+    0,
+  );
+  const caseTotal = TEST_CASE_STATUSES.reduce(
+    (sum, status) => sum + (state.caseCounts[status] || 0),
+    0,
+  );
+  el.itemsCount.textContent = String(itemTotal);
+  el.testCount.textContent = String(caseTotal + state.plans.length);
+}
+
 function renderAll() {
   renderSidebar();
   renderPage();
@@ -2655,6 +2671,7 @@ function renderAll() {
   renderDetail();
   renderTests();
   renderFiles();
+  renderSectionCounts();
 }
 
 // ── 渲染：测试 ────────────────────────────────────────────
@@ -3896,8 +3913,10 @@ async function selectProject(projectId) {
   el.filesSearch.value = '';
   saveSetting('last_project', projectId);
   await reloadAndRender();
-  if (state.section === 'tests') await refreshTests();
-  if (state.section === 'files') await refreshFiles();
+  // 三个分区页签的角标要反映当前项目：不管停留在哪个分区，都把资料和测试的数量拉一遍
+  // 只为了角标，失败不应挡住切项目，单独兜住异常
+  await refreshFiles().catch(() => {});
+  await refreshTests().catch(() => {});
 }
 
 async function toggleArchive() {
@@ -5451,6 +5470,9 @@ async function bootstrap() {
   state.project = state.projects.find((project) => project.id === state.projectId) || null;
   if (!exists) state.selectedId = null;
   await reloadAndRender();
+  // 首屏就把资料和测试的数量拉回来，三个分区页签的角标一开始就是准的；失败不挡启动
+  await refreshFiles().catch(() => {});
+  await refreshTests().catch(() => {});
 }
 
 let booted = false;
