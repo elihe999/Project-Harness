@@ -1,0 +1,473 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""数据模型与枚举常量（工单类型、状态、优先级及其界面文案）。
+
+“需求”和“缺陷”并不是写死的两种东西，而是两种**内置的工单类型**：所有工单共用一张表、
+一套字段和一套状态，类型本身存在数据库里（item_types 表），可以按需增加“技术支持”这类
+自定义类型。每个类型自己决定编号前缀、两段正文的标题和四个状态的叫法。
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Dict, List, Optional, Tuple
+
+# 项目状态：进行中 / 已暂停 / 已归档
+PROJECT_STATUSES = ("active", "paused", "archived")
+PROJECT_STATUS_LABELS = {
+    "active": "进行中",
+    "paused": "已暂停",
+    "archived": "已归档",
+}
+
+# 工单状态：所有类型共用这四个取值（存库的永远是英文值），文案由类型自己给
+ITEM_STATUSES = ("todo", "in_progress", "done", "cancelled")
+DEFAULT_STATUS_LABELS = {
+    "todo": "待开始",
+    "in_progress": "进行中",
+    "done": "已完成",
+    "cancelled": "已取消",
+}
+
+# 优先级：高 / 中 / 低
+PRIORITIES = ("high", "medium", "low")
+PRIORITY_LABELS = {"high": "高", "medium": "中", "low": "低"}
+
+# 新建工单时没有指定类型就用它
+DEFAULT_TYPE_KEY = "requirement"
+
+# ── 测试 ────────────────────────────────────────────────────
+# 测试用例是长期资产，被反复执行；工单是一次性任务。所以两者不共用表：
+# 用例库（test_cases + test_case_steps）、计划（test_plans）、执行记录（test_runs）。
+
+# 用例编号前缀：按项目自增，显示成 TC-001
+TEST_CASE_PREFIX = "TC"
+
+# 用例状态：草稿（还没写完）/ 可执行（能拿去排计划）/ 已废弃（不再执行，但留着看历史）
+TEST_CASE_STATUSES = ("draft", "ready", "deprecated")
+TEST_CASE_STATUS_LABELS = {"draft": "草稿", "ready": "可执行", "deprecated": "已废弃"}
+
+# 测试计划状态
+TEST_PLAN_STATUSES = ("pending", "running", "done")
+TEST_PLAN_STATUS_LABELS = {"pending": "未开始", "running": "进行中", "done": "已完成"}
+
+# 一次执行的结果；untested 是加进计划但还没执行的默认值
+TEST_RESULTS = ("untested", "passed", "failed", "blocked", "skipped")
+TEST_RESULT_LABELS = {
+    "untested": "未执行",
+    "passed": "通过",
+    "failed": "失败",
+    "blocked": "阻塞",
+    "skipped": "跳过",
+}
+
+
+@dataclass
+class ItemType:
+    """一种工单类型：需求、缺陷，或者用户自己加的“技术支持”。
+
+    key 是存库的稳定标识（内置类型是 requirement / bug，自定义类型创建时自动生成），
+    name 是界面上显示的名字。prefix 是编号前缀（REQ-001 / BUG-001 / SUP-001）。
+    *_label 为空时回退到 DEFAULT_STATUS_LABELS；detail_title / extra_title 为空时
+    回退到“{name}描述”“{name}结果”。
+    """
+    key: str
+    name: str
+    prefix: str
+    detail_title: str = ""
+    extra_title: str = ""
+    todo_label: str = ""
+    in_progress_label: str = ""
+    done_label: str = ""
+    cancelled_label: str = ""
+    builtin: bool = False
+    position: int = 0
+
+    def label_for(self, status: str) -> str:
+        """某个状态的文案：类型自己没定义就用通用文案。"""
+        custom = {
+            "todo": self.todo_label,
+            "in_progress": self.in_progress_label,
+            "done": self.done_label,
+            "cancelled": self.cancelled_label,
+        }.get(status, "")
+        return custom or DEFAULT_STATUS_LABELS.get(status, status)
+
+    @property
+    def status_labels(self) -> Dict[str, str]:
+        return {status: self.label_for(status) for status in ITEM_STATUSES}
+
+    @property
+    def detail(self) -> str:
+        """第一段正文的标题：需求描述 / 缺陷描述 / 技术支持描述。"""
+        return self.detail_title or f"{self.name}描述"
+
+    @property
+    def extra(self) -> str:
+        """第二段正文的标题：验收标准 / 期望结果 / 处理结果。"""
+        return self.extra_title or f"{self.name}结果"
+
+
+# 内置的两种类型：新建数据库时写进 item_types 表，之后的修改（改名、改前缀、改文案）
+# 都按普通类型处理，只是不允许删除
+BUILTIN_TYPES = (
+    ItemType(
+        key="requirement", name="需求", prefix="REQ",
+        detail_title="需求描述", extra_title="验收标准",
+        todo_label="待开始", in_progress_label="进行中",
+        done_label="已完成", cancelled_label="已取消",
+        builtin=True, position=0,
+    ),
+    ItemType(
+        key="bug", name="缺陷", prefix="BUG",
+        detail_title="缺陷描述", extra_title="期望结果",
+        todo_label="待处理", in_progress_label="修复中",
+        done_label="已修复", cancelled_label="已取消",
+        builtin=True, position=1,
+    ),
+)
+
+
+@dataclass
+class Project:
+    """一个 vibecoding 项目。
+
+    total / done / cancelled 是列表查询时附带的工单统计（所有类型合计的总数 / 已完成数 /
+    已取消数），不落库；未完成数 = total - done - cancelled。
+    """
+    id: str
+    name: str
+    description: str = ""
+    status: str = "active"
+    path: str = ""
+    created_at: str = ""
+    updated_at: str = ""
+    archived_at: str = ""
+    total: int = 0
+    done: int = 0
+    cancelled: int = 0
+
+    @property
+    def status_label(self) -> str:
+        return PROJECT_STATUS_LABELS.get(self.status, self.status)
+
+
+@dataclass
+class WorkItem:
+    """项目下的一条工单：需求、缺陷或自定义类型，用 type 区分。
+
+    number 是项目内、同一个类型里的自增编号，配合类型的前缀展示与引用（REQ-001 / SUP-003）。
+    outcome 是第二段正文，标题由类型决定（验收标准 / 期望结果 / 处理结果）。
+    start_at / end_at 是用户填写的起止日期（YYYY-MM-DD），空串表示没填。
+    item_type 是读取时一并带出来的类型定义（不是 work_items 表的列），用于算编号前缀和文案。
+    """
+    id: str
+    project_id: str
+    number: int
+    title: str
+    description: str = ""
+    outcome: str = ""
+    status: str = "todo"
+    priority: str = "medium"
+    created_at: str = ""
+    updated_at: str = ""
+    type: str = DEFAULT_TYPE_KEY
+    start_at: str = ""
+    end_at: str = ""
+    iteration_id: str = ""
+    parent_id: str = ""
+    item_type: Optional[ItemType] = None
+
+    @property
+    def ref(self) -> str:
+        prefix = self.item_type.prefix if self.item_type else self.type.upper()
+        return f"{prefix}-{self.number:03d}"
+
+    @property
+    def type_name(self) -> str:
+        return self.item_type.name if self.item_type else self.type
+
+    @property
+    def status_label(self) -> str:
+        if self.item_type is None:
+            return DEFAULT_STATUS_LABELS.get(self.status, self.status)
+        return self.item_type.label_for(self.status)
+
+    @property
+    def priority_label(self) -> str:
+        return PRIORITY_LABELS.get(self.priority, self.priority)
+
+    @property
+    def detail_titles(self) -> Tuple[str, str]:
+        """(第一段的标题, 第二段的标题)，随工单类型变化。"""
+        if self.item_type is None:
+            return ("描述", "结果")
+        return (self.item_type.detail, self.item_type.extra)
+
+
+@dataclass
+class TestStep:
+    """用例里的一步：做什么（action），应该看到什么（expected）。position 从 1 开始。"""
+    position: int
+    action: str = ""
+    expected: str = ""
+
+
+@dataclass
+class TestCase:
+    """一条测试用例：前置条件 + 若干结构化的步骤。
+
+    number 是项目内的自增编号，显示成 TC-001。steps 只在读取时带出来，写入时整组替换。
+    """
+    id: str
+    project_id: str
+    number: int
+    title: str
+    precondition: str = ""
+    priority: str = "medium"
+    status: str = "ready"
+    created_at: str = ""
+    updated_at: str = ""
+    steps: List[TestStep] = field(default_factory=list)
+
+    @property
+    def ref(self) -> str:
+        return f"{TEST_CASE_PREFIX}-{self.number:03d}"
+
+    @property
+    def status_label(self) -> str:
+        return TEST_CASE_STATUS_LABELS.get(self.status, self.status)
+
+    @property
+    def priority_label(self) -> str:
+        return PRIORITY_LABELS.get(self.priority, self.priority)
+
+
+@dataclass
+class TestPlan:
+    """一次测试计划：挑一批用例来执行。
+
+    total / passed / failed / blocked / skipped / untested 是列表查询时附带的执行统计，
+    不落库。
+    """
+    id: str
+    project_id: str
+    name: str
+    description: str = ""
+    status: str = "pending"
+    start_at: str = ""
+    end_at: str = ""
+    created_at: str = ""
+    updated_at: str = ""
+    total: int = 0
+    passed: int = 0
+    failed: int = 0
+    blocked: int = 0
+    skipped: int = 0
+    untested: int = 0
+
+    @property
+    def status_label(self) -> str:
+        return TEST_PLAN_STATUS_LABELS.get(self.status, self.status)
+
+    @property
+    def executed(self) -> int:
+        """已经给过结果的数量：通过 + 失败 + 阻塞 + 跳过。"""
+        return self.passed + self.failed + self.blocked + self.skipped
+
+
+@dataclass
+class TestRun:
+    """计划里的一条执行记录：某个用例在这次计划里的结果。
+
+    case_ref / case_title / case_priority / case_status 与 bug_ref 都是读取时带出来的
+    （不是 test_runs 表的列），省得界面层再查一次；bug_item_id 指向执行失败时提的缺陷。
+    """
+    id: str
+    plan_id: str
+    case_id: str
+    result: str = "untested"
+    note: str = ""
+    bug_item_id: str = ""
+    executed_at: str = ""
+    case_ref: str = ""
+    case_title: str = ""
+    case_priority: str = "medium"
+    case_status: str = "ready"
+    bug_ref: str = ""
+
+    @property
+    def result_label(self) -> str:
+        return TEST_RESULT_LABELS.get(self.result, self.result)
+
+    @property
+    def case_priority_label(self) -> str:
+        return PRIORITY_LABELS.get(self.case_priority, self.case_priority)
+
+
+@dataclass
+class ProjectFile:
+    """项目关联的一份本机资料（一次性快照，只存路径引用，不复制文件内容）。
+
+    path 是本机绝对路径，用于打开与存在性检测；vpath 是软件内的虚拟相对路径，
+    形如「设计稿/v1/Logo.png」，父目录段即虚拟文件夹（不单独落库），最后一段即显示名。
+    资料只挂在项目下，不关联单条工单；size 是添加时的字节快照，
+    missing 等实时状态由桥接层计算，不落库。
+    """
+    id: str
+    project_id: str
+    path: str
+    vpath: str
+    note: str = ""
+    size: int = 0
+    created_at: str = ""
+    updated_at: str = ""
+
+
+# ── 闭环：验收与交接 ────────────────────────────────────────
+
+# 运行记录的两种类型：交接包导出 / 验收命令执行；只追加、不修改
+ITEM_RUN_KINDS = ("handoff", "verify")
+ITEM_RUN_KIND_LABELS = {"handoff": "交接包导出", "verify": "验收执行"}
+
+# 验收命令最近一次结果；空串表示还没跑过
+VERIFICATION_RESULTS = ("", "passed", "failed", "timeout")
+VERIFICATION_RESULT_LABELS = {
+    "": "未执行",
+    "passed": "通过",
+    "failed": "失败",
+    "timeout": "超时",
+}
+
+
+@dataclass
+class ItemVerification:
+    """工单上配置的一条验收命令及其最近一次执行结果。
+
+    command 为空表示未配置；runner 是运行器来源说明（如 .venv、PATH），由执行层探测后回填。
+    last_result 取 VERIFICATION_RESULTS，last_run_at 为最近一次执行时间。
+    """
+    item_id: str
+    command: str = ""
+    runner: str = ""
+    last_result: str = ""
+    last_run_at: str = ""
+
+    @property
+    def last_result_label(self) -> str:
+        return VERIFICATION_RESULT_LABELS.get(self.last_result, self.last_result)
+
+
+@dataclass
+class ItemRun:
+    """工单的一条只读运行记录：交接包导出或验收执行，append-only。
+
+    snapshot 是交接包摘要或命令输出摘要（已截断），result 对 verify 是
+    passed/failed/timeout，对 handoff 固定为空串。
+    """
+    id: str
+    item_id: str
+    kind: str
+    snapshot: str = ""
+    result: str = ""
+    elapsed_ms: int = 0
+    created_at: str = ""
+
+    @property
+    def kind_label(self) -> str:
+        return ITEM_RUN_KIND_LABELS.get(self.kind, self.kind)
+
+    @property
+    def result_label(self) -> str:
+        return VERIFICATION_RESULT_LABELS.get(self.result, self.result)
+
+
+@dataclass
+class WorkItemCase:
+    """工单与测试用例的关联摘要：只带展示用字段，不复制用例内容。"""
+    item_id: str
+    case_id: str
+    case_ref: str = ""
+    case_title: str = ""
+    case_status: str = "ready"
+    case_priority: str = "medium"
+    created_at: str = ""
+
+    @property
+    def case_status_label(self) -> str:
+        return TEST_CASE_STATUS_LABELS.get(self.case_status, self.case_status)
+
+    @property
+    def case_priority_label(self) -> str:
+        return PRIORITY_LABELS.get(self.case_priority, self.case_priority)
+
+
+
+# ── P1：迭代 / 依赖 / 活动流 ─────────────────────────────────
+
+# 时间盒类型：迭代（固定节奏）/ 里程碑（达成节点）
+ITERATION_KINDS = ("iteration", "milestone")
+ITERATION_KIND_LABELS = {"iteration": "迭代", "milestone": "里程碑"}
+
+# 工单关系：A 阻塞 B 表示 B 要等 A；关联 / 重复是弱关系
+LINK_RELATIONS = ("blocks", "relates", "duplicates")
+LINK_RELATION_LABELS = {"blocks": "阻塞", "relates": "关联", "duplicates": "重复"}
+
+# 活动流跟踪的字段（状态 / 优先级 / 两段正文）
+ACTIVITY_FIELDS = ("status", "priority", "description", "outcome")
+ACTIVITY_FIELD_LABELS = {
+    "status": "状态",
+    "priority": "优先级",
+    "description": "描述",
+    "outcome": "结果",
+}
+
+
+@dataclass
+class Iteration:
+    """项目下的时间盒：迭代或里程碑。删除时工单保留、归属清空。"""
+    id: str
+    project_id: str
+    name: str
+    kind: str = "iteration"
+    start_at: str = ""
+    end_at: str = ""
+    created_at: str = ""
+    updated_at: str = ""
+
+    @property
+    def kind_label(self) -> str:
+        return ITERATION_KIND_LABELS.get(self.kind, self.kind)
+
+
+@dataclass
+class ItemLink:
+    """工单间关系摘要；from/to 侧的 ref 与 title 是联表带出的展示字段。"""
+    id: str
+    project_id: str
+    from_item_id: str
+    to_item_id: str
+    relation: str = "blocks"
+    created_at: str = ""
+    from_ref: str = ""
+    from_title: str = ""
+    to_ref: str = ""
+    to_title: str = ""
+
+    @property
+    def relation_label(self) -> str:
+        return LINK_RELATION_LABELS.get(self.relation, self.relation)
+
+
+@dataclass
+class Activity:
+    """工单变更记录：只追加，不提供编辑或删除。"""
+    id: str
+    item_id: str
+    field: str
+    before: str = ""
+    after: str = ""
+    created_at: str = ""
+
+    @property
+    def field_label(self) -> str:
+        return ACTIVITY_FIELD_LABELS.get(self.field, self.field)

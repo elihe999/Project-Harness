@@ -1,0 +1,415 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""导出：把项目 / 工单渲染为 Markdown 文档，或可直接交给编码 Agent 的提示词。
+
+工单按类型分组渲染：每一个有工单的类型各占一份清单和一段详情，标题、编号前缀、状态文案
+都取自类型定义，所以以后加一个“技术支持”类型不用改这里。
+
+本模块只负责生成文本，不接触界面与文件系统，便于单独测试。
+"""
+from __future__ import annotations
+
+from typing import Dict, Iterable, List, Tuple
+
+from .models import (
+    ITEM_STATUSES,
+    TEST_CASE_STATUSES,
+    TEST_CASE_STATUS_LABELS,
+    ItemType,
+    Project,
+    TestCase,
+    TestPlan,
+    TestRun,
+    WorkItem,
+)
+
+_EMPTY = "（暂无）"
+
+# 一份文档里的一组：类型定义、它下面的工单、这些工单的状态统计
+Section = Tuple[ItemType, List[WorkItem], Dict[str, int]]
+
+
+def _one_line(text: str) -> str:
+    """压成单行并转义竖线，用作 Markdown 表格单元格。"""
+    return " ".join(text.split()).replace("|", "\\|")
+
+
+def _schedule(item: WorkItem) -> str:
+    """起止日期那一行；两个日期都没填时返回空串（文档里不出现这一行）。"""
+    if not item.start_at and not item.end_at:
+        return ""
+    return f"开始：{item.start_at or _EMPTY}　|　结束：{item.end_at or _EMPTY}"
+
+
+def _summary(item_type: ItemType, stats: Dict[str, int]) -> str:
+    return "　|　".join(
+        f"{item_type.label_for(status)} {stats.get(status, 0)}" for status in ITEM_STATUSES
+    )
+
+
+def _list_table(items: List[WorkItem], heading: str, column: str) -> List[str]:
+    """清单表格：heading 是小节标题，column 是第二列的名称（需求 / 缺陷 / 技术支持）。"""
+    lines = [f"## {heading}", "", f"| 编号 | {column} | 状态 | 优先级 |", "| --- | --- | --- | --- |"]
+    for item in items:
+        lines.append(
+            f"| {item.ref} | {_one_line(item.title)} | {item.status_label} | {item.priority_label} |"
+        )
+    return lines
+
+
+def _detail_block(item: WorkItem) -> List[str]:
+    """项目文档里一条工单的详情。"""
+    detail_title, extra_title = item.detail_titles
+    lines = [f"### {item.ref} {item.title}", ""]
+    schedule = _schedule(item)
+    if schedule:
+        lines += [schedule, ""]
+    lines += [
+        f"**{detail_title}**",
+        "",
+        item.description or _EMPTY,
+        "",
+        f"**{extra_title}**",
+        "",
+        item.outcome or _EMPTY,
+        "",
+    ]
+    return lines
+
+
+def item_markdown(project: Project, item: WorkItem) -> str:
+    """单条工单的 Markdown 文档。"""
+    detail_title, extra_title = item.detail_titles
+    lines = [
+        f"# {item.ref} {item.title}",
+        "",
+        f"> 项目：{project.name}　|　类型：{item.type_name}　|　状态：{item.status_label}"
+        f"　|　优先级：{item.priority_label}",
+        ">",
+    ]
+    schedule = _schedule(item)
+    if schedule:
+        lines.append(f"> {schedule}")
+    lines += [
+        f"> 创建：{item.created_at}　|　更新：{item.updated_at}",
+        "",
+        f"## {detail_title}",
+        "",
+        item.description or _EMPTY,
+        "",
+        f"## {extra_title}",
+        "",
+        item.outcome or _EMPTY,
+        "",
+    ]
+    return "\n".join(lines)
+
+
+def project_markdown(project: Project, sections: Iterable[Section]) -> str:
+    """整个项目的文档：概览、每种类型的清单表格、逐条详情。
+
+    sections 是按类型分好组的数据；没有工单的类型可以不放进来（只传了类型和空列表时，
+    文档里会出现一张空表，用于“这个项目还没有工单”的场景）。
+    """
+    sections = [(item_type, list(items), stats or {}) for item_type, items, stats in sections]
+    lines = [
+        f"# {project.name} · 工单文档",
+        "",
+        f"> 状态：{project.status_label}　|　创建：{project.created_at}　|　更新：{project.updated_at}",
+        ">",
+    ]
+    if sections:
+        for item_type, items, stats in sections:
+            lines.append(f"> {item_type.name}共 {len(items)} 条　|　{_summary(item_type, stats)}")
+    else:
+        lines.append("> 暂无工单")
+    lines.append("")
+    if project.description:
+        lines += [project.description, ""]
+    for index, (item_type, items, _stats) in enumerate(sections):
+        if index:
+            lines.append("")
+        lines += _list_table(items, f"{item_type.name}清单", item_type.name)
+    for item_type, items, _stats in sections:
+        lines += ["", f"## {item_type.name}详情", ""]
+        for item in items:
+            lines += _detail_block(item)
+    return "\n".join(lines)
+
+
+def item_prompt(project: Project, item: WorkItem) -> str:
+    """把单条工单包装成提示词，粘贴给编码 Agent 即可直接开工。"""
+    detail_title, extra_title = item.detail_titles
+    type_name = item.type_name
+    if item.type == "bug":
+        lead = f"请修复项目「{project.name}」的以下{type_name}。"
+        steps = [
+            f"1. 先简要说明你对{type_name}的理解和修复方案，再开始编码。",
+            "2. 如果描述有歧义或缺少必要信息（复现步骤、环境等），先列出需要我确认的问题。",
+            "3. 完成后说明问题的原因，并说明怎样验证已经修复。",
+        ]
+    elif item.type == "requirement":
+        lead = f"请为项目「{project.name}」实现以下需求。"
+        steps = [
+            "1. 先简要说明你对需求的理解和实现方案，再开始编码。",
+            "2. 如果需求有歧义或缺少必要信息，先列出需要我确认的问题。",
+            f"3. 完成后逐条核对{extra_title}，说明每一条是如何满足的。",
+        ]
+    else:
+        # 自定义类型（比如技术支持）没有专门的措辞，用一套通用的说法
+        lead = f"请处理项目「{project.name}」的以下{type_name}。"
+        steps = [
+            f"1. 先简要说明你对这条{type_name}的理解和处理方案，再开始动手。",
+            "2. 如果描述有歧义或缺少必要信息，先列出需要我确认的问题。",
+            f"3. 完成后逐条对照{extra_title}，说明每一条是怎样满足的。",
+        ]
+    return "\n".join([
+        lead,
+        "",
+        f"## {item.ref}：{item.title}",
+        "",
+        f"优先级：{item.priority_label}",
+        "",
+        f"### {detail_title}",
+        "",
+        item.description or _EMPTY,
+        "",
+        f"### {extra_title}",
+        "",
+        item.outcome or _EMPTY,
+        "",
+        "### 工作方式",
+        "",
+        *steps,
+        "",
+    ])
+
+
+# ── 测试 ────────────────────────────────────────────────────
+
+
+
+def _case_summary(cases: List[TestCase]) -> str:
+    return "　|　".join(
+        f"{TEST_CASE_STATUS_LABELS[status]} {sum(1 for case in cases if case.status == status)}"
+        for status in TEST_CASE_STATUSES
+    )
+
+
+def _steps_table(case: TestCase) -> List[str]:
+    if not case.steps:
+        return [_EMPTY, ""]
+    lines = ["| # | 操作 | 预期结果 |", "| --- | --- | --- |"]
+    for step in case.steps:
+        lines.append(
+            f"| {step.position} | {_one_line(step.action) or _EMPTY} | {_one_line(step.expected) or _EMPTY} |"
+        )
+    return lines
+
+
+def test_case_markdown(project: Project, case: TestCase) -> str:
+    """单条用例的 Markdown（也可以直接拿去当手工执行的脚本）。"""
+    lines = [
+        f"# {case.ref} {case.title}",
+        "",
+        f"> 项目：{project.name}　|　优先级：{case.priority_label}　|　状态：{case.status_label}",
+        f"> 创建：{case.created_at}　|　更新：{case.updated_at}",
+        "",
+        "## 前置条件",
+        "",
+        case.precondition or _EMPTY,
+        "",
+        "## 步骤",
+        "",
+        *_steps_table(case),
+        "",
+    ]
+    return "\n".join(lines)
+
+
+def test_cases_markdown(project: Project, cases: List[TestCase]) -> str:
+    """整个用例库的文档：概览、清单、逐条的前置条件与步骤。"""
+    cases = list(cases)
+    lines = [
+        f"# {project.name} · 测试用例",
+        "",
+        f"> 用例共 {len(cases)} 条",
+    ]
+    if cases:
+        lines.append(f"> {_case_summary(cases)}")
+    lines.append("")
+    if project.description:
+        lines += [project.description, ""]
+    lines += ["## 用例清单", "", "| 编号 | 用例 | 优先级 | 状态 | 步骤 |", "| --- | --- | --- | --- | --- |"]
+    for case in cases:
+        lines.append(
+            f"| {case.ref} | {_one_line(case.title)} | {case.priority_label} | "
+            f"{case.status_label} | {len(case.steps)} |"
+        )
+    lines += ["", "## 用例详情", ""]
+    for case in cases:
+        lines += [
+            f"### {case.ref} {case.title}",
+            "",
+            f"> 优先级：{case.priority_label}　|　状态：{case.status_label}",
+            "",
+            "**前置条件**",
+            "",
+            case.precondition or _EMPTY,
+            "",
+            "**步骤**",
+            "",
+            *_steps_table(case),
+            "",
+        ]
+    return "\n".join(lines)
+
+
+def test_plan_markdown(project: Project, plan: TestPlan, runs: List[TestRun]) -> str:
+    """一次测试计划的执行报告：进度、结果表、失败记录（备注与提的缺陷）。"""
+    runs = list(runs)
+    lines = [
+        f"# {project.name} · 测试计划「{plan.name}」",
+        "",
+        f"> 状态：{plan.status_label}　|　创建：{plan.created_at}　|　更新：{plan.updated_at}",
+    ]
+    if plan.start_at or plan.end_at:
+        lines.append(f"> 起止：{plan.start_at or _EMPTY} ~ {plan.end_at or _EMPTY}")
+    lines += [
+        f"> 共 {len(runs)} 条　|　通过 {sum(1 for run in runs if run.result == 'passed')}"
+        f"　|　失败 {sum(1 for run in runs if run.result == 'failed')}"
+        f"　|　阻塞 {sum(1 for run in runs if run.result == 'blocked')}"
+        f"　|　跳过 {sum(1 for run in runs if run.result == 'skipped')}"
+        f"　|　未执行 {sum(1 for run in runs if run.result == 'untested')}",
+        "",
+    ]
+    if plan.description:
+        lines += [plan.description, ""]
+    lines += [
+        "## 执行结果",
+        "",
+        "| 编号 | 用例 | 结果 | 缺陷 | 备注 |",
+        "| --- | --- | --- | --- | --- |",
+    ]
+    for run in runs:
+        lines.append(
+            f"| {run.case_ref} | {_one_line(run.case_title)} | {run.result_label} | "
+            f"{run.bug_ref or '—'} | {_one_line(run.note) or '—'} |"
+        )
+    failed = [run for run in runs if run.result == "failed"]
+    if failed:
+        lines += ["", "## 失败记录", ""]
+        for run in failed:
+            lines.append(f"- **{run.case_ref} {run.case_title}**：{_one_line(run.note) or _EMPTY}"
+                         + (f"（已提缺陷 {run.bug_ref}）" if run.bug_ref else ""))
+        lines.append("")
+    return "\n".join(lines)
+
+
+# ── 交接包：把一条工单连同关联用例、资料、验收命令打包给编码 Agent ──
+
+# 回填清单：Agent 做完后该回来补什么
+HANDOFF_CHECKLIST = (
+    "逐条核对第二段正文（验收标准 / 期望结果），写明每条是怎样满足的",
+    "让覆盖用例全部通过，并在测试计划里记录结果",
+    "执行验收命令，确认最近一次结果为通过",
+    "把工单状态改为「已完成」",
+    "补上关键决策、未决问题与后续可改进点",
+)
+
+
+def _case_block(case: Dict) -> List[str]:
+    lines = [f"### {case['ref']} {case['title']}", ""]
+    lines.append(f"> 状态：{case['status_label']}　|　优先级：{case['priority_label']}")
+    lines.append("")
+    steps = case.get("steps") or []
+    if steps:
+        lines += ["| # | 操作 | 预期结果 |", "| --- | --- | --- |"]
+        for step in steps:
+            lines.append(
+                f"| {step['position']} | {_one_line(step['action']) or _EMPTY} | "
+                f"{_one_line(step['expected']) or _EMPTY} |"
+            )
+    else:
+        lines.append(_EMPTY)
+    return lines
+
+
+def handoff_markdown(project: Project, item: WorkItem, payload: Dict) -> str:
+    """结构化交接包的 Markdown 形态；payload 由桥接层组装（用例 / 资料 / 验收命令）。"""
+    detail_title, extra_title = item.detail_titles
+    lines = [
+        f"# {item.ref} {item.title}",
+        "",
+        f"> 项目：{project.name}　|　类型：{item.type_name}　|　状态：{item.status_label}"
+        f"　|　优先级：{item.priority_label}",
+        f"> 项目路径：{payload.get('project_path') or _EMPTY}",
+        f"> 创建：{item.created_at}　|　更新：{item.updated_at}",
+        "",
+        f"## {detail_title}",
+        "",
+        item.description or _EMPTY,
+        "",
+        f"## {extra_title}",
+        "",
+        item.outcome or _EMPTY,
+        "",
+        "## 覆盖用例",
+        "",
+    ]
+    cases = payload.get("cases") or []
+    if cases:
+        for case in cases:
+            lines += _case_block(case) + [""]
+    else:
+        lines += [_EMPTY, ""]
+    lines += ["## 关联资料", ""]
+    files = payload.get("files") or []
+    if files:
+        for entry in files:
+            flag = "（文件已移动）" if entry.get("missing") else ""
+            lines.append(f"- `{entry['vpath']}`{flag}　→　{entry['path']}")
+    else:
+        lines.append(_EMPTY)
+    lines += ["", "## 验收命令", ""]
+    command = (payload.get("verification") or {}).get("command") or ""
+    if command:
+        last = (payload.get("verification") or {}).get("last_result_label") or "未执行"
+        lines += [f"```", command, "```", f"最近结果：{last}", ""]
+    else:
+        lines += [_EMPTY, ""]
+    lines += ["## 回填清单", ""]
+    for index, text in enumerate(HANDOFF_CHECKLIST, 1):
+        lines.append(f"{index}. {text}")
+    lines.append("")
+    return "\n".join(lines)
+
+
+def handoff_json(project: Project, item: WorkItem, payload: Dict) -> Dict:
+    """结构化交接包的机器可读形态，与 handoff_markdown 同源同义。"""
+    detail_title, extra_title = item.detail_titles
+    return {
+        "ref": item.ref,
+        "title": item.title,
+        "type": item.type,
+        "type_name": item.type_name,
+        "status": item.status,
+        "status_label": item.status_label,
+        "priority": item.priority,
+        "priority_label": item.priority_label,
+        "detail_title": detail_title,
+        "description": item.description,
+        "extra_title": extra_title,
+        "outcome": item.outcome,
+        "created_at": item.created_at,
+        "updated_at": item.updated_at,
+        "project": {
+            "id": project.id,
+            "name": project.name,
+            "path": payload.get("project_path") or "",
+        },
+        "cases": payload.get("cases") or [],
+        "files": payload.get("files") or [],
+        "verification": payload.get("verification") or {},
+        "checklist": list(HANDOFF_CHECKLIST),
+    }

@@ -1,0 +1,30 @@
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/
+
+# 测试跑出来的临时假库（tempfile.mkdtemp 落在项目根）
+tmp*/
+
+# 根目录下的测试/调试残留
+_probe.txt
+_write_test.txt
+gui_err.txt
+gui_out.txt
+gui_tail.txt
+_check_html.py
+_check_ids.py
+
+# ai
+.security/
+.zcode/
+.workbuddy/
+.workbuddy-ai/
+.artcode/
+openspec/
+.arts
+.claude/
+.cursor/
+.codeartsdoer/
+.idea
+.vscode/

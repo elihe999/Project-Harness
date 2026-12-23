@@ -1,0 +1,1372 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""数据层的单元测试：表结构、校验、编号、级联删除、旧库迁移。"""
+import base64
+import sqlite3
+import tempfile
+import threading
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from project_harness.models import DEFAULT_STATUS_LABELS
+from project_harness.storage import (
+    DuplicateNameError,
+    NotFoundError,
+    Store,
+    ValidationError,
+)
+
+
+def table_names(db_path):
+    conn = sqlite3.connect(str(db_path))
+    try:
+        return {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+    finally:
+        conn.close()
+
+
+def scalar(db_path, sql, params=()):
+    conn = sqlite3.connect(str(db_path))
+    try:
+        return conn.execute(sql, params).fetchone()[0]
+    finally:
+        conn.close()
+
+
+def execute(db_path, statement, params=()):
+    conn = sqlite3.connect(str(db_path))
+    try:
+        conn.execute(statement, params)
+        conn.commit()
+    finally:
+        conn.close()
+
+
+LEGACY_SCHEMA = """
+CREATE TABLE projects (
+    id          TEXT PRIMARY KEY,
+    name        TEXT NOT NULL UNIQUE,
+    description TEXT NOT NULL DEFAULT '',
+    status      TEXT NOT NULL DEFAULT 'active',
+    path        TEXT NOT NULL DEFAULT '',
+    created_at  TEXT NOT NULL,
+    updated_at  TEXT NOT NULL
+);
+CREATE TABLE requirements (
+    id          TEXT PRIMARY KEY,
+    project_id  TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    kind        TEXT NOT NULL DEFAULT 'requirement',
+    number      INTEGER NOT NULL,
+    title       TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    acceptance  TEXT NOT NULL DEFAULT '',
+    status      TEXT NOT NULL DEFAULT 'todo',
+    priority    TEXT NOT NULL DEFAULT 'medium',
+    start_at    TEXT NOT NULL DEFAULT '',
+    end_at      TEXT NOT NULL DEFAULT '',
+    created_at  TEXT NOT NULL,
+    updated_at  TEXT NOT NULL,
+    UNIQUE (project_id, kind, number)
+);
+CREATE TABLE settings (
+    key         TEXT PRIMARY KEY,
+    value       TEXT NOT NULL
+);
+"""
+
+
+class StoreTestCase(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name)
+        self.db_path = self.tmp / "test.db"
+        self.store = Store(self.db_path)
+        self.addCleanup(self.store.close)
+
+
+class StoreSchemaTestCase(StoreTestCase):
+    def test_tables(self):
+        names = table_names(self.db_path)
+        self.assertTrue({"projects", "item_types", "work_items", "settings"} <= names)
+        # 需求和缺陷共用一张表，不再有各自的表
+        self.assertNotIn("requirements", names)
+
+    def test_work_items_table_keeps_the_columns_we_query(self):
+        conn = sqlite3.connect(str(self.db_path))
+        try:
+            columns = {row[1] for row in conn.execute("PRAGMA table_info(work_items)")}
+            ddl = conn.execute(
+                "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'work_items'"
+            ).fetchone()[0]
+        finally:
+            conn.close()
+        expected = {
+            "id", "project_id", "type", "number", "title", "description", "outcome",
+            "status", "priority", "start_at", "end_at", "created_at", "updated_at",
+            "iteration_id", "parent_id",
+        }
+        self.assertEqual(columns, expected)
+        self.assertIn("UNIQUE (project_id, type, number)", ddl)  # 编号只在同一个类型里不重复
+        self.assertIn("ON DELETE CASCADE", ddl)
+
+    def test_builtin_types_are_seeded(self):
+        types = self.store.list_item_types()
+        self.assertEqual([t.key for t in types], ["requirement", "bug"])
+        self.assertEqual([t.name for t in types], ["需求", "缺陷"])
+        self.assertEqual([t.prefix for t in types], ["REQ", "BUG"])
+        self.assertEqual([t.builtin for t in types], [True, True])
+        self.assertEqual([t.position for t in types], [0, 1])
+
+    def test_builtin_types_have_their_wording(self):
+        requirement, bug = self.store.list_item_types()
+        self.assertEqual((requirement.detail, requirement.extra), ("需求描述", "验收标准"))
+        self.assertEqual((bug.detail, bug.extra), ("缺陷描述", "期望结果"))
+        self.assertEqual(bug.label_for("in_progress"), "修复中")
+        self.assertEqual(bug.label_for("done"), "已修复")
+        self.assertEqual(requirement.label_for("todo"), "待开始")
+
+    def test_builtin_types_are_not_reset_when_reopened(self):
+        self.store.update_item_type("bug", name="Bug", prefix="FIX")
+        self.store.close()
+        with Store(self.db_path) as store:
+            self.assertEqual(store.list_item_types()[1].name, "Bug")
+            self.assertEqual(store.list_item_types()[1].prefix, "FIX")
+
+    def test_foreign_key_enforcement_is_on(self):
+        conn = sqlite3.connect(str(self.db_path))
+        conn.execute("PRAGMA foreign_keys = ON")
+        try:
+            with self.assertRaises(sqlite3.IntegrityError):
+                conn.execute(
+                    "INSERT INTO work_items (id, project_id, type, number, title, created_at, "
+                    "updated_at) VALUES ('x', 'nope', 'requirement', 1, 't', '', '')"
+                )
+        finally:
+            conn.close()
+
+
+class ProjectTestCase(StoreTestCase):
+    def test_create_and_get(self):
+        project = self.store.create_project("  博客系统  ", description="  个人博客  ")
+        self.assertEqual((project.name, project.description), ("博客系统", "个人博客"))
+        self.assertEqual(project.status, "active")
+        self.assertEqual(project.created_at, project.updated_at)
+        self.assertRegex(project.updated_at, r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$")
+        self.assertEqual(self.store.get_project(project.id).name, "博客系统")
+
+    def test_create_rejects_duplicates_and_blank_names(self):
+        self.store.create_project("博客系统")
+        with self.assertRaises(DuplicateNameError):
+            self.store.create_project(" 博客系统 ")
+        with self.assertRaises(ValidationError):
+            self.store.create_project("   ")
+        with self.assertRaises(ValidationError):
+            self.store.create_project("x", status="unknown")
+
+    def test_get_missing_project(self):
+        with self.assertRaises(NotFoundError):
+            self.store.get_project("missing")
+
+    def test_update(self):
+        project = self.store.create_project("博客系统", description="第一版")
+        updated = self.store.update_project(project.id, name="  新名字  ", status="paused")
+        self.assertEqual((updated.name, updated.status), ("新名字", "paused"))
+        self.assertEqual(updated.description, "第一版")  # 没提交的字段不变
+
+    def test_update_keeps_timestamp_until_something_changes(self):
+        project = self.store.create_project("博客系统", description="第一版")
+        with mock.patch("project_harness.storage._now", return_value="2030-01-01 00:00:00"):
+            same = self.store.update_project(project.id, name="博客系统")
+            self.assertEqual(same.updated_at, project.updated_at)
+            changed = self.store.update_project(project.id, description="第二版")
+            self.assertEqual(changed.updated_at, "2030-01-01 00:00:00")
+
+    def test_update_rejects_unknown_fields_and_bad_values(self):
+        project = self.store.create_project("博客系统")
+        with self.assertRaises(ValueError):  # 传错字段名是程序 bug，不是用户输入问题
+            self.store.update_project(project.id, colour="red")
+        with self.assertRaises(ValidationError):
+            self.store.update_project(project.id, name="  ")
+        with self.assertRaises(ValidationError):
+            self.store.update_project(project.id, status="done")
+        with self.assertRaises(NotFoundError):
+            self.store.update_project("missing", name="x")
+
+    def test_delete_cascades_to_work_items(self):
+        project = self.store.create_project("博客系统")
+        self.store.create_work_item(project.id, "用户登录")
+        self.store.create_work_item(project.id, "登录后白屏", type="bug")
+        self.store.delete_project(project.id)
+        self.assertEqual(scalar(self.db_path, "SELECT COUNT(*) FROM work_items"), 0)
+        with self.assertRaises(NotFoundError):
+            self.store.delete_project(project.id)
+
+    def test_list_projects_includes_every_type_in_the_stats(self):
+        blog = self.store.create_project("博客系统")
+        self.store.create_project("工具站")
+        self.store.create_work_item(blog.id, "用户登录", status="done")
+        self.store.create_work_item(blog.id, "登录后白屏", type="bug", status="cancelled")
+        self.store.create_work_item(blog.id, "第三条")
+
+        projects = self.store.list_projects()
+        self.assertEqual([p.name for p in projects], ["博客系统", "工具站"])
+        self.assertEqual((projects[0].total, projects[0].done, projects[0].cancelled), (3, 1, 1))
+        self.assertEqual((projects[1].total, projects[1].done), (0, 0))
+
+    def test_list_projects_can_hide_archived(self):
+        self.store.create_project("博客系统")
+        archived = self.store.create_project("旧项目", status="archived")
+        self.assertEqual(len(self.store.list_projects()), 2)
+        self.assertEqual(
+            [p.name for p in self.store.list_projects(include_archived=False)], ["博客系统"]
+        )
+        self.assertEqual(self.store.get_project(archived.id).status, "archived")
+        self.assertTrue(archived.archived_at)
+        restored = self.store.update_project(archived.id, status="active")
+        self.assertEqual(restored.status, "active")
+        self.assertEqual(restored.archived_at, "")
+
+
+class ItemTypeTestCase(StoreTestCase):
+    def test_create_with_explicit_prefix(self):
+        item_type = self.store.create_item_type(
+            "  技术支持  ", prefix=" sup ", detail_title="问题描述", extra_title="处理结果",
+            in_progress_label="处理中",
+        )
+        self.assertEqual((item_type.name, item_type.prefix), ("技术支持", "SUP"))
+        self.assertEqual((item_type.detail, item_type.extra), ("问题描述", "处理结果"))
+        self.assertEqual(item_type.label_for("in_progress"), "处理中")
+        self.assertEqual(item_type.label_for("todo"), DEFAULT_STATUS_LABELS["todo"])
+        self.assertFalse(item_type.builtin)
+        self.assertTrue(item_type.key.startswith("c"))
+        self.assertEqual(item_type.position, 2)  # 排在两个内置类型后面
+
+    def test_titles_fall_back_to_the_type_name(self):
+        item_type = self.store.create_item_type("技术支持")
+        self.assertEqual((item_type.detail, item_type.extra), ("技术支持描述", "技术支持结果"))
+
+    def test_prefix_is_picked_when_left_blank(self):
+        english = self.store.create_item_type("Support")
+        self.assertEqual(english.prefix, "SUPP")  # 英文名取前四个字母
+        chinese = self.store.create_item_type("技术支持")
+        self.assertEqual(chinese.prefix, "T1")  # 中文名用 T1、T2……
+        second = self.store.create_item_type("售后支持")
+        self.assertEqual(second.prefix, "T2")
+
+    def test_create_rejects_bad_input(self):
+        with self.assertRaises(ValidationError) as caught:
+            self.store.create_item_type("  ")
+        self.assertEqual(caught.exception.field, "name")
+
+        with self.assertRaises(DuplicateNameError):
+            self.store.create_item_type("需求")
+        with self.assertRaises(ValidationError) as caught:
+            self.store.create_item_type("运维", prefix="运维")
+        self.assertEqual(caught.exception.field, "prefix")
+        with self.assertRaises(ValidationError) as caught:
+            self.store.create_item_type("运维", prefix="ABCDEFG")
+        self.assertEqual(caught.exception.field, "prefix")
+        with self.assertRaises(ValidationError) as caught:
+            self.store.create_item_type("运维", prefix="req")
+        self.assertEqual(caught.exception.field, "prefix")
+        self.assertIn("已经被别的类型用了", str(caught.exception))
+
+        with self.assertRaises(ValidationError):
+            self.store.create_item_type("很长很长很长很长很长很长很长很长很长很长很长的名字")
+
+    def test_update(self):
+        item_type = self.store.create_item_type("技术支持", prefix="SUP")
+        updated = self.store.update_item_type(
+            item_type.key, name="  售后支持  ", done_label="已解决"
+        )
+        self.assertEqual((updated.name, updated.done_label), ("售后支持", "已解决"))
+        self.assertEqual(updated.prefix, "SUP")  # 没提交的字段不变
+
+    def test_update_can_change_the_wording_of_builtin_types(self):
+        updated = self.store.update_item_type("bug", in_progress_label="处理中")
+        self.assertEqual(updated.label_for("in_progress"), "处理中")
+        self.assertEqual(updated.name, "缺陷")
+        self.assertTrue(updated.builtin)
+
+    def test_update_rejects_blank_or_taken_prefix(self):
+        support = self.store.create_item_type("技术支持", prefix="SUP")
+        with self.assertRaises(ValidationError) as caught:
+            self.store.update_item_type(support.key, prefix="")
+        self.assertEqual(caught.exception.field, "prefix")
+        with self.assertRaises(ValidationError):
+            self.store.update_item_type(support.key, prefix="BUG")
+        # 改成自己已经在用的前缀不算冲突
+        self.assertEqual(self.store.update_item_type(support.key, prefix="sup").prefix, "SUP")
+
+    def test_update_rejects_unknown_fields(self):
+        support = self.store.create_item_type("技术支持")
+        # key / builtin / position 由程序维护，不能从界面改
+        with self.assertRaises(ValueError):
+            self.store.update_item_type(support.key, builtin=1)
+        with self.assertRaises(NotFoundError):
+            self.store.update_item_type("missing", name="x")
+
+    def test_builtin_types_cannot_be_deleted(self):
+        with self.assertRaises(ValidationError) as caught:
+            self.store.delete_item_type("requirement")
+        self.assertIn("内置类型", str(caught.exception))
+        self.assertEqual(len(self.store.list_item_types()), 2)
+
+    def test_a_type_with_work_items_cannot_be_deleted(self):
+        support = self.store.create_item_type("技术支持", prefix="SUP")
+        project = self.store.create_project("博客系统")
+        self.store.create_work_item(project.id, "导出失败", type=support.key)
+        with self.assertRaises(ValidationError) as caught:
+            self.store.delete_item_type(support.key)
+        self.assertIn("还有 1 条工单", str(caught.exception))
+        self.assertEqual(self.store.get_item_type(support.key).name, "技术支持")
+
+    def test_delete(self):
+        support = self.store.create_item_type("技术支持", prefix="SUP")
+        self.store.delete_item_type(support.key)
+        self.assertEqual([t.key for t in self.store.list_item_types()], ["requirement", "bug"])
+        with self.assertRaises(NotFoundError):
+            self.store.delete_item_type(support.key)
+
+
+class WorkItemTestCase(StoreTestCase):
+    def setUp(self):
+        super().setUp()
+        self.project = self.store.create_project("博客系统")
+        self.support = self.store.create_item_type("技术支持", prefix="SUP")
+
+    def test_create_and_get(self):
+        item = self.store.create_work_item(
+            self.project.id, "  用户登录  ", description="  邮箱登录  ", outcome="  能进入首页  ",
+            priority="high", start_at=" 2026-12-20 ", end_at="2026-12-31",
+        )
+        self.assertEqual((item.title, item.description), ("用户登录", "邮箱登录"))
+        self.assertEqual((item.outcome, item.start_at), ("能进入首页", "2026-12-20"))
+        self.assertEqual(item.ref, "REQ-001")
+        self.assertEqual((item.type, item.type_name), ("requirement", "需求"))
+        self.assertEqual(item.status_label, "待开始")
+        self.assertEqual(item.priority_label, "高")
+        self.assertEqual(item.detail_titles, ("需求描述", "验收标准"))
+        self.assertEqual(self.store.get_work_item(item.id).title, "用户登录")
+
+    def test_numbers_are_per_project_and_per_type(self):
+        first = self.store.create_work_item(self.project.id, "用户登录")
+        second = self.store.create_work_item(self.project.id, "文章分页")
+        bug = self.store.create_work_item(self.project.id, "登录后白屏", type="bug")
+        ticket = self.store.create_work_item(self.project.id, "导出失败", type=self.support.key)
+
+        self.assertEqual([first.ref, second.ref], ["REQ-001", "REQ-002"])
+        self.assertEqual(bug.ref, "BUG-001")
+        self.assertEqual(ticket.ref, "SUP-001")
+
+        # 另一个项目从 001 重新开始
+        other = self.store.create_project("工具站")
+        self.assertEqual(self.store.create_work_item(other.id, "批量导入").ref, "REQ-001")
+
+    def test_bug_uses_the_bug_wording(self):
+        bug = self.store.create_work_item(self.project.id, "登录后白屏", type="bug", status="in_progress")
+        self.assertEqual(bug.type_name, "缺陷")
+        self.assertEqual(bug.status_label, "修复中")
+        self.assertEqual(bug.detail_titles, ("缺陷描述", "期望结果"))
+
+    def test_custom_type_uses_its_own_wording(self):
+        ticket = self.store.create_work_item(
+            self.project.id, "导出失败", type=self.support.key, status="in_progress"
+        )
+        self.assertEqual(ticket.type_name, "技术支持")
+        self.assertEqual(ticket.ref, "SUP-001")
+        # 没配的状态文案回落到通用文案
+        self.assertEqual(ticket.status_label, DEFAULT_STATUS_LABELS["in_progress"])
+
+    def test_blank_type_falls_back_to_the_default(self):
+        item = self.store.create_work_item(self.project.id, "用户登录", type="")
+        self.assertEqual(item.type, "requirement")
+
+    def test_create_rejects_bad_input(self):
+        with self.assertRaises(ValidationError) as caught:
+            self.store.create_work_item(self.project.id, "   ")
+        self.assertEqual(caught.exception.field, "title")
+
+        with self.assertRaises(ValidationError) as caught:
+            self.store.create_work_item(self.project.id, "x" * 201)
+        self.assertEqual(caught.exception.field, "title")
+
+        with self.assertRaises(ValidationError) as caught:
+            self.store.create_work_item(self.project.id, "用户登录", type="nope")
+        self.assertEqual(caught.exception.field, "type")
+        self.assertIn("未知的工单类型", str(caught.exception))
+
+        with self.assertRaises(ValidationError):
+            self.store.create_work_item(self.project.id, "用户登录", status="later")
+        with self.assertRaises(ValidationError):
+            self.store.create_work_item(self.project.id, "用户登录", priority="urgent")
+
+        with self.assertRaises(NotFoundError):
+            self.store.create_work_item("missing", "用户登录")
+
+        # 出错时不会留下半条数据
+        self.assertEqual(self.store.list_work_items(self.project.id), [])
+
+    def test_dates_are_validated(self):
+        for bad in ("2026-1-5", "20261220", "2026/12/20", "2026-02-30", "明天"):
+            with self.assertRaises(ValidationError) as caught:
+                self.store.create_work_item(self.project.id, "排期", start_at=bad)
+            self.assertEqual(caught.exception.field, "start_at", bad)
+
+        with self.assertRaises(ValidationError) as caught:
+            self.store.create_work_item(
+                self.project.id, "排期", start_at="2026-12-20", end_at="2026-12-01"
+            )
+        self.assertEqual(caught.exception.field, "end_at")
+        self.assertIn("不能早于", str(caught.exception))
+
+        # 只填一个、或者两个都不填都没问题
+        self.store.create_work_item(self.project.id, "只有开始", start_at="2026-12-20")
+        self.store.create_work_item(self.project.id, "只有结束", end_at="2026-12-20")
+        self.assertEqual(len(self.store.list_work_items(self.project.id)), 2)
+
+    def test_list_orders_by_status_then_priority_then_number(self):
+        todo = self.store.create_work_item(self.project.id, "待开始", priority="low")
+        doing = self.store.create_work_item(
+            self.project.id, "进行中", status="in_progress", priority="low"
+        )
+        urgent = self.store.create_work_item(self.project.id, "高优先级待开始", priority="high")
+        done = self.store.create_work_item(self.project.id, "已完成", status="done")
+        cancelled = self.store.create_work_item(self.project.id, "已取消", status="cancelled")
+
+        items = self.store.list_work_items(self.project.id)
+        self.assertEqual(
+            [item.id for item in items], [doing.id, urgent.id, todo.id, done.id, cancelled.id]
+        )
+
+    def test_list_filters(self):
+        self.store.create_work_item(self.project.id, "用户登录", priority="high")
+        self.store.create_work_item(self.project.id, "文章分页", status="in_progress")
+        bug = self.store.create_work_item(self.project.id, "登录后白屏", type="bug")
+        ticket = self.store.create_work_item(self.project.id, "导出失败", type=self.support.key)
+
+        self.assertEqual(
+            [i.title for i in self.store.list_work_items(self.project.id, status="in_progress")],
+            ["文章分页"],
+        )
+        self.assertEqual(
+            [i.title for i in self.store.list_work_items(self.project.id, priority="high")],
+            ["用户登录"],
+        )
+        self.assertEqual(
+            [i.id for i in self.store.list_work_items(self.project.id, type="bug")], [bug.id]
+        )
+        self.assertEqual(
+            [i.id for i in self.store.list_work_items(self.project.id, type=self.support.key)],
+            [ticket.id],
+        )
+        # "all" 与不传等价；三种过滤可以叠加
+        self.assertEqual(len(self.store.list_work_items(self.project.id, status="all", type="all")), 4)
+        self.assertEqual(self.store.list_work_items(self.project.id, type="bug", priority="high"), [])
+
+        with self.assertRaises(ValidationError):
+            self.store.list_work_items(self.project.id, status="later")
+        with self.assertRaises(ValidationError):
+            self.store.list_work_items(self.project.id, type="nope")
+
+    def test_list_keyword_matches_title_description_and_outcome(self):
+        self.store.create_work_item(self.project.id, "用户登录", description="邮箱和密码")
+        self.store.create_work_item(self.project.id, "文章分页", outcome="每页十条")
+        self.store.create_work_item(self.project.id, "评论审核")
+
+        def titles(keyword):
+            return [i.title for i in self.store.list_work_items(self.project.id, keyword=keyword)]
+
+        self.assertEqual(titles("登录"), ["用户登录"])
+        self.assertEqual(titles("密码"), ["用户登录"])
+        self.assertEqual(titles("十条"), ["文章分页"])
+        self.assertEqual(titles("  登录  "), ["用户登录"])
+        self.assertEqual(titles("不存在的词"), [])
+
+    def test_keyword_wildcards_are_matched_literally(self):
+        self.store.create_work_item(self.project.id, "完成度 100%")
+        self.store.create_work_item(self.project.id, "完成度 1000")
+        self.store.create_work_item(self.project.id, "下划线 _ 标题")
+        self.assertEqual(
+            [i.title for i in self.store.list_work_items(self.project.id, keyword="100%")],
+            ["完成度 100%"],
+        )
+        self.assertEqual(
+            [i.title for i in self.store.list_work_items(self.project.id, keyword="_")],
+            ["下划线 _ 标题"],
+        )
+
+    def test_update(self):
+        item = self.store.create_work_item(self.project.id, "用户登录")
+        updated = self.store.update_work_item(
+            item.id, title="  用户登录（邮箱）  ", status="done", outcome="能进入首页"
+        )
+        self.assertEqual(updated.title, "用户登录（邮箱）")
+        self.assertEqual((updated.status, updated.outcome), ("done", "能进入首页"))
+        self.assertEqual(updated.created_at, item.created_at)
+
+    def test_update_keeps_timestamp_until_something_changes(self):
+        item = self.store.create_work_item(self.project.id, "用户登录")
+        with mock.patch("project_harness.storage._now", return_value="2030-01-01 00:00:00"):
+            same = self.store.update_work_item(item.id, title="用户登录")
+            self.assertEqual(same.updated_at, item.updated_at)
+            changed = self.store.update_work_item(item.id, priority="high")
+            self.assertEqual(changed.updated_at, "2030-01-01 00:00:00")
+
+    def test_update_rejects_bad_input(self):
+        item = self.store.create_work_item(self.project.id, "用户登录")
+
+        # type 也是创建时定下的：想改它属于程序 bug，不静默忽略
+        with self.assertRaises(ValueError):
+            self.store.update_work_item(item.id, type="bug")
+        with self.assertRaises(ValueError):
+            self.store.update_work_item(item.id, colour="red")
+
+        with self.assertRaises(ValidationError) as caught:
+            self.store.update_work_item(item.id, title="  ")
+        self.assertEqual(caught.exception.field, "title")
+
+        with self.assertRaises(ValidationError):
+            self.store.update_work_item(item.id, status="later")
+
+        with self.assertRaises(NotFoundError):
+            self.store.update_work_item("missing", title="x")
+
+    def test_update_checks_the_date_order_after_the_change(self):
+        item = self.store.create_work_item(
+            self.project.id, "排期", start_at="2026-12-01", end_at="2026-12-31"
+        )
+        with self.assertRaises(ValidationError):
+            self.store.update_work_item(item.id, start_at="2027-01-01")
+        # 只改一个日期、结果仍然合法时没问题
+        moved = self.store.update_work_item(item.id, end_at="2027-01-31")
+        self.assertEqual((moved.start_at, moved.end_at), ("2026-12-01", "2027-01-31"))
+
+    def test_delete(self):
+        item = self.store.create_work_item(self.project.id, "用户登录")
+        self.store.delete_work_item(item.id)
+        self.assertEqual(self.store.list_work_items(self.project.id), [])
+        with self.assertRaises(NotFoundError):
+            self.store.delete_work_item(item.id)
+        with self.assertRaises(NotFoundError):
+            self.store.get_work_item(item.id)
+
+    def test_item_stats(self):
+        self.store.create_work_item(self.project.id, "用户登录")
+        self.store.create_work_item(self.project.id, "文章分页", status="in_progress")
+        self.store.create_work_item(self.project.id, "登录后白屏", type="bug", status="done")
+        self.store.create_work_item(self.project.id, "导出失败", type=self.support.key)
+
+        self.assertEqual(
+            self.store.item_stats(self.project.id),
+            {"todo": 2, "in_progress": 1, "done": 1, "cancelled": 0},
+        )
+        self.assertEqual(
+            self.store.item_stats(self.project.id, type="requirement"),
+            {"todo": 1, "in_progress": 1, "done": 0, "cancelled": 0},
+        )
+        self.assertEqual(
+            self.store.item_stats(self.project.id, type="bug"),
+            {"todo": 0, "in_progress": 0, "done": 1, "cancelled": 0},
+        )
+        # 空项目的每个状态都是 0，不是缺键
+        other = self.store.create_project("工具站")
+        self.assertEqual(
+            self.store.item_stats(other.id),
+            {"todo": 0, "in_progress": 0, "done": 0, "cancelled": 0},
+        )
+
+    def test_type_counts_lists_every_type_even_when_empty(self):
+        self.store.create_work_item(self.project.id, "用户登录")
+        self.store.create_work_item(self.project.id, "导出失败", type=self.support.key)
+        self.assertEqual(
+            self.store.type_counts(self.project.id),
+            {"requirement": 1, "bug": 0, self.support.key: 1},
+        )
+
+
+class SettingTestCase(StoreTestCase):
+    def test_set_and_clear(self):
+        self.store.set_setting("theme", " dark ")
+        self.assertEqual(self.store.get_settings(), {"theme": "dark"})
+        self.store.set_setting("theme", "")
+        self.assertEqual(self.store.get_settings(), {})
+
+    def test_settings_survive_reopening(self):
+        self.store.set_setting("show_archived", "1")
+        self.store.set_setting("density", "compact")
+        self.store.close()
+        with Store(self.db_path) as store:
+            self.assertEqual(store.get_settings(), {"show_archived": "1", "density": "compact"})
+
+    def test_only_the_compact_density_is_stored(self):
+        """默认的“舒适”就等于没有这项设置：界面上切回舒适会把它清掉。"""
+        self.store.set_setting("density", "compact")
+        self.assertEqual(self.store.get_settings(), {"density": "compact"})
+        self.store.set_setting("density", "")
+        self.assertEqual(self.store.get_settings(), {})
+
+    def test_rejects_unknown_keys_and_values(self):
+        with self.assertRaises(ValidationError):
+            self.store.set_setting("font", "large")
+        with self.assertRaises(ValidationError):
+            self.store.set_setting("theme", "neon")
+        with self.assertRaises(ValidationError):
+            self.store.set_setting("density", "roomy")
+        self.assertEqual(self.store.get_settings(), {})
+
+    def test_app_name_is_trimmed_and_allows_safe_characters(self):
+        self.store.set_setting("app_name", "  我的工作台 2.0  ")
+        self.assertEqual(self.store.get_settings(), {"app_name": "我的工作台 2.0"})
+        self.store.set_setting("app_name", "project-harness_v2")
+        self.assertEqual(self.store.get_settings(), {"app_name": "project-harness_v2"})
+        self.store.set_setting("app_name", "")
+        self.assertEqual(self.store.get_settings(), {})
+
+    def test_app_name_rejects_injection_and_markup(self):
+        # 白名单挡掉引号、分号、尖括号、注释符等 SQL / HTML 注入会用到的字符；同时限制长度
+        for bad in (
+            "x'; DROP TABLE settings; --",
+            'name" OR "1"="1',
+            "a; DELETE FROM settings",
+            "<script>alert(1)</script>",
+            "a--b",
+            "研发/运维",
+            "名" * 25,
+        ):
+            with self.subTest(bad=bad):
+                with self.assertRaises(ValidationError):
+                    self.store.set_setting("app_name", bad)
+        self.assertEqual(self.store.get_settings(), {})
+        # 表还在、其他设置不受影响：注入语句没有机会执行
+        self.store.set_setting("theme", "dark")
+        self.assertEqual(self.store.get_settings(), {"theme": "dark"})
+
+    def test_app_icon_accepts_supported_image_formats(self):
+        png = base64.b64encode(b"\x89PNG\r\n\x1a\n" + b"\x00" * 16).decode()
+        gif = base64.b64encode(b"GIF89a" + b"\x00" * 12).decode()
+        jpeg = base64.b64encode(b"\xff\xd8\xff\xe0" + b"\x00" * 12).decode()
+        webp = base64.b64encode(b"RIFF\x10\x00\x00\x00WEBP" + b"\x00" * 8).decode()
+        svg = base64.b64encode(b'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"></svg>').decode()
+        for mime, payload in (
+            ("image/png", png), ("image/gif", gif), ("image/jpeg", jpeg),
+            ("image/webp", webp), ("image/svg+xml", svg),
+        ):
+            with self.subTest(mime=mime):
+                url = f"data:{mime};base64,{payload}"
+                self.store.set_setting("app_icon", url)
+                self.assertEqual(self.store.get_settings()["app_icon"], url)
+        self.store.set_setting("app_icon", "")
+        self.assertEqual(self.store.get_settings(), {})
+
+    def test_app_icon_rejects_unsafe_or_malformed_input(self):
+        png = base64.b64encode(b"\x89PNG\r\n\x1a\n" + b"\x00" * 16).decode()
+        html = base64.b64encode(b"<script>alert(1)</script>").decode()
+        svg_script = base64.b64encode(
+            b'<svg onload="alert(1)" xmlns="http://www.w3.org/2000/svg"></svg>'
+        ).decode()
+        big = base64.b64encode(b"\x89PNG\r\n\x1a\n" + b"\x00" * (512 * 1024)).decode()
+        for bad in (
+            "https://example.com/icon.png",
+            f"data:text/html;base64,{html}",
+            f"data:image/png;base64,{html}",  # 声明是 PNG 但文件头不是
+            f"data:image/png;base64,{big}",  # 超过 512 KB
+            f"data:image/svg+xml;base64,{svg_script}",  # SVG 里带脚本
+            "data:image/png;base64,***",  # 不是合法的 base64
+            f"data:image/png,{png}",  # 不是 base64 data URL
+        ):
+            with self.subTest(bad=bad[:40]):
+                with self.assertRaises(ValidationError):
+                    self.store.set_setting("app_icon", bad)
+        self.assertEqual(self.store.get_settings(), {})
+
+
+class MigrationTestCase(unittest.TestCase):
+    """旧版本的 requirements 表要能原地升级成 work_items。"""
+
+    def make_legacy_db(self, kind_column=True):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        db_path = Path(tmp.name) / "legacy.db"
+        conn = sqlite3.connect(str(db_path))
+        try:
+            if kind_column:
+                conn.executescript(LEGACY_SCHEMA)
+            else:
+                # 更老的版本没有 kind 列，也没有起止日期
+                conn.executescript(
+                    LEGACY_SCHEMA.replace("    kind        TEXT NOT NULL DEFAULT 'requirement',\n", "")
+                    .replace("    start_at    TEXT NOT NULL DEFAULT '',\n", "")
+                    .replace("    end_at      TEXT NOT NULL DEFAULT '',\n", "")
+                    .replace("UNIQUE (project_id, kind, number)", "UNIQUE (project_id, number)")
+                )
+            conn.execute(
+                "INSERT INTO projects (id, name, description, created_at, updated_at) "
+                "VALUES ('p1', '博客系统', '个人博客', '2026-01-01 00:00:00', '2026-01-01 00:00:00')"
+            )
+            rows = [
+                ("r1", "requirement", 1, "用户登录", "能进入首页"),
+                ("r2", "bug", 1, "登录后白屏", "能正常进入首页"),
+                ("r3", "requirement", 2, "文章分页", "每页十条"),
+            ]
+            for index, (item_id, kind, number, title, acceptance) in enumerate(rows):
+                if kind_column:
+                    conn.execute(
+                        "INSERT INTO requirements (id, project_id, kind, number, title, "
+                        "description, acceptance, priority, start_at, end_at, created_at, "
+                        "updated_at) VALUES (?, 'p1', ?, ?, ?, '', ?, 'high', '2026-02-01', "
+                        "'2026-02-28', '2026-01-02 00:00:00', '2026-01-03 00:00:00')",
+                        (item_id, kind, number, title, acceptance),
+                    )
+                else:
+                    # 没有 kind 列时编号是项目内唯一的，得错开
+                    conn.execute(
+                        "INSERT INTO requirements (id, project_id, number, title, description, "
+                        "acceptance, priority, created_at, updated_at) "
+                        "VALUES (?, 'p1', ?, ?, '', ?, 'high', '2026-01-02 00:00:00', "
+                        "'2026-01-03 00:00:00')",
+                        (item_id, index + 1, title, acceptance),
+                    )
+            conn.commit()
+        finally:
+            conn.close()
+        return db_path
+
+    def test_requirements_become_work_items(self):
+        db_path = self.make_legacy_db()
+        with Store(db_path) as store:
+            self.assertEqual(
+                sorted(i.ref for i in store.list_work_items("p1")),
+                ["BUG-001", "REQ-001", "REQ-002"],
+            )
+            login = store.list_work_items("p1", type="requirement")[0]
+            self.assertEqual((login.title, login.outcome), ("用户登录", "能进入首页"))
+            self.assertEqual(login.priority, "high")
+            self.assertEqual(login.created_at, "2026-01-02 00:00:00")
+            self.assertEqual((login.start_at, login.end_at), ("2026-02-01", "2026-02-28"))
+            self.assertEqual(store.get_project("p1").name, "博客系统")
+            self.assertEqual(store.list_projects()[0].total, 3)
+
+        names = table_names(db_path)
+        self.assertNotIn("requirements", names)
+        self.assertNotIn("requirements_legacy", names)
+        self.assertEqual(scalar(db_path, "SELECT COUNT(*) FROM work_items"), 3)
+
+    def test_databases_without_a_kind_column_all_become_requirements(self):
+        db_path = self.make_legacy_db(kind_column=False)
+        with Store(db_path) as store:
+            items = store.list_work_items("p1")
+            self.assertEqual([i.ref for i in items], ["REQ-001", "REQ-002", "REQ-003"])
+            self.assertEqual({i.type for i in items}, {"requirement"})
+            self.assertEqual((items[0].start_at, items[0].end_at), ("", ""))
+
+    def test_a_failed_migration_leaves_the_old_table_untouched(self):
+        db_path = self.make_legacy_db()
+        # 预先占住改名后的名字，让 RENAME 失败
+        execute(db_path, "CREATE TABLE requirements_legacy (id TEXT)")
+
+        with self.assertRaises(sqlite3.OperationalError):
+            Store(db_path)
+
+        self.assertIn("requirements", table_names(db_path))
+        self.assertEqual(scalar(db_path, "SELECT COUNT(*) FROM requirements"), 3)
+        # 没有搬过去一部分数据
+        self.assertEqual(scalar(db_path, "SELECT COUNT(*) FROM work_items"), 0)
+
+    def test_a_failed_migration_does_not_hold_the_database_file(self):
+        db_path = self.make_legacy_db()
+        execute(db_path, "CREATE TABLE requirements_legacy (id TEXT)")
+        with self.assertRaises(sqlite3.OperationalError):
+            Store(db_path)
+        # 连接已关闭，可以再打开（删掉冲突的表之后就能正常升级）
+        execute(db_path, "DROP TABLE requirements_legacy")
+        with Store(db_path) as store:
+            self.assertEqual(len(store.list_work_items("p1")), 3)
+
+    def test_foreign_keys_are_back_on_after_migrating(self):
+        db_path = self.make_legacy_db()
+        with Store(db_path) as store:
+            project = store.create_project("工具站")
+            store.create_work_item(project.id, "批量导入")
+            store.delete_project(project.id)
+            self.assertEqual(scalar(db_path, "SELECT COUNT(*) FROM work_items"), 3)
+            with self.assertRaises(sqlite3.IntegrityError):
+                store._conn.execute(
+                    "INSERT INTO work_items (id, project_id, type, number, title, created_at, "
+                    "updated_at) VALUES ('x', 'nope', 'requirement', 1, 't', '', '')"
+                )
+
+
+class ConcurrencyTestCase(StoreTestCase):
+    def test_parallel_creates_get_distinct_numbers(self):
+        project = self.store.create_project("博客系统")
+        errors = []
+
+        def work(index):
+            try:
+                for n in range(5):
+                    self.store.create_work_item(project.id, f"工单 {index}-{n}")
+            except Exception as exc:  # pragma: no cover - 失败时用来定位
+                errors.append(exc)
+
+        threads = [threading.Thread(target=work, args=(i,)) for i in range(4)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+
+        self.assertEqual(errors, [])
+        numbers = sorted(i.number for i in self.store.list_work_items(project.id))
+        self.assertEqual(numbers, list(range(1, 21)))
+
+
+class TestManagementTestCase(unittest.TestCase):
+    """测试管理：编号、步骤、计划清单、执行结果与缺陷回链。"""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.store = Store(Path(tmp.name) / "tests.db")
+        self.addCleanup(self.store.close)
+        self.project = self.store.create_project("商城")
+
+    def test_tables_are_created(self):
+        self.assertTrue(
+            {"test_cases", "test_case_steps", "test_plans", "test_runs"} <= table_names(self.store.db_path)
+        )
+
+    def test_numbers_follow_the_project(self):
+        first = self.store.create_test_case(self.project.id, "登录成功")
+        second = self.store.create_test_case(self.project.id, "登录失败")
+        self.assertEqual((first.ref, second.ref), ("TC-001", "TC-002"))
+        other = self.store.create_project("另一个")
+        self.assertEqual(self.store.create_test_case(other.id, "独立编号").ref, "TC-001")
+
+    def test_steps_are_rows_and_blank_ones_are_dropped(self):
+        case = self.store.create_test_case(
+            self.project.id,
+            "下单",
+            steps=[
+                {"action": "选中商品", "expected": "进入详情"},
+                {"action": "", "expected": ""},
+                {"action": "付款", "expected": "订单完成"},
+            ],
+        )
+        self.assertEqual([(step.position, step.action) for step in case.steps],
+                         [(1, "选中商品"), (2, "付款")])
+        self.assertEqual(scalar(self.store.db_path, "SELECT COUNT(*) FROM test_case_steps"), 2)
+
+    def test_updating_without_steps_keeps_them(self):
+        case = self.store.create_test_case(self.project.id, "下单", steps=[{"action": "付款"}])
+        renamed = self.store.update_test_case(case.id, title="下单（改）")
+        self.assertEqual(len(renamed.steps), 1)
+        self.assertEqual(self.store.update_test_case(case.id, steps=[]).steps, [])
+
+    def test_case_validation(self):
+        with self.assertRaises(ValidationError):
+            self.store.create_test_case(self.project.id, "   ")
+        with self.assertRaises(ValidationError):
+            self.store.create_test_case(self.project.id, "x", status="done")
+        with self.assertRaises(ValidationError):
+            self.store.create_test_case(self.project.id, "x", priority="urgent")
+        # 上限 100 步（两头都空的行会先被丢掉，所以要拿有内容的行来撑）
+        with self.assertRaises(ValidationError):
+            self.store.create_test_case(
+                self.project.id, "x", steps=[{"action": f"第{i}步"} for i in range(101)]
+            )
+        with self.assertRaises(NotFoundError):
+            self.store.create_test_case("nope", "x")
+
+    def test_search_covers_precondition_and_steps(self):
+        self.store.create_test_case(
+            self.project.id, "登录", precondition="已注册", steps=[{"action": "点登录"}]
+        )
+        self.store.create_test_case(self.project.id, "下单")
+        self.assertEqual([c.ref for c in self.store.list_test_cases(self.project.id, keyword="已注册")], ["TC-001"])
+        self.assertEqual([c.ref for c in self.store.list_test_cases(self.project.id, keyword="点登录")], ["TC-001"])
+        # 通配符要被转义，不能当成“匹配所有”
+        self.assertEqual(self.store.list_test_cases(self.project.id, keyword="%"), [])
+
+    def test_plan_names_are_unique_inside_a_project(self):
+        self.store.create_test_plan(self.project.id, "第一轮")
+        with self.assertRaises(DuplicateNameError):
+            self.store.create_test_plan(self.project.id, "第一轮")
+
+    def test_plan_dates(self):
+        with self.assertRaises(ValidationError):
+            self.store.create_test_plan(
+                self.project.id, "第一轮", start_at="2026-12-20", end_at="2026-12-01"
+            )
+        with self.assertRaises(ValidationError):
+            self.store.create_test_plan(self.project.id, "第一轮", start_at="2026/12/20")
+
+    def test_plan_cases_must_share_the_project(self):
+        other = self.store.create_project("另一个")
+        stray = self.store.create_test_case(other.id, "别的项目")
+        with self.assertRaises(ValidationError):
+            self.store.create_test_plan(self.project.id, "第一轮", case_ids=[stray.id])
+        with self.assertRaises(NotFoundError):
+            self.store.create_test_plan(self.project.id, "第一轮", case_ids=["nope"])
+
+    def test_set_plan_cases_keeps_results(self):
+        first = self.store.create_test_case(self.project.id, "A")
+        second = self.store.create_test_case(self.project.id, "B")
+        plan = self.store.create_test_plan(self.project.id, "第一轮", case_ids=[first.id, second.id])
+        self.store.set_test_run(plan.id, first.id, "passed")
+        runs = self.store.set_plan_cases(plan.id, [first.id])
+        self.assertEqual([(run.case_ref, run.result) for run in runs], [("TC-001", "passed")])
+        plan = self.store.get_test_plan(plan.id)
+        self.assertEqual((plan.total, plan.passed), (1, 1))
+
+    def test_run_results_and_progress(self):
+        case = self.store.create_test_case(self.project.id, "登录")
+        plan = self.store.create_test_plan(self.project.id, "第一轮", case_ids=[case.id])
+        self.assertEqual(plan.status, "pending")
+
+        run = self.store.set_test_run(plan.id, case.id, "failed", note="按钮没反应")
+        self.assertEqual((run.result, run.result_label, run.note), ("failed", "失败", "按钮没反应"))
+        self.assertTrue(run.executed_at)
+        self.assertEqual(self.store.get_test_plan(plan.id).status, "running")
+
+        # note 传 None 保留原备注；退回未执行会把执行时间清掉
+        kept = self.store.set_test_run(plan.id, case.id, "blocked")
+        self.assertEqual(kept.note, "按钮没反应")
+        back = self.store.set_test_run(plan.id, case.id, "untested")
+        self.assertEqual((back.result, back.executed_at), ("untested", ""))
+        progress = self.store.plan_progress(plan.id)
+        self.assertEqual(
+            (progress["total"], progress["untested"], progress["executed"]), (1, 1, 0)
+        )
+
+    def test_unknown_result_is_rejected(self):
+        case = self.store.create_test_case(self.project.id, "登录")
+        plan = self.store.create_test_plan(self.project.id, "第一轮", case_ids=[case.id])
+        with self.assertRaises(ValidationError):
+            self.store.set_test_run(plan.id, case.id, "done")
+        with self.assertRaises(NotFoundError):
+            self.store.set_test_run(plan.id, "nope", "passed")
+
+    def test_failed_run_links_a_bug_item(self):
+        case = self.store.create_test_case(self.project.id, "登录")
+        plan = self.store.create_test_plan(self.project.id, "第一轮", case_ids=[case.id])
+        self.store.set_test_run(plan.id, case.id, "failed")
+        bug = self.store.create_work_item(self.project.id, "登录按钮无响应", type="bug")
+        run = self.store.link_run_bug(plan.id, case.id, bug.id)
+        self.assertEqual(run.bug_ref, bug.ref)
+        # 工单删掉时执行记录留着，只把引用清空
+        self.store.delete_work_item(bug.id)
+        self.assertEqual(self.store.get_test_run(plan.id, case.id).bug_ref, "")
+        with self.assertRaises(NotFoundError):
+            self.store.link_run_bug(plan.id, case.id, "nope")
+
+    def test_deleting_a_project_takes_the_tests_with_it(self):
+        case = self.store.create_test_case(self.project.id, "登录", steps=[{"action": "打开"}])
+        self.store.create_test_plan(self.project.id, "第一轮", case_ids=[case.id])
+        self.store.delete_project(self.project.id)
+        for table in ("test_cases", "test_case_steps", "test_plans", "test_runs"):
+            self.assertEqual(
+                scalar(self.store.db_path, f"SELECT COUNT(*) FROM {table}"), 0, table
+            )
+
+    def test_deleting_a_case_takes_its_steps_and_runs(self):
+        case = self.store.create_test_case(self.project.id, "登录", steps=[{"action": "打开"}])
+        plan = self.store.create_test_plan(self.project.id, "第一轮", case_ids=[case.id])
+        self.store.delete_test_case(case.id)
+        self.assertEqual(scalar(self.store.db_path, "SELECT COUNT(*) FROM test_case_steps"), 0)
+        self.assertEqual(scalar(self.store.db_path, "SELECT COUNT(*) FROM test_runs"), 0)
+        self.assertEqual(self.store.get_test_plan(plan.id).total, 0)
+
+    def test_case_counts_by_status(self):
+        self.store.create_test_case(self.project.id, "A")
+        self.store.create_test_case(self.project.id, "B", status="draft")
+        self.store.create_test_case(self.project.id, "C", status="deprecated")
+        self.assertEqual(
+            self.store.test_case_counts(self.project.id),
+            {"draft": 1, "ready": 1, "deprecated": 1},
+        )
+
+    def test_plans_are_listed_newest_first(self):
+        first = self.store.create_test_plan(self.project.id, "第一轮")
+        second = self.store.create_test_plan(self.project.id, "第二轮")
+        self.assertEqual([plan.name for plan in self.store.list_test_plans(self.project.id)],
+                         ["第二轮", "第一轮"])
+        self.assertNotEqual(first.id, second.id)
+
+
+class ProjectFileTestCase(unittest.TestCase):
+    """项目资料：本机路径引用、虚拟相对路径、一次性快照的约束。"""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name)
+        self.store = Store(self.tmp / "files.db")
+        self.addCleanup(self.store.close)
+        self.project = self.store.create_project("博客系统")
+
+    def test_create_normalizes_vpath_and_keeps_real_path(self):
+        file = self.store.create_project_file(
+            self.project.id, "D:/docs/a.pdf", "\\设计稿\\v1\\a.pdf\\", note="首页稿", size=42
+        )
+        self.assertEqual(file.vpath, "设计稿/v1/a.pdf")
+        self.assertEqual(file.path, str(Path("D:/docs/a.pdf").resolve()))
+        self.assertEqual(file.note, "首页稿")
+        self.assertEqual(file.size, 42)
+        self.assertEqual(self.store.get_project_file(file.id), file)
+        columns = {row[1] for row in self.store._conn.execute("PRAGMA table_info(project_files)")}
+        self.assertNotIn("item_id", columns)
+
+    def test_path_and_vpath_are_each_unique_case_insensitively(self):
+        self.store.create_project_file(self.project.id, "D:/docs/a.pdf", "设计稿/a.pdf")
+        with self.assertRaises(ValidationError) as ctx:
+            self.store.create_project_file(self.project.id, "d:/DOCS/A.PDF", "别的/a.pdf")
+        self.assertEqual(ctx.exception.field, "path")
+        with self.assertRaises(ValidationError) as ctx:
+            self.store.create_project_file(self.project.id, "D:/docs/b.pdf", "设计稿/A.PDF")
+        self.assertEqual(ctx.exception.field, "vpath")
+
+    def test_invalid_vpath_and_size_are_rejected(self):
+        for bad in ("", "设计稿//a.pdf", "../a.pdf", "设计稿/../a.pdf", "a:b.pdf"):
+            with self.subTest(vpath=bad), self.assertRaises(ValidationError) as ctx:
+                self.store.create_project_file(self.project.id, "D:/docs/a.pdf", bad)
+            self.assertEqual(ctx.exception.field, "vpath")
+        with self.assertRaises(ValidationError) as ctx:
+            self.store.create_project_file(self.project.id, "D:/docs/a.pdf", "a.pdf", size=-1)
+        self.assertEqual(ctx.exception.field, "size")
+
+    def test_update_vpath_and_note(self):
+        file = self.store.create_project_file(self.project.id, "D:/docs/a.pdf", "a.pdf")
+        updated = self.store.update_project_file(
+            file.id, vpath="设计稿/a.pdf", note="最终版"
+        )
+        self.assertEqual(updated.vpath, "设计稿/a.pdf")
+        self.assertEqual(updated.note, "最终版")
+        # 资料只挂项目，删除项目里的工单不会影响资料记录
+        item = self.store.create_work_item(self.project.id, "登录页")
+        self.store.delete_work_item(item.id)
+        self.assertEqual(self.store.get_project_file(file.id), updated)
+
+    def test_update_note_only(self):
+        """右栏只改备注时，虚拟路径不动，备注能清空也能重写。"""
+        file = self.store.create_project_file(
+            self.project.id, "D:/docs/a.pdf", "设计稿/a.pdf", note="初稿"
+        )
+        updated = self.store.update_project_file(file.id, note="定稿：已评审")
+        self.assertEqual(updated.vpath, "设计稿/a.pdf")
+        self.assertEqual(updated.path, file.path)
+        self.assertEqual(updated.note, "定稿：已评审")
+        self.assertEqual(self.store.get_project_file(file.id), updated)
+        cleared = self.store.update_project_file(file.id, note="")
+        self.assertEqual(cleared.note, "")
+        self.assertEqual(self.store.get_project_file(file.id), cleared)
+
+    def test_update_rejects_work_item_field(self):
+        file = self.store.create_project_file(self.project.id, "D:/docs/a.pdf", "a.pdf")
+        with self.assertRaises(ValueError):
+            self.store.update_project_file(file.id, item_id="x")
+
+    def test_relocate_changes_only_real_path(self):
+        file = self.store.create_project_file(self.project.id, "D:/docs/a.pdf", "设计稿/a.pdf")
+        moved = self.store.relocate_project_file(file.id, "D:/archive/a.pdf")
+        self.assertEqual(moved.path, str(Path("D:/archive/a.pdf").resolve()))
+        self.assertEqual(moved.vpath, "设计稿/a.pdf")
+        with self.assertRaises(ValidationError) as ctx:
+            self.store.relocate_project_file(file.id, "")
+        self.assertEqual(ctx.exception.field, "path")
+
+    def test_list_sorts_by_vpath_and_filters(self):
+        self.store.create_project_file(self.project.id, "D:/docs/b.pdf", "设计稿/b.pdf")
+        a = self.store.create_project_file(
+            self.project.id, "D:/docs/a.pdf", "需求/a.pdf", note="接口说明"
+        )
+        files = self.store.list_project_files(self.project.id)
+        self.assertEqual([f.vpath for f in files], ["设计稿/b.pdf", "需求/a.pdf"])
+        self.assertEqual(
+            [f.id for f in self.store.list_project_files(self.project.id, keyword="接口")], [a.id]
+        )
+
+    def test_deleting_project_cascades_files(self):
+        self.store.create_project_file(self.project.id, "D:/docs/a.pdf", "a.pdf")
+        self.store.delete_project(self.project.id)
+        self.assertEqual(scalar(self.store.db_path, "SELECT COUNT(*) FROM project_files"), 0)
+
+
+class WorkItemClosureTestCase(unittest.TestCase):
+    """P0 闭环：工单↔用例关联、验收命令配置、只读运行记录。"""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.store = Store(Path(tmp.name) / "closure.db")
+        self.addCleanup(self.store.close)
+        self.project = self.store.create_project("博客系统")
+        self.item = self.store.create_work_item(self.project.id, "用户登录")
+        self.case = self.store.create_test_case(self.project.id, "邮箱登录成功")
+
+    def test_tables_are_created(self):
+        names = table_names(self.store.db_path)
+        self.assertTrue(
+            {"work_item_cases", "item_verifications", "item_runs"} <= names,
+        )
+
+    def test_link_lists_and_reverse_lookup(self):
+        linked = self.store.link_work_item_case(self.item.id, self.case.id)
+        self.assertEqual(linked.case_ref, "TC-001")
+        self.assertEqual(linked.case_title, "邮箱登录成功")
+        self.assertEqual([c.case_id for c in self.store.list_work_item_cases(self.item.id)], [self.case.id])
+        self.assertEqual([i.id for i in self.store.list_case_work_items(self.case.id)], [self.item.id])
+        # 幂等：重复关联不报错、不重复
+        self.store.link_work_item_case(self.item.id, self.case.id)
+        self.assertEqual(len(self.store.list_work_item_cases(self.item.id)), 1)
+
+    def test_link_rejects_cross_project_case(self):
+        other = self.store.create_project("另一个项目")
+        foreign = self.store.create_test_case(other.id, "别项目的用例")
+        with self.assertRaises(ValidationError) as ctx:
+            self.store.link_work_item_case(self.item.id, foreign.id)
+        self.assertEqual(ctx.exception.field, "case_id")
+        self.assertEqual(self.store.list_work_item_cases(self.item.id), [])
+
+    def test_unlink_and_cascade_on_delete(self):
+        self.store.link_work_item_case(self.item.id, self.case.id)
+        self.store.unlink_work_item_case(self.item.id, self.case.id)
+        self.assertEqual(self.store.list_work_item_cases(self.item.id), [])
+        # 幂等解除
+        self.store.unlink_work_item_case(self.item.id, self.case.id)
+        # 删工单级联清理关联
+        self.store.link_work_item_case(self.item.id, self.case.id)
+        self.store.delete_work_item(self.item.id)
+        self.assertEqual(scalar(self.store.db_path, "SELECT COUNT(*) FROM work_item_cases"), 0)
+        # 删用例同样级联清理
+        item2 = self.store.create_work_item(self.project.id, "文章分页")
+        self.store.link_work_item_case(item2.id, self.case.id)
+        self.store.delete_test_case(self.case.id)
+        self.assertEqual(self.store.list_work_item_cases(item2.id), [])
+
+    def test_verification_save_clear_and_defaults(self):
+        saved = self.store.save_item_verification(self.item.id, command="python -m pytest", runner=".venv")
+        self.assertEqual((saved.command, saved.runner), ("python -m pytest", ".venv"))
+        self.assertEqual(saved.last_result, "")
+        self.assertEqual(self.store.get_item_verification(self.item.id).command, "python -m pytest")
+        cleared = self.store.save_item_verification(self.item.id, command="")
+        self.assertEqual(cleared.command, "")
+        # 没配置过的工单返回空记录
+        other = self.store.create_work_item(self.project.id, "没配验收")
+        self.assertEqual(self.store.get_item_verification(other.id).command, "")
+
+    def test_verification_command_length_and_result_choice(self):
+        with self.assertRaises(ValidationError) as ctx:
+            self.store.save_item_verification(self.item.id, command="x" * 501)
+        self.assertEqual(ctx.exception.field, "command")
+        with self.assertRaises(ValidationError) as ctx:
+            self.store.save_item_verification(self.item.id, last_result="ok")
+        self.assertEqual(ctx.exception.field, "last_result")
+
+    def test_item_runs_are_append_only_and_cascade(self):
+        run = self.store.append_item_run(self.item.id, "verify", snapshot="all good", result="passed", elapsed_ms=120)
+        self.assertEqual((run.kind, run.result, run.elapsed_ms), ("verify", "passed", 120))
+        self.assertEqual(run.kind_label, "验收执行")
+        self.store.append_item_run(self.item.id, "handoff", snapshot="交接包")
+        runs = self.store.list_item_runs(self.item.id)
+        self.assertEqual([r.kind for r in runs], ["handoff", "verify"])  # 倒序
+        self.assertEqual(runs[1].created_at, run.created_at)
+        # 未知类型 / 非法结果
+        with self.assertRaises(ValidationError) as ctx:
+            self.store.append_item_run(self.item.id, "deploy")
+        self.assertEqual(ctx.exception.field, "kind")
+        with self.assertRaises(ValidationError) as ctx:
+            self.store.append_item_run(self.item.id, "verify", result="ok")
+        self.assertEqual(ctx.exception.field, "result")
+        # 删工单级联清理
+        self.store.delete_work_item(self.item.id)
+        self.assertEqual(scalar(self.store.db_path, "SELECT COUNT(*) FROM item_runs"), 0)
+        self.assertEqual(scalar(self.store.db_path, "SELECT COUNT(*) FROM item_verifications"), 0)
+
+    def test_snapshot_is_truncated(self):
+        run = self.store.append_item_run(self.item.id, "verify", snapshot="x" * 5000, result="passed")
+        self.assertEqual(len(run.snapshot), 4000)
+
+
+class IterationTestCase(unittest.TestCase):
+    """P1-R01：迭代 / 里程碑时间盒。"""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.store = Store(Path(tmp.name) / "iterations.db")
+        self.addCleanup(self.store.close)
+        self.project = self.store.create_project("博客系统")
+
+    def test_tables_are_created(self):
+        self.assertTrue({"iterations", "item_links", "activities"} <= table_names(self.store.db_path))
+
+    def test_create_assign_and_delete_clears(self):
+        it = self.store.create_iteration(self.project.id, "Sprint 1", kind="iteration",
+                                         start_at="2026-12-01", end_at="2026-12-14")
+        self.assertEqual(it.kind_label, "迭代")
+        item = self.store.create_work_item(self.project.id, "用户登录", iteration_id=it.id)
+        self.assertEqual(item.iteration_id, it.id)
+        # 名称唯一
+        with self.assertRaises(DuplicateNameError):
+            self.store.create_iteration(self.project.id, "Sprint 1")
+        # 删除时间盒 → 工单保留、归属清空
+        self.store.delete_iteration(it.id)
+        item = self.store.get_work_item(item.id)
+        self.assertEqual(item.iteration_id, "")
+        self.assertEqual(self.store.list_iterations(self.project.id), [])
+
+    def test_iteration_ref_validation(self):
+        other = self.store.create_project("另一个项目")
+        foreign = self.store.create_iteration(other.id, "别项目迭代")
+        with self.assertRaises(ValidationError):
+            self.store.create_work_item(self.project.id, "跨项目", iteration_id=foreign.id)
+        with self.assertRaises(NotFoundError):
+            self.store.create_work_item(self.project.id, "不存在", iteration_id="nope")
+        # kind 校验
+        with self.assertRaises(ValidationError) as ctx:
+            self.store.create_iteration(self.project.id, "bad", kind="epic")
+        self.assertEqual(ctx.exception.field, "kind")
+
+    def test_list_filter_by_iteration(self):
+        it = self.store.create_iteration(self.project.id, "Sprint 1")
+        in_it = self.store.create_work_item(self.project.id, "在迭代里", iteration_id=it.id)
+        out = self.store.create_work_item(self.project.id, "不在迭代里")
+        self.assertEqual([i.id for i in self.store.list_work_items(self.project.id, iteration_id=it.id)], [in_it.id])
+        self.assertEqual([i.id for i in self.store.list_work_items(self.project.id, iteration_id="")], [out.id])
+        self.assertEqual(len(self.store.list_work_items(self.project.id)), 2)
+
+    def test_old_database_gets_new_columns(self):
+        # 旧库：手动建不含 iteration_id / parent_id 的 work_items，再打开
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        db = Path(tmp.name) / "legacy.db"
+        conn = sqlite3.connect(str(db))
+        conn.execute(
+            "CREATE TABLE work_items ("
+            "id TEXT PRIMARY KEY, project_id TEXT NOT NULL, type TEXT NOT NULL, "
+            "number INTEGER NOT NULL, title TEXT NOT NULL, "
+            "description TEXT NOT NULL DEFAULT '', outcome TEXT NOT NULL DEFAULT '', "
+            "status TEXT NOT NULL DEFAULT 'todo', priority TEXT NOT NULL DEFAULT 'medium', "
+            "start_at TEXT NOT NULL DEFAULT '', end_at TEXT NOT NULL DEFAULT '', "
+            "created_at TEXT NOT NULL, updated_at TEXT NOT NULL)"
+        )
+        conn.commit()
+        conn.close()
+        store = Store(db)
+        self.addCleanup(store.close)
+        conn = sqlite3.connect(str(db))
+        try:
+            columns = {row[1] for row in conn.execute("PRAGMA table_info(work_items)")}
+        finally:
+            conn.close()
+        self.assertIn("iteration_id", columns)
+        self.assertIn("parent_id", columns)
+
+
+class ItemLinkTestCase(unittest.TestCase):
+    """P1-R03：父子层级与依赖关系、环拒绝。"""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.store = Store(Path(tmp.name) / "links.db")
+        self.addCleanup(self.store.close)
+        self.project = self.store.create_project("博客系统")
+        self.a = self.store.create_work_item(self.project.id, "A")
+        self.b = self.store.create_work_item(self.project.id, "B")
+        self.c = self.store.create_work_item(self.project.id, "C")
+
+    def test_create_link_and_list(self):
+        link = self.store.create_item_link(self.project.id, self.a.id, self.b.id, "blocks")
+        self.assertEqual(link.relation_label, "阻塞")
+        self.assertEqual(link.from_ref, "REQ-001")
+        self.assertEqual(link.to_ref, "REQ-002")
+        out = self.store.list_item_links(self.a.id)
+        self.assertEqual([l.id for l in out["outgoing"]], [link.id])
+        self.assertEqual(out["incoming"], [])
+        inc = self.store.list_item_links(self.b.id)
+        self.assertEqual([l.id for l in inc["incoming"]], [link.id])
+
+    def test_cycle_is_rejected_with_refs(self):
+        self.store.create_item_link(self.project.id, self.a.id, self.b.id, "blocks")
+        self.store.create_item_link(self.project.id, self.b.id, self.c.id, "blocks")
+        with self.assertRaises(ValidationError) as ctx:
+            self.store.create_item_link(self.project.id, self.c.id, self.a.id, "blocks")
+        self.assertIn("REQ-001", str(ctx.exception))
+        self.assertIn("REQ-003", str(ctx.exception))
+
+    def test_self_link_and_cross_project_rejected(self):
+        with self.assertRaises(ValidationError):
+            self.store.create_item_link(self.project.id, self.a.id, self.a.id, "blocks")
+        other = self.store.create_project("另一个项目")
+        foreign = self.store.create_work_item(other.id, "别项目")
+        with self.assertRaises(ValidationError):
+            self.store.create_item_link(self.project.id, self.a.id, foreign.id, "blocks")
+
+    def test_parent_child_and_delete_parent_keeps_child(self):
+        child = self.store.create_work_item(self.project.id, "子任务", parent_id=self.a.id)
+        self.assertEqual(child.parent_id, self.a.id)
+        # 父子环拒绝
+        with self.assertRaises(ValidationError):
+            self.store.update_work_item(self.a.id, parent_id=child.id)
+        # 删父 → 子保留、parent_id 清空
+        self.store.delete_work_item(self.a.id)
+        child = self.store.get_work_item(child.id)
+        self.assertEqual(child.parent_id, "")
+
+    def test_link_cascades_on_delete(self):
+        self.store.create_item_link(self.project.id, self.a.id, self.b.id, "blocks")
+        self.store.delete_work_item(self.a.id)
+        self.assertEqual(scalar(self.store.db_path, "SELECT COUNT(*) FROM item_links"), 0)
+
+
+class ActivityTestCase(unittest.TestCase):
+    """P1-R04：活动流只追加。"""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.store = Store(Path(tmp.name) / "activities.db")
+        self.addCleanup(self.store.close)
+        self.project = self.store.create_project("博客系统")
+        self.item = self.store.create_work_item(self.project.id, "用户登录", description="邮箱登录")
+
+    def test_status_priority_and_body_changes_are_recorded(self):
+        self.store.update_work_item(self.item.id, status="in_progress")
+        self.store.update_work_item(self.item.id, priority="high", description="邮箱 + 手机登录")
+        activities = self.store.list_activities(self.item.id)
+        fields = [a.field for a in activities]
+        self.assertIn("status", fields)
+        self.assertIn("priority", fields)
+        self.assertIn("description", fields)
+        status = next(a for a in activities if a.field == "status")
+        self.assertEqual((status.before, status.after), ("todo", "in_progress"))
+        self.assertEqual(status.field_label, "状态")
+        desc = next(a for a in activities if a.field == "description")
+        self.assertEqual(desc.before, "邮箱登录")
+
+    def test_no_change_no_record_and_append_only(self):
+        self.store.update_work_item(self.item.id, title="用户登录")  # 同值
+        self.assertEqual(self.store.list_activities(self.item.id), [])
+        self.store.update_work_item(self.item.id, status="done")
+        count = scalar(self.store.db_path, "SELECT COUNT(*) FROM activities")
+        # 只读：没有 update / delete 方法
+        self.assertFalse(hasattr(self.store, "update_activity"))
+        self.assertFalse(hasattr(self.store, "delete_activity"))
+        self.assertEqual(scalar(self.store.db_path, "SELECT COUNT(*) FROM activities"), count)
+
+    def test_cascade_on_item_delete(self):
+        self.store.update_work_item(self.item.id, status="done")
+        self.store.delete_work_item(self.item.id)
+        self.assertEqual(scalar(self.store.db_path, "SELECT COUNT(*) FROM activities"), 0)
+
+    def test_snapshot_is_truncated(self):
+        self.store.update_work_item(self.item.id, description="x" * 500)
+        desc = next(a for a in self.store.list_activities(self.item.id) if a.field == "description")
+        self.assertLessEqual(len(desc.after), 200)
+
+
+if __name__ == "__main__":
+    unittest.main()

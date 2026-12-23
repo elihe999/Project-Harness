@@ -1,0 +1,5753 @@
+'use strict';
+
+/* 工单界面：需求、缺陷和自定义类型（比如“技术支持”）共用一套列表和详情，
+ * 标签页、编号前缀、两段正文的标题与状态文案全部取自数据库里的类型定义。
+ *
+ * 数据都经 call() 走后端（窗口模式是 pywebview 的桥，浏览器模式是 POST /api/<方法>），
+ * 前端不持有自己的持久状态：界面偏好一律写回 settings 表。
+ * 页面在很严的 CSP 下运行：不能有内联脚本 / 内联样式 / on* 属性，动态样式只能由脚本设置
+ * element.style。
+ */
+
+// ── 常量 ──────────────────────────────────────────────────
+
+// 四个状态所有类型共用，界面上的文案由类型定义提供
+const STATUSES = ['todo', 'in_progress', 'done', 'cancelled'];
+// 顶部进度条是跨类型总览，用中立的通用文案，不跟着当前类型标签变
+const DEFAULT_STATUS_LABELS = {
+  todo: '待开始',
+  in_progress: '进行中',
+  done: '已完成',
+  cancelled: '已取消',
+};
+const STATUS_ICON = {
+  todo: 'i-todo',
+  in_progress: 'i-progress',
+  done: 'i-done',
+  cancelled: 'i-cancelled',
+};
+
+const PRIORITIES = ['high', 'medium', 'low'];
+const PRIORITY_LABELS = { high: '高', medium: '中', low: '低' };
+const PRIORITY_ICON = { high: 'i-high', medium: 'i-medium', low: 'i-low' };
+
+const PROJECT_STATUSES = ['active', 'paused', 'archived'];
+const PROJECT_STATUS_LABELS = { active: '进行中', paused: '已暂停', archived: '已归档' };
+const PROJECT_STATUS_ICON = { active: 'i-project', paused: 'i-paused', archived: 'i-archived' };
+
+// 内置类型有专门的空状态和输入提示；自定义类型按通用说法生成（见 typeText）
+// 测试：用例是长期资产（草稿 / 可执行 / 已废弃），执行结果属于某一次计划执行
+const TEST_CASE_STATUSES = ['draft', 'ready', 'deprecated'];
+const TEST_CASE_STATUS_LABELS = { draft: '草稿', ready: '可执行', deprecated: '已废弃' };
+const TEST_PLAN_STATUSES = ['pending', 'running', 'done'];
+const TEST_PLAN_STATUS_LABELS = { pending: '未开始', running: '进行中', done: '已完成' };
+const TEST_RESULTS = ['untested', 'passed', 'failed', 'blocked', 'skipped'];
+const TEST_RESULT_LABELS = {
+  untested: '未执行',
+  passed: '通过',
+  failed: '失败',
+  blocked: '阻塞',
+  skipped: '跳过',
+};
+const TEST_RESULT_ICON = {
+  untested: 'i-todo',
+  passed: 'i-done',
+  failed: 'i-warning',
+  blocked: 'i-paused',
+  skipped: 'i-progress',
+};
+
+// 代码测试（跑项目里已有的 pytest / PHPUnit）：status 到文案与配色
+const CODE_STATUS_LABELS = {
+  passed: '全部通过',
+  failed: '有失败',
+  error: '没跑起来',
+  unavailable: '缺运行器',
+  timeout: '超时',
+};
+const CODE_STATUS_TONE = {
+  passed: 'passed',
+  failed: 'failed',
+  error: 'blocked',
+  unavailable: 'blocked',
+  timeout: 'blocked',
+};
+
+const TYPE_TEXT = {
+  requirement: {
+    detailHint: '写清楚要做什么、给谁用、有哪些边界情况。',
+    extraHint: '每行一条。实现完成后，编码 Agent 会逐条核对。',
+    extraEmpty: '还没有写验收标准。建议每行写一条可以核对的结果。',
+    blank: '写下第一条需求：要做什么、给谁用、怎样才算完成。',
+  },
+  bug: {
+    detailHint: '复现步骤、环境、报错信息，能写多具体就写多具体。',
+    extraHint: '每行一条。修好之后按这几条验证。',
+    extraEmpty: '还没有写期望结果。建议写清楚怎样才算修好了。',
+    blank: '记下第一个缺陷：怎么复现、出现了什么、本来应该怎样。',
+  },
+};
+
+// 应用标识（常规设置里的 app_name / app_icon）：默认名称与图标上传限制
+const APP_NAME_DEFAULT = 'project-harness';
+const APP_ICON_TYPES = ['image/png', 'image/jpeg', 'image/webp', 'image/gif', 'image/svg+xml'];
+const APP_ICON_EXTENSIONS = {
+  png: 'image/png',
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  webp: 'image/webp',
+  gif: 'image/gif',
+  svg: 'image/svg+xml',
+};
+const APP_ICON_MAX_BYTES = 512 * 1024;
+const APP_ICON_DATA_URL = /^data:image\/(?:png|jpeg|webp|gif|svg\+xml);base64,/i;
+
+const SVG_NS = 'http://www.w3.org/2000/svg';
+
+// ── 状态 ──────────────────────────────────────────────────
+
+const state = {
+  mode: 'browser', // window / browser：窗口模式多出系统对话框
+  hasDialogs: false,
+  projectId: null,
+  project: null,
+  projects: [],
+  overviewProjects: [], // 总览弹窗用的全项目状态摘要
+  overviewView: 'grid', // grid / list：总览的两种视图
+  overviewStatus: 'all', // all / active / paused / archived：按项目状态筛选
+  types: [], // 全部工单类型（内置的 + 自定义的）
+  type: 'requirement', // 当前标签页
+  counts: {}, // 项目里每种类型各有多少条工单
+  items: [], // 当前标签页下的工单（已按筛选条件过滤）
+  stats: {}, // 当前标签页下各状态的数量
+  overallStats: {}, // 项目内所有工单的状态分布，顶部进度条专用
+  selectedId: null,
+  selectedByType: {}, // 记住每个标签页刚才选中的那条
+  keyword: '',
+  status: 'all',
+  priority: 'all',
+  showArchived: false,
+  settings: {},
+  page: 'items', // items / settings：设置页整页替换工作区
+  settingsTab: 'general', // general / types / tests / environment / archive / integrations：设置页里的分类
+  density: 'comfortable', // comfortable / compact：工单列表的行高
+  section: 'items', // items / tests / files：工作区分成工单、测试、资料三块
+  files: [], // 项目资料（本机路径引用 + 虚拟路径）
+  fileKeyword: '',
+  fileSelectedId: null, // 资料详情右栏当前选中的资料 id
+  fileDetailNote: '', // 右栏备注输入框的内容（可能有未保存的修改）
+  fileAddPaths: [], // 刚从系统对话框选中的文件或文件夹
+  fileEditingId: null, // 正在编辑的资料 id（null = 手工登记新资料）
+  itemCases: [], // 当前工单覆盖的用例
+  itemRuns: [], // 当前工单的运行记录（只读时间线）
+  verification: null, // 当前工单的验收命令配置
+  iterations: [], // 项目下的时间盒
+  iterationFilter: '', // '' = 全部；'none' = 无归属；其余是迭代 id
+  itemView: 'list', // list / board：工单区的两种视图
+  itemLinks: { outgoing: [], incoming: [] }, // 当前工单的依赖关系
+  itemActivities: [], // 当前工单的活动流（只读）
+  caseLinkPool: [], // 「关联用例」对话框里的可选用例
+  caseLinkPicked: new Set(), // 对话框里已勾选的用例 id
+  testView: 'cases', // cases / plans：测试页里的两个页签
+  cases: [], // 用例库（已按关键字过滤）
+  caseCounts: {}, // 各状态的用例数量
+  plans: [], // 测试计划
+  plan: null, // 当前选中的计划（详情面板用）
+  runs: [], // 这个计划的执行清单
+  progress: null, // 计划进度
+  testSelectedId: null,
+  testSelectedPlanId: null,
+  testKeyword: '',
+  // 代码测试：扫出来的文件、选中项、每个目标上次的运行结果
+  codeFiles: [], // 有单元测试的源文件
+  codeUntested: [], // 没有单元测试的源文件（展开才显示）
+  codeOrphans: [], // 有测试、但对不上源文件的测试文件
+  codeTotals: {},
+  codeError: '',
+  codeHasPath: true,
+  codeKeyword: '',
+  codeSelected: null,
+  codeScanned: null, // 这份扫描结果是哪个项目的（切项目要重扫）
+  codeShowUntested: false,
+  codeScanning: false,
+  codeRunning: false,
+  codeRuns: {}, // 目标路径（'' = 全项目）→ 执行结果
+  runnerDetect: null, // 最近一次「自动识别」的结果（给端到端测试观察用）
+  environment: null, // 最近一次「环境监测」结果：{ok, tools: [...]}（给端到端测试观察用）
+  environmentLoading: false,
+  // Todoist：只有「token 有没有」「推到哪个项目」「哪些工单推过」，都是本机账
+  todoist: {
+    hasToken: false, project: '', links: {}, projects: [], note: '', tone: '',
+    encryption: '', encryptionError: '',
+  },
+  // 详情侧栏的纯内存 UI 态：不落盘、不进 settings
+  ui: { activityExpanded: false, runsExpanded: false },
+  freshId: null, // 刚保存的那条，列表里闪一下
+  busy: false,
+  lastToast: '',
+};
+
+// ── 小工具 ────────────────────────────────────────────────
+
+function $(id) {
+  return document.getElementById(id);
+}
+
+const ESCAPES = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
+
+function escapeHtml(value) {
+  return String(value ?? '').replace(/[&<>"']/g, (char) => ESCAPES[char]);
+}
+
+/** 标记“这串已经处理过转义，可以直接插进模板”。只能交给 html`` 插值，不能拿去做字符串拼接。 */
+class RawText {
+  constructor(text) {
+    this.text = text;
+  }
+
+  toString() {
+    return this.text;
+  }
+}
+
+function raw(text) {
+  return new RawText(String(text));
+}
+
+function renderValue(value) {
+  if (value instanceof RawText) return value.text;
+  if (value instanceof Element) return value.outerHTML; // icon() 造好的 <svg> 直接插进去
+  if (Array.isArray(value)) return value.map(renderValue).join('');
+  return escapeHtml(value);
+}
+
+/** 转义插值的模板标签：html`<b>${来自数据库的文本}</b>`。 */
+function html(strings, ...values) {
+  let out = strings[0];
+  values.forEach((value, index) => {
+    out += renderValue(value) + strings[index + 1];
+  });
+  return new RawText(out);
+}
+
+function icon(name, className = 'icon') {
+  const svg = document.createElementNS(SVG_NS, 'svg');
+  svg.setAttribute('class', className);
+  svg.setAttribute('aria-hidden', 'true');
+  const use = document.createElementNS(SVG_NS, 'use');
+  use.setAttribute('href', `#${name}`);
+  svg.append(use);
+  return svg;
+}
+
+const el = {
+  app: $('app'),
+  loading: $('loading'),
+  fatal: $('fatal'),
+  fatalText: $('fatal-text'),
+  fatalRetry: $('fatal-retry'),
+  themeToggle: $('theme-toggle'),
+  themeIcon: $('theme-icon'),
+  brandMark: $('brand-mark'),
+  brandImage: $('brand-image'),
+  brandName: $('brand-name'),
+  appFavicon: $('app-favicon'),
+  newProject: $('new-project'),
+  openOverview: $('open-overview'),
+  overviewDialog: $('overview-dialog'),
+  overviewViews: $('overview-views'),
+  overviewStatus: $('overview-status'),
+  overviewCount: $('overview-count'),
+  overviewBody: $('overview-body'),
+  overviewClose: $('overview-close'),
+  projectCount: $('project-count'),
+  projectList: $('project-list'),
+  openSettings: $('open-settings'),
+  settingsPage: $('settings-page'),
+  settingsBack: $('settings-back'),
+  settingsTitle: $('settings-title'),
+  settingsTabs: $('settings-tabs'),
+  themeChoice: $('theme-choice'),
+  densityChoice: $('density-choice'),
+  settingsShowArchived: $('settings-show-archived'),
+  archiveList: $('archive-list'),
+  archiveEmpty: $('archive-empty'),
+  settingsPythonPath: $('settings-python-path'),
+  settingsPhpunitPath: $('settings-phpunit-path'),
+  settingsDetectRunners: $('settings-detect-runners'),
+  settingsRunnerState: $('settings-runner-state'),
+  settingsEnvironmentList: $('settings-environment-list'),
+  settingsEnvironmentRefresh: $('settings-environment-refresh'),
+  settingsEnvironmentState: $('settings-environment-state'),
+  settingsAppName: $('settings-app-name'),
+  settingsIconUpload: $('settings-icon-upload'),
+  settingsIconReset: $('settings-icon-reset'),
+  settingsIconFile: $('settings-icon-file'),
+  settingsIconMark: $('settings-icon-mark'),
+  settingsIconImage: $('settings-icon-image'),
+  settingsIconState: $('settings-icon-state'),
+  settingsTodoistToken: $('settings-todoist-token'),
+  settingsTodoistTest: $('settings-todoist-test'),
+  settingsTodoistClear: $('settings-todoist-clear'),
+  settingsTodoistCrypto: $('settings-todoist-crypto'),
+  settingsTodoistState: $('settings-todoist-state'),
+  settingsTodoistProject: $('settings-todoist-project'),
+  blankProjects: $('blank-projects'),
+  blankNewProject: $('blank-new-project'),
+  workspace: $('workspace'),
+  projectTitle: $('project-title'),
+  projectStatus: $('project-status'),
+  projectOverview: $('project-overview'),
+  openFolder: $('open-folder'),
+  editProject: $('edit-project'),
+  archiveProject: $('archive-project'),
+  deleteProject: $('delete-project'),
+  distributionTrack: $('distribution-track'),
+  distributionLegend: $('distribution-legend'),
+  typeTabs: $('type-tabs'),
+  search: $('search'),
+  priorityFilter: $('priority-filter'),
+  toolbarMore: $('toolbar-more'),
+  exportButton: $('export-button'),
+  newItem: $('new-item'),
+  newItemLabel: $('new-item-label'),
+  itemPane: $('item-pane'),
+  itemTable: document.querySelector('.item-table'),
+  itemColumnTitle: $('item-column-title'),
+  itemRows: $('item-rows'),
+  blankItems: $('blank-items'),
+  blankTitle: $('blank-title'),
+  blankText: $('blank-text'),
+  blankAction: $('blank-action'),
+  detailPane: $('detail-pane'),
+  detailPlaceholder: $('detail-placeholder'),
+  detailBody: $('detail-body'),
+  detailRef: $('detail-ref'),
+  statusDropdown: $('status-dropdown'),
+  statusButton: $('status-button'),
+  detailStatusIcon: $('detail-status-icon'),
+  detailStatusLabel: $('detail-status-label'),
+  detailTitle: $('detail-title'),
+  detailMeta: $('detail-meta'),
+  detailDescTitle: $('detail-desc-title'),
+  detailDesc: $('detail-desc'),
+  detailOutcomeTitle: $('detail-outcome-title'),
+  detailOutcome: $('detail-outcome'),
+  copyPrompt: $('copy-prompt'),
+  copyIcon: $('copy-icon'),
+  copyLabel: $('copy-label'),
+  editItem: $('edit-item'),
+  deleteItem: $('delete-item'),
+  menu: $('menu'),
+  projectDialog: $('project-dialog'),
+  projectForm: $('project-form'),
+  projectDialogTitle: $('project-dialog-title'),
+  projectSummary: $('project-summary'),
+  projectName: $('project-name'),
+  projectNameError: $('project-name-error'),
+  projectStatusGroup: $('project-status-group'),
+  projectPath: $('project-path'),
+  projectBrowse: $('project-browse'),
+  projectDesc: $('project-desc'),
+  projectSubmit: $('project-submit'),
+  itemDialog: $('item-dialog'),
+  itemForm: $('item-form'),
+  itemDialogTitle: $('item-dialog-title'),
+  itemSummary: $('item-summary'),
+  itemTitle: $('item-title'),
+  itemTitleError: $('item-title-error'),
+  itemStatusGroup: $('item-status-group'),
+  itemPriorityGroup: $('item-priority-group'),
+  itemStartAt: $('item-start-at'),
+  itemEndAt: $('item-end-at'),
+  itemEndAtError: $('item-end-at-error'),
+  itemDesc: $('item-desc'),
+  itemDescLabel: $('item-desc-label'),
+  itemDescHint: $('item-desc-hint'),
+  itemOutcome: $('item-outcome'),
+  itemOutcomeLabel: $('item-outcome-label'),
+  itemOutcomeHint: $('item-outcome-hint'),
+  itemContext: $('item-context'),
+  itemSubmit: $('item-submit'),
+  typeList: $('type-list'),
+  newType: $('new-type'),
+  typeDialog: $('type-dialog'),
+  typeForm: $('type-form'),
+  typeDialogTitle: $('type-dialog-title'),
+  typeSummary: $('type-summary'),
+  typeName: $('type-name'),
+  typeNameError: $('type-name-error'),
+  typePrefix: $('type-prefix'),
+  typePrefixError: $('type-prefix-error'),
+  typeDetail: $('type-detail'),
+  typeExtra: $('type-extra'),
+  typeTodo: $('type-todo'),
+  typeProgress: $('type-progress'),
+  typeDone: $('type-done'),
+  typeCancelled: $('type-cancelled'),
+  typeSubmit: $('type-submit'),
+  confirmDialog: $('confirm-dialog'),
+  confirmTitle: $('confirm-title'),
+  confirmMessage: $('confirm-message'),
+  confirmCancel: $('confirm-cancel'),
+  confirmOk: $('confirm-ok'),
+  sectionTabs: $('section-tabs'),
+  itemsToolbar: $('items-toolbar'),
+  itemsContent: $('items-content'),
+  testPage: $('test-page'),
+  testTabs: $('test-tabs'),
+  testCaseCount: $('test-case-count'),
+  testPlanCount: $('test-plan-count'),
+  testSearch: $('test-search'),
+  testExport: $('test-export'),
+  testNew: $('test-new'),
+  testNewLabel: $('test-new-label'),
+  testPane: $('test-pane'),
+  testColumnTitle: $('test-column-title'),
+  caseTable: $('case-table'),
+  caseRows: $('case-rows'),
+  planTable: $('plan-table'),
+  planRows: $('plan-rows'),
+  testBlank: $('test-blank'),
+  testBlankTitle: $('test-blank-title'),
+  testBlankText: $('test-blank-text'),
+  testBlankAction: $('test-blank-action'),
+  testCodeCount: $('test-code-count'),
+  codeTable: $('code-table'),
+  codeRows: $('code-rows'),
+  codeRescan: $('code-rescan'),
+  codeRunAll: $('code-run-all'),
+  codeBody: $('code-body'),
+  codeLang: $('code-lang'),
+  codeStatus: $('code-status'),
+  codeHint: $('code-hint'),
+  codeTitle: $('code-title'),
+  codeMeta: $('code-meta'),
+  codeTests: $('code-tests'),
+  codeResultBlock: $('code-result-block'),
+  codeResultLine: $('code-result-line'),
+  codeCases: $('code-cases'),
+  codeOutputBox: $('code-output-box'),
+  codeOutput: $('code-output'),
+  codeRun: $('code-run'),
+  testPlaceholder: $('test-placeholder'),
+  caseBody: $('case-body'),
+  caseRef: $('case-ref'),
+  caseStatus: $('case-status'),
+  caseTitle: $('case-title'),
+  caseMeta: $('case-meta'),
+  casePrecondition: $('case-precondition'),
+  caseSteps: $('case-steps'),
+  caseEdit: $('case-edit'),
+  casePlan: $('case-plan'),
+  caseDelete: $('case-delete'),
+  planBody: $('plan-body'),
+  planStatus: $('plan-status'),
+  planHint: $('plan-hint'),
+  planTitle: $('plan-title'),
+  planMeta: $('plan-meta'),
+  planDesc: $('plan-desc'),
+  planProgress: $('plan-progress'),
+  planRuns: $('plan-runs'),
+  planExport: $('plan-export'),
+  planEdit: $('plan-edit'),
+  planDelete: $('plan-delete'),
+  caseDialog: $('case-dialog'),
+  caseForm: $('case-form'),
+  caseDialogTitle: $('case-dialog-title'),
+  caseSummary: $('case-summary'),
+  caseTitleInput: $('case-title-input'),
+  caseTitleError: $('case-title-error'),
+  casePriorityGroup: $('case-priority-group'),
+  caseStatusGroup: $('case-status-group'),
+  casePreconditionInput: $('case-precondition-input'),
+  stepEditor: $('step-editor'),
+  stepAdd: $('step-add'),
+  caseContext: $('case-context'),
+  caseSubmit: $('case-submit'),
+  planDialog: $('plan-dialog'),
+  planForm: $('plan-form'),
+  planDialogTitle: $('plan-dialog-title'),
+  planSummary: $('plan-summary'),
+  planNameInput: $('plan-name-input'),
+  planNameError: $('plan-name-error'),
+  planStatusGroup: $('plan-status-group'),
+  planStart: $('plan-start'),
+  planEnd: $('plan-end'),
+  planEndError: $('plan-end-error'),
+  planDescInput: $('plan-desc-input'),
+  planCases: $('plan-cases'),
+  planCaseCount: $('plan-case-count'),
+  planContext: $('plan-context'),
+  planSubmit: $('plan-submit'),
+  filesCount: $('files-count'),
+  filesPage: $('files-page'),
+  filesSearch: $('files-search'),
+  filesTable: $('files-table'),
+  filesRows: $('files-rows'),
+  filesBlank: $('files-blank'),
+  filesBlankAction: $('files-blank-action'),
+  filesAdd: $('files-add'),
+  filesAddFolder: $('files-add-folder'),
+  filesAddManual: $('files-add-manual'),
+  filesDetail: $('files-detail'),
+  filesDetailPlaceholder: $('files-detail-placeholder'),
+  filesDetailBody: $('files-detail-body'),
+  fileDetailStatus: $('file-detail-status'),
+  fileDetailSize: $('file-detail-size'),
+  fileDetailTitle: $('file-detail-title'),
+  fileDetailPath: $('file-detail-path'),
+  fileDetailNote: $('file-detail-note'),
+  fileDetailNoteError: $('file-detail-note-error'),
+  fileDetailSave: $('file-detail-save'),
+  fileDetailOpen: $('file-detail-open'),
+  fileDetailEdit: $('file-detail-edit'),
+  fileDetailDelete: $('file-detail-delete'),
+  fileAddDialog: $('file-add-dialog'),
+  fileAddForm: $('file-add-form'),
+  fileAddSummary: $('file-add-summary'),
+  fileAddPrefix: $('file-add-prefix'),
+  fileAddPrefixError: $('file-add-prefix-error'),
+  fileAddContext: $('file-add-context'),
+  fileAddSubmit: $('file-add-submit'),
+  fileDialog: $('file-dialog'),
+  fileDialogTitle: $('file-dialog-title'),
+  fileForm: $('file-form'),
+  fileSummary: $('file-summary'),
+  filePath: $('file-path'),
+  filePathError: $('file-path-error'),
+  fileBrowse: $('file-browse'),
+  fileVpath: $('file-vpath'),
+  fileVpathError: $('file-vpath-error'),
+  detailCases: $('detail-cases'),
+  detailRuns: $('detail-runs'),
+  detailRunsToggle: null, // 超过 3 条运行记录时动态插入的兄弟按钮
+  detailPlanning: $('detail-planning'),
+  detailLinks: $('detail-links'),
+  detailActivities: $('detail-activities'),
+  detailActivityToggle: $('detail-activity-toggle'),
+  detailActivityCount: $('detail-activity-toggle').querySelector('.spec__count'),
+  detailActivityCountSr: $('detail-activity-count-sr'),
+  editPlanning: $('edit-planning'),
+  addLink: $('add-link'),
+  iterationFilter: $('iteration-filter'),
+  manageIterations: $('manage-iterations'),
+  viewSwitch: $('view-switch'),
+  itemBoard: $('item-board'),
+  iterationDialog: $('iteration-dialog'),
+  iterationForm: $('iteration-form'),
+  iterationRows: $('iteration-rows'),
+  iterationName: $('iteration-name'),
+  iterationKind: $('iteration-kind'),
+  iterationStart: $('iteration-start'),
+  iterationEnd: $('iteration-end'),
+  iterationSubmit: $('iteration-submit'),
+  planningDialog: $('planning-dialog'),
+  planningForm: $('planning-form'),
+  planningIteration: $('planning-iteration'),
+  planningParent: $('planning-parent'),
+  planningSubmit: $('planning-submit'),
+  linkDialog: $('link-dialog'),
+  linkForm: $('link-form'),
+  linkRelation: $('link-relation'),
+  linkTarget: $('link-target'),
+  linkHint: $('link-hint'),
+  linkSubmit: $('link-submit'),
+  linkCase: $('link-case'),
+  caseLinkDialog: $('case-link-dialog'),
+  caseLinkForm: $('case-link-form'),
+  caseLinkRows: $('case-link-rows'),
+  caseLinkSubmit: $('case-link-submit'),
+  verifyCommand: $('verify-command'),
+  saveVerify: $('save-verify'),
+  runVerify: $('run-verify'),
+  verifyStatus: $('verify-status'),
+  verifyOutput: $('verify-output'),
+  handoffMd: $('handoff-md'),
+  handoffJson: $('handoff-json'),
+  fileNote: $('file-note'),
+  fileContext: $('file-context'),
+  fileSubmit: $('file-submit'),
+  toasts: $('toasts'),
+};
+
+// 内置的 data: 图标：清除自定义图标时用它还原标签页图标
+const DEFAULT_FAVICON = el.appFavicon ? el.appFavicon.getAttribute('href') : '';
+
+// ── 类型相关的读取辅助 ────────────────────────────────────
+
+function typeDef(key) {
+  return state.types.find((entry) => entry.key === key) || null;
+}
+
+function typeName(key) {
+  const type = typeDef(key);
+  return type ? type.name : key;
+}
+
+function statusLabel(typeKey, status) {
+  const type = typeDef(typeKey);
+  const labels = (type && type.status_labels) || {};
+  return labels[status] || status;
+}
+
+/** 一个类型的界面文案：两段正文的标题取自类型定义，提示语优先用内置类型的专用说法。 */
+function typeText(key) {
+  const type = typeDef(key);
+  const name = type ? type.name : key;
+  const preset = TYPE_TEXT[key] || {};
+  const detail = (type && type.detail) || `${name}描述`;
+  const extra = (type && type.extra) || `${name}结果`;
+  return {
+    detail,
+    extra,
+    detailHint: preset.detailHint || `写清楚这条${name}要做什么、涉及哪些边界情况。`,
+    extraHint: preset.extraHint || '每行一条。完成之后逐条对照。',
+    extraEmpty: preset.extraEmpty || `还没有写${extra}。建议每行写一条可以核对的结果。`,
+    blank: preset.blank || `写下第一条${name}：要做什么、怎样才算完成。`,
+  };
+}
+
+/** 把后端给的类型列表装进 state；当前标签页被删掉时退到第一个类型。 */
+function applyTypes(list) {
+  if (!Array.isArray(list) || !list.length) return;
+  state.types = list;
+  if (!state.types.some((type) => type.key === state.type)) {
+    state.type = state.types[0].key;
+    state.selectedId = null;
+    state.items = [];
+    state.counts = {};
+  }
+}
+
+/** 当前项目：完整信息还没加载回来时，先用侧栏里那份概要顶着。 */
+function currentProject() {
+  return state.project || state.projects.find((project) => project.id === state.projectId) || null;
+}
+
+function currentItem() {
+  return state.items.find((item) => item.id === state.selectedId) || null;
+}
+
+function findItem(key) {
+  return state.items.find((item) => item.id === key || item.ref === key) || null;
+}
+
+function hasFilters() {
+  return state.status !== 'all' || state.priority !== 'all' || Boolean(state.keyword.trim());
+}
+
+/** “3 条需求、1 条缺陷”这样的概括：没有工单的类型不出现，全空时只留第一个。 */
+function countText() {
+  const shown = state.types.filter((type) => state.counts[type.key]);
+  const list = shown.length ? shown : state.types.slice(0, 1);
+  return list.map((type) => `${state.counts[type.key] || 0} 条${type.name}`).join('、');
+}
+
+// ── 后端调用 ──────────────────────────────────────────────
+
+function hasBridge() {
+  return Boolean(window.pywebview && window.pywebview.api);
+}
+
+function send(method, args) {
+  if (hasBridge() && typeof window.pywebview.api[method] === 'function') {
+    return window.pywebview.api[method](...args);
+  }
+  const token = document.querySelector('meta[name="harness-token"]');
+  return fetch(`/api/${method}`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'Harness-Token': token ? token.content : '',
+    },
+    body: JSON.stringify(args),
+  }).then((response) => response.json());
+}
+
+// 一次只发一个请求：后端的每条操作本来就是毫秒级，排队不会有感觉。
+// 并发地压给 pywebview 的原生桥时，偶尔会有一个调用回不来（Promise 永远不结算），
+// 界面就卡在那儿了；串起来发就没有这个问题。
+let callQueue = Promise.resolve();
+
+function call(method, ...args) {
+  const run = () => send(method, args);
+  const result = callQueue.then(run, run);
+  callQueue = result.then(
+    () => undefined,
+    () => undefined,
+  );
+  return result;
+}
+
+/** 兜底报错：异步操作出错时给一条提示，别让控制台里的异常变成“点了没反应”。 */
+function reportError(error) {
+  console.error(error);
+  toast(error && error.message ? error.message : '操作没有完成，请再试一次', 'error');
+}
+
+/**
+ * 把异步操作包起来：统一兜底报错，同一个元素上没走完的操作直接丢掉（防连点）。
+ * 只锁触发它的那个元素——用一把全局的锁会把同时进行的别的操作一起吞掉。
+ */
+function guard(fn) {
+  return async (...args) => {
+    const event = args[0];
+    const target = event && event.currentTarget instanceof Element ? event.currentTarget : null;
+    if (target && target.dataset.pending === 'true') return undefined;
+    if (target) target.dataset.pending = 'true';
+    try {
+      return await fn(...args);
+    } catch (error) {
+      reportError(error);
+      return undefined;
+    } finally {
+      if (target) delete target.dataset.pending;
+    }
+  };
+}
+
+async function busy(button, label, task) {
+  const original = button.textContent;
+  button.disabled = true;
+  button.textContent = label;
+  try {
+    return await task();
+  } finally {
+    button.disabled = false;
+    button.textContent = original;
+  }
+}
+
+// ── 提示条与确认框 ────────────────────────────────────────
+
+function toast(message, tone = 'info') {
+  state.lastToast = message;
+  const node = document.createElement('div');
+  node.className = 'toast';
+  node.dataset.tone = tone;
+  node.append(icon(tone === 'error' ? 'i-warning' : 'i-check'), document.createTextNode(message));
+  el.toasts.append(node);
+  window.setTimeout(() => {
+    node.dataset.leaving = 'true';
+    window.setTimeout(() => node.remove(), 260);
+  }, tone === 'error' ? 5200 : 2600);
+}
+
+let confirmSettle = null;
+
+/** 破坏性操作的确认框。结果由按钮同步结算，不依赖 dialog 的 close 事件。 */
+function confirmDialog({ title, message, okLabel = '删除' }) {
+  el.confirmTitle.textContent = title;
+  el.confirmMessage.textContent = message;
+  el.confirmOk.textContent = okLabel;
+  el.confirmDialog.showModal();
+  el.confirmCancel.focus();
+  return new Promise((resolve) => {
+    confirmSettle = resolve;
+  });
+}
+
+function settleConfirm(value) {
+  if (!confirmSettle) return;
+  const resolve = confirmSettle;
+  confirmSettle = null;
+  el.confirmDialog.close();
+  resolve(value);
+}
+
+// ── 对话框辅助 ────────────────────────────────────────────
+
+function openDialog(dialog) {
+  if (!dialog.open) dialog.showModal();
+}
+
+function closeDialog(dialog) {
+  if (dialog.open) dialog.close();
+}
+
+function showFieldError(input, errorEl, message) {
+  if (errorEl) {
+    errorEl.replaceChildren(icon('i-warning'), document.createTextNode(message));
+    errorEl.hidden = false;
+  }
+  input.setAttribute('aria-invalid', 'true');
+  input.focus();
+  input.addEventListener(
+    'input',
+    () => {
+      if (errorEl) errorEl.hidden = true;
+      input.removeAttribute('aria-invalid');
+    },
+    { once: true },
+  );
+}
+
+function clearFieldError(input, errorEl) {
+  if (errorEl) {
+    errorEl.replaceChildren();
+    errorEl.hidden = true;
+  }
+  input.removeAttribute('aria-invalid');
+}
+
+/** 把后端的失败结果显示到对应的输入框下面；没有对应字段时落到表单顶部的汇总里。 */
+function applyFailure(form, result) {
+  const message = result.error || '保存失败';
+  if (result.field) {
+    const input = form.querySelector(`[name="${result.field}"]`);
+    if (input) {
+      showFieldError(input, $(`${input.id}-error`), message);
+      return;
+    }
+  }
+  const summary = form.querySelector('.form__summary');
+  if (summary) {
+    summary.replaceChildren(icon('i-warning'), document.createTextNode(message));
+    summary.hidden = false;
+    summary.focus();
+  } else {
+    toast(message, 'error');
+  }
+}
+
+// ── 主题与设置 ────────────────────────────────────────────
+
+function systemTheme() {
+  return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+}
+
+function currentTheme() {
+  return document.documentElement.dataset.theme || systemTheme();
+}
+
+function applyTheme(theme) {
+  if (theme) {
+    document.documentElement.dataset.theme = theme;
+  } else {
+    delete document.documentElement.dataset.theme;
+  }
+  const dark = currentTheme() === 'dark';
+  el.themeIcon.setAttribute('href', dark ? '#i-sun' : '#i-moon');
+  el.themeToggle.setAttribute('aria-label', dark ? '切换到浅色主题' : '切换到深色主题');
+}
+
+/** 当前生效的应用名称：没设置时用默认的 project-harness。 */
+function brandingName() {
+  return (state.settings.app_name || '').trim() || APP_NAME_DEFAULT;
+}
+
+/** 当前生效的图标 data URL：只认后端允许的图片类型，别的（比如被直接改库塞进来的）当没有。 */
+function brandingIcon() {
+  const value = state.settings.app_icon || '';
+  return APP_ICON_DATA_URL.test(value) ? value : '';
+}
+
+/** 切换节点的 hidden 属性：SVG 元素没有 .hidden 这个 IDL 属性，只能改特性才能让 CSS 生效。 */
+function setHidden(node, hidden) {
+  if (!node) return;
+  if (hidden) node.setAttribute('hidden', '');
+  else node.removeAttribute('hidden');
+}
+
+/** 把应用名称与图标应用到侧栏、窗口标题、标签页图标与设置页预览。 */
+function applyBranding() {
+  const name = brandingName();
+  el.brandName.textContent = name;
+  document.title = name;
+  const icon = brandingIcon();
+
+  setHidden(el.brandImage, !icon);
+  setHidden(el.brandMark, Boolean(icon));
+  setHidden(el.settingsIconImage, !icon);
+  setHidden(el.settingsIconMark, Boolean(icon));
+  setHidden(el.settingsIconReset, !icon);
+  if (icon) {
+    el.brandImage.src = icon;
+    el.settingsIconImage.src = icon;
+    el.appFavicon.setAttribute('href', icon);
+  } else {
+    el.brandImage.removeAttribute('src');
+    el.settingsIconImage.removeAttribute('src');
+    el.appFavicon.setAttribute('href', DEFAULT_FAVICON);
+  }
+  el.settingsIconState.textContent = icon ? '正在使用自定义图标' : '当前是默认图标';
+  delete el.settingsIconState.dataset.tone;
+}
+
+/** 保存一项界面偏好：不阻塞当前操作，state.settings 以数据库返回的为准。 */
+function saveSetting(key, value) {
+  // 只采信后端回来的那份设置：先改本地再等回执的话，一旦保存失败或被后一个请求覆盖，
+  // 界面上看着像存好了，其实库里没有（“关掉再打开”这类验证会被骗过去）。
+  return call('save_setting', key, value)
+    .then((result) => {
+      if (result.ok) {
+        state.settings = result.settings || state.settings;
+      } else {
+        toast(result.error || '设置没有保存成功', 'error');
+      }
+    })
+    .catch((error) => console.error(error));
+}
+
+// ── 设置页 ────────────────────────────────────────────────
+
+// 主题三选：'system' 表示跟随系统，库里不留这一项，交给 theme.js 跟着操作系统走
+const THEME_CHOICES = [
+  { value: 'system', label: '跟随系统' },
+  { value: 'light', label: '浅色' },
+  { value: 'dark', label: '深色' },
+];
+
+const DENSITY_CHOICES = [
+  { value: 'comfortable', label: '舒适' },
+  { value: 'compact', label: '紧凑' },
+];
+
+function themeSetting() {
+  return state.settings.theme === 'dark' || state.settings.theme === 'light'
+    ? state.settings.theme
+    : 'system';
+}
+
+/** 列表密度：只有“紧凑”往根元素上挂标记，默认的“舒适”什么都不留。 */
+function applyDensity(density) {
+  state.density = density === 'compact' ? 'compact' : 'comfortable';
+  if (state.density === 'compact') {
+    document.documentElement.dataset.density = 'compact';
+  } else {
+    delete document.documentElement.dataset.density;
+  }
+}
+
+/** 分段按钮的选中态：buildChoices 只在点击时切换，设置从别处变了（重开窗口、快捷键）得自己同步。 */
+function markChoice(container, value) {
+  Array.from(container.querySelectorAll('[role="radio"]')).forEach((node) => {
+    node.setAttribute('aria-checked', String(node.dataset.value === value));
+  });
+}
+
+function syncSettingsControls() {
+  markChoice(el.themeChoice, themeSetting());
+  markChoice(el.densityChoice, state.density);
+  el.settingsShowArchived.checked = state.showArchived;
+  el.settingsPythonPath.value = state.settings.python_path || '';
+  el.settingsPhpunitPath.value = state.settings.phpunit_path || '';
+  el.settingsAppName.value = state.settings.app_name || '';
+  el.settingsRunnerState.textContent = '';
+  delete el.settingsRunnerState.dataset.tone;
+  // token 不回填：库里存的是密文，后端也只回空串，输入框一律从空开始（留空＝不改）
+  if (el.settingsTodoistToken) el.settingsTodoistToken.value = '';
+  renderTodoistSettings();
+  applyBranding();
+}
+
+async function setThemePreference(theme) {
+  const saved = theme === 'light' || theme === 'dark' ? theme : '';
+  applyTheme(saved || null);
+  markChoice(el.themeChoice, saved || 'system');
+  await saveSetting('theme', saved);
+}
+
+async function setDensity(density) {
+  applyDensity(density);
+  markChoice(el.densityChoice, state.density);
+  await saveSetting('density', state.density === 'compact' ? 'compact' : '');
+}
+
+/** 应用名称：失焦或回车保存；校验不过就提示并退回库里原来的值。 */
+async function setAppName(input) {
+  const value = input.value.trim();
+  const result = await call('save_setting', 'app_name', value);
+  if (!result.ok) {
+    toast(result.error || '应用名称没有保存成功', 'error');
+    input.value = state.settings.app_name || '';
+    return;
+  }
+  state.settings = result.settings || state.settings;
+  input.value = state.settings.app_name || '';
+  applyBranding();
+}
+
+function setIconStatus(message, tone) {
+  el.settingsIconState.textContent = message;
+  if (tone) el.settingsIconState.dataset.tone = tone;
+  else delete el.settingsIconState.dataset.tone;
+}
+
+/** 保存或清除应用图标；空串表示恢复默认。 */
+async function saveAppIcon(dataUrl) {
+  const result = await call('save_setting', 'app_icon', dataUrl);
+  if (!result.ok) {
+    const message = result.error || '图标没有保存成功';
+    setIconStatus(message, 'error');
+    toast(message, 'error');
+    return;
+  }
+  state.settings = result.settings || state.settings;
+  applyBranding();
+  setIconStatus(dataUrl ? '已保存自定义图标' : '已恢复默认图标', 'ok');
+}
+
+function iconMimeForFile(file) {
+  if (APP_ICON_TYPES.includes(file.type)) return file.type;
+  const extension = (file.name.split('.').pop() || '').toLowerCase();
+  return APP_ICON_EXTENSIONS[extension] || '';
+}
+
+function readFileAsDataUrl(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ''));
+    reader.onerror = () => reject(reader.error || new Error('读取文件失败'));
+    reader.readAsDataURL(file);
+  });
+}
+
+/** 选中图片后：前端先挡掉类型/大小不对的，再读成 data URL 交给后端校验并保存。 */
+async function handleAppIconFile() {
+  const file = el.settingsIconFile.files && el.settingsIconFile.files[0];
+  el.settingsIconFile.value = ''; // 清掉，下次选同一个文件也能触发 change
+  if (!file) return;
+  const mime = iconMimeForFile(file);
+  if (!mime) {
+    const message = '只支持 PNG、JPEG、WebP、GIF、SVG 图片';
+    setIconStatus(message, 'error');
+    toast(message, 'error');
+    return;
+  }
+  if (file.size > APP_ICON_MAX_BYTES) {
+    const message = '图标不能超过 512 KB，请换一张小一点的图片';
+    setIconStatus(message, 'error');
+    toast(message, 'error');
+    return;
+  }
+  let dataUrl;
+  try {
+    const raw = await readFileAsDataUrl(file);
+    // 有些系统不认识文件类型时 FileReader 会给 application/octet-stream，按扩展名改正
+    const comma = raw.indexOf(',');
+    const payload = comma >= 0 ? raw.slice(comma + 1) : raw;
+    dataUrl = raw.startsWith(`data:${mime};base64,`) ? raw : `data:${mime};base64,${payload}`;
+  } catch (error) {
+    const message = '读取图片失败，请重试';
+    setIconStatus(message, 'error');
+    toast(message, 'error');
+    return;
+  }
+  await saveAppIcon(dataUrl);
+}
+
+/** 手填的运行器（Python 解释器 / phpunit 命令）：存库后作废上一份扫描结论。
+ *
+ * 扫描结果是内存里的，里面没有「运行器」本身，但「能不能跑」是点运行时才判断的，
+ * 所以这里只要让用户回到页签时重扫一次，别让他对着旧数据怀疑设置没生效。
+ */
+async function setRunnerPath(key, input) {
+  const value = input.value.trim();
+  await saveSetting(key, value);
+  input.value = state.settings[key] || '';
+  state.codeScanned = null;
+  if (state.section === 'tests') await refreshTests();
+}
+
+/** 自动识别：让后端去本机找一遍装了 pytest 的 Python 和 PHPUnit，找到的填进设置并保存。
+ *
+ * 只填空着的输入框：手填过的（或之前识别留下的）一律不覆盖，避免把用户特意指定的解释器改掉。
+ */
+async function detectRunners() {
+  const status = el.settingsRunnerState;
+  status.textContent = '正在识别…';
+  delete status.dataset.tone;
+  state.runnerDetect = null;
+  el.settingsDetectRunners.disabled = true;
+  let result;
+  try {
+    result = await call('detect_runners', state.projectId || '');
+  } finally {
+    el.settingsDetectRunners.disabled = false;
+  }
+  if (!result || !result.ok) {
+    state.runnerDetect = { ok: false, error: (result && result.error) || '' };
+    status.textContent = (result && result.error) || '识别没有成功，请再试一次';
+    status.dataset.tone = 'error';
+    return;
+  }
+  state.runnerDetect = result;
+  const python = result.python || null;
+  const phpunit = result.phpunit || null;
+  const filled = [];
+  const kept = [];
+  const missing = [];
+
+  if (python && python.command) {
+    if (el.settingsPythonPath.value.trim()) {
+      kept.push('Python');
+    } else {
+      el.settingsPythonPath.value = python.command;
+      await saveSetting('python_path', python.command);
+      el.settingsPythonPath.value = state.settings.python_path || '';
+      filled.push(`${python.version || 'Python'}${python.pytest ? `（${python.pytest}）` : ''}`);
+    }
+  } else {
+    missing.push('装了 pytest 的 Python');
+  }
+  if (phpunit && phpunit.command) {
+    if (el.settingsPhpunitPath.value.trim()) {
+      kept.push('PHPUnit');
+    } else {
+      el.settingsPhpunitPath.value = phpunit.command;
+      await saveSetting('phpunit_path', phpunit.command);
+      el.settingsPhpunitPath.value = state.settings.phpunit_path || '';
+      filled.push(phpunit.version || 'PHPUnit');
+    }
+  } else {
+    missing.push('PHPUnit');
+  }
+
+  if (filled.length) {
+    state.codeScanned = null;
+    if (state.section === 'tests') await refreshTests();
+  }
+
+  const parts = [];
+  if (filled.length) parts.push(`已找到并填入：${filled.join('、')}`);
+  if (kept.length) parts.push(`已有内容未覆盖：${kept.join('、')}`);
+  if (missing.length) parts.push(`没找到：${missing.join('、')}`);
+  if (!filled.length && !kept.length) {
+    status.textContent = `${parts.join('；')}，可以先手动填写或先安装`;
+    status.dataset.tone = 'error';
+  } else {
+    status.textContent = parts.join('；');
+    if (filled.length && !missing.length && !kept.length) status.dataset.tone = 'ok';
+  }
+}
+
+// ── Todoist：工单推过去，链接只存在本机 ────────────────────
+
+/** 读本地账：有没有 token、推到哪个项目、哪些工单推过。不联网，进应用时也能直接跑。 */
+async function refreshTodoist() {
+  const result = await call('todoist_status');
+  if (!result.ok) return;
+  state.todoist.hasToken = Boolean(result.has_token);
+  state.todoist.project = result.project || '';
+  state.todoist.links = result.links || {};
+  state.todoist.encryption = result.encryption || '';
+  state.todoist.encryptionError = result.encryption_error || '';
+  renderTodoistSettings();
+  renderDetail();
+}
+
+/** 这条工单在 Todoist 那边有没有副本；有的话按钮就该说「更新」而不是「推到」。 */
+function todoistLinked(item) {
+  return Boolean(item && state.todoist.links[item.id]);
+}
+
+function renderTodoistSettings() {
+  if (!el.settingsTodoistProject) return;
+  const current = state.todoist.project || '';
+  const options = [{ id: '', name: '收件箱' }].concat(state.todoist.projects || []);
+  // 项目列表还没拉回来时，已存的目标 id 不能凭空显示成「收件箱」
+  if (current && !options.some((project) => project.id === current)) {
+    options.push({ id: current, name: `（未识别的项目 ${current}）` });
+  }
+  // 这个函数每次重画界面都会走一遍：选项没变就别重建（重建会拖慢整个 renderAll）
+  const signature = options.map((project) => `${project.id}\u0000${project.name}`).join('\u0001');
+  if (signature !== todoistOptionsSignature) {
+    todoistOptionsSignature = signature;
+    el.settingsTodoistProject.replaceChildren(
+      ...options.map((project) => {
+        const node = document.createElement('option');
+        node.value = project.id;
+        node.textContent = project.name;
+        return node;
+      }),
+    );
+  }
+  el.settingsTodoistProject.value = current;
+  const tone = state.todoist.tone;
+  if (tone) {
+    el.settingsTodoistState.textContent = state.todoist.note;
+    el.settingsTodoistState.dataset.tone = tone;
+  } else {
+    const broken = state.todoist.encryptionError;
+    el.settingsTodoistState.textContent = broken
+      ? '之前存的 token 解不开了，重填一次'
+      : state.todoist.hasToken
+        ? '已保存 token'
+        : '还没填 token';
+    if (broken) el.settingsTodoistState.dataset.tone = 'error';
+    else delete el.settingsTodoistState.dataset.tone;
+  }
+  el.settingsTodoistClear.hidden = !state.todoist.hasToken;
+  el.settingsTodoistCrypto.textContent = cryptoNote();
+}
+
+let todoistOptionsSignature = null; // 下拉里现在是哪批项目
+
+/** 一句话说清 token 是怎么存的；没有加密后端时直接告诉用户存不进去。 */
+function cryptoNote() {
+  const kind = state.todoist.encryption;
+  if (kind === 'aes') return 'token 加密后写入数据库：AES-256-GCM，密钥是数据库旁边的 secret.key（换机器时一起拷走即可）';
+  if (kind === 'dpapi') return 'token 加密后写入数据库：Windows DPAPI，密钥由当前 Windows 账户托管';
+  return '当前环境没有加密后端，token 存不进去：先 pip install cryptography';
+}
+
+function todoistNote(text, tone) {
+  state.todoist.note = text;
+  state.todoist.tone = tone || '';
+  renderTodoistSettings();
+}
+
+/** 后端的 kind 是 todoist_ + token/network/limit/api，翻成人话；原文留着当兜底。 */
+function todoistMessage(result) {
+  const kind = String((result && result.kind) || '');
+  if (kind === 'todoist_token') return result.error || '还没填 Todoist token';
+  if (kind === 'todoist_network') return '连不上 Todoist，检查下网络';
+  if (kind === 'todoist_limit') return 'Todoist 限流了，等一会儿再试';
+  return (result && result.error) || 'Todoist 返回了错误';
+}
+
+/** 存 token 顺手连一次：填完就知道能不能用，不用再点第二下。 */
+/** 存 token 顺手连一次：填完就知道能不能用。输入框留空表示“不改”，只验证已存的那份。 */
+async function setTodoistToken() {
+  const value = el.settingsTodoistToken.value.trim();
+  if (!value) {
+    if (!state.todoist.hasToken) {
+      todoistNote('还没填 token', '');
+      return;
+    }
+    await loadTodoistProjects();
+    return;
+  }
+  await saveSetting('todoist_token', value);
+  el.settingsTodoistToken.value = '';
+  state.todoist.hasToken = true;
+  state.todoist.projects = [];
+  await loadTodoistProjects();
+}
+
+/** 清掉库里的 token（密文也一起删）。界面上不保留任何可还原的副本。 */
+async function clearTodoistToken() {
+  await saveSetting('todoist_token', '');
+  state.todoist.hasToken = false;
+  state.todoist.projects = [];
+  state.todoist.project = '';
+  todoistNote('token 已清除', '');
+  renderDetail();
+}
+
+async function loadTodoistProjects() {
+  todoistNote('正在连接…', '');
+  const result = await call('todoist_projects');
+  if (!result.ok) {
+    todoistNote(todoistMessage(result), 'error');
+    return false;
+  }
+  state.todoist.projects = result.projects || [];
+  state.todoist.hasToken = true;
+  todoistNote(`已连接，${state.todoist.projects.length} 个项目`, 'ok');
+  return true;
+}
+
+/** 推一条。返回里的 links 是整份账，直接覆盖本地缓存，省得自己算。 */
+async function pushTodoistItem(item) {
+  if (!item) return;
+  const result = await call('push_to_todoist', state.projectId, item.id);
+  if (!result.ok) {
+    if (result.kind === 'todoist_token') state.todoist.hasToken = false;
+    toast(todoistMessage(result), 'error');
+    renderTodoistSettings();
+    return;
+  }
+  state.todoist.links = result.links || state.todoist.links;
+  const failed = (result.failed || [])[0];
+  if (failed) {
+    toast(todoistMessage(failed), 'error');
+    return;
+  }
+  toast(result.summary && result.summary.created ? '已新建 Todoist 任务' : '已更新 Todoist 任务', 'ok');
+  renderDetail();
+}
+
+/** “显示已归档”的唯一入口：设置页「常规」里的开关，存库、重载列表、控件一起同步。 */
+async function setShowArchived(value) {
+  state.showArchived = Boolean(value);
+  el.settingsShowArchived.checked = state.showArchived;
+  saveSetting('show_archived', state.showArchived ? '1' : '');
+  await loadProjects();
+  const exists = state.projects.some((project) => project.id === state.projectId);
+  if (!exists) {
+    state.projectId = state.projects.length ? state.projects[0].id : null;
+    state.selectedId = null;
+    saveSetting('last_project', state.projectId || '');
+  }
+  await reloadAndRender();
+}
+
+/** 归档列表：设置页「归档」分类里展示名称、创建时间、归档时间和恢复按钮。 */
+async function renderArchivedProjects() {
+  const result = await call('list_projects', true);
+  if (!result.ok) {
+    toast(result.error || '已归档项目没有加载出来', 'error');
+    return;
+  }
+  const archived = (result.projects || []).filter((project) => project.status === 'archived');
+  el.archiveList.replaceChildren(
+    ...archived.map((project) => {
+      const row = document.createElement('li');
+      row.className = 'archive-row';
+      row.dataset.projectId = project.id;
+
+      const info = document.createElement('div');
+      info.className = 'archive-row__info';
+      const name = document.createElement('span');
+      name.className = 'archive-row__name';
+      name.textContent = project.name;
+      const meta = document.createElement('span');
+      meta.className = 'archive-row__meta';
+      meta.textContent = `创建于 ${project.created_at || '—'}，归档于 ${project.archived_at || '—'}`;
+      info.append(name, meta);
+
+      const action = document.createElement('button');
+      action.type = 'button';
+      action.className = 'button button--ghost archive-row__restore';
+      action.dataset.projectId = project.id;
+      action.dataset.projectName = project.name;
+      action.textContent = '恢复';
+      row.append(info, action);
+      return row;
+    }),
+  );
+  el.archiveEmpty.hidden = archived.length > 0;
+}
+
+const SETTINGS_TABS = ['general', 'types', 'tests', 'environment', 'archive', 'integrations'];
+
+/** 设置页的分类切换：只动选中态和面板显隐，焦点留在被点的 tab 上。 */
+function setSettingsTab(tab) {
+  if (!SETTINGS_TABS.includes(tab)) return;
+  state.settingsTab = tab;
+  Array.from(el.settingsTabs.querySelectorAll('[role="tab"]')).forEach((node) => {
+    const active = node.dataset.settingsTab === tab;
+    node.setAttribute('aria-selected', String(active));
+    node.tabIndex = active ? 0 : -1;
+  });
+  SETTINGS_TABS.forEach((key) => {
+    const panel = $(`settings-panel-${key}`);
+    if (panel) panel.hidden = key !== tab;
+  });
+  // 类型列表会在别处（新建/编辑/删除）重画，切进来时重画一次带出最新状态
+  if (tab === 'types' && el.typeList) renderTypeList();
+  if (tab === 'archive') renderArchivedProjects();
+  if (tab === 'integrations') renderTodoistSettings();
+  // 环境监测：切到这个分类就自动检测一次，按钮可以手动重测
+  if (tab === 'environment') refreshEnvironment();
+}
+
+// ── 环境监测：Git / npm 是否安装 ─────────────────────────────
+
+/** 画「环境监测」列表：每个工具一行，标出已安装 / 未安装、版本与路径。 */
+function renderEnvironment() {
+  const tools = (state.environment && state.environment.tools) || [];
+  el.settingsEnvironmentList.replaceChildren(
+    ...tools.map((tool) => {
+      const installed = Boolean(tool.installed);
+      const row = document.createElement('li');
+      row.className = 'environment-row';
+      row.dataset.tool = tool.key;
+      row.dataset.installed = String(installed);
+
+      const head = document.createElement('span');
+      head.className = 'environment-row__head';
+      const name = document.createElement('span');
+      name.className = 'environment-row__name';
+      name.textContent = tool.name || tool.key;
+      const badge = document.createElement('span');
+      badge.className = 'environment-row__state';
+      badge.dataset.installed = String(installed);
+      badge.textContent = installed ? '已安装' : '未安装';
+      head.append(name, badge);
+
+      const meta = document.createElement('span');
+      meta.className = 'environment-row__meta';
+      if (installed) {
+        const version = tool.version || '版本未知';
+        meta.textContent = tool.path ? `${version} · ${tool.path}` : version;
+      } else {
+        meta.textContent = `未在 PATH 中找到命令${tool.hint ? `；${tool.hint}` : ''}`;
+      }
+      meta.title = meta.textContent;
+      row.append(head, meta);
+      return row;
+    }),
+  );
+}
+
+/** 环境监测：让后端找一遍 Git 与 npm 是否安装，并更新列表和汇总状态。 */
+async function refreshEnvironment() {
+  if (state.environmentLoading) return;
+  state.environmentLoading = true;
+  const status = el.settingsEnvironmentState;
+  status.textContent = '正在检测 Git 与 npm…';
+  delete status.dataset.tone;
+  el.settingsEnvironmentRefresh.disabled = true;
+  let result;
+  let failure = '';
+  try {
+    result = await call('check_environment');
+  } catch (error) {
+    failure = error && error.message ? error.message : '';
+  } finally {
+    state.environmentLoading = false;
+    el.settingsEnvironmentRefresh.disabled = false;
+  }
+  if (!result || !result.ok) {
+    const message = failure || (result && result.error) || '请稍后再试';
+    state.environment = { ok: false, tools: [], error: message };
+    renderEnvironment();
+    status.textContent = `检测失败：${message}`;
+    status.dataset.tone = 'error';
+    return;
+  }
+  state.environment = result;
+  renderEnvironment();
+  const tools = result.tools || [];
+  const missing = tools.filter((tool) => !tool.installed).map((tool) => tool.name || tool.key);
+  if (!tools.length) {
+    status.textContent = '没有可监测的环境项';
+    status.dataset.tone = 'error';
+  } else if (!missing.length) {
+    status.textContent = `全部可用：${tools.map((tool) => tool.name || tool.key).join('、')} 已安装`;
+    status.dataset.tone = 'ok';
+  } else {
+    status.textContent = `已安装 ${tools.length - missing.length} / ${tools.length} 项，缺少：${missing.join('、')}`;
+    status.dataset.tone = 'error';
+  }
+}
+
+function openSettingsPage(tab) {
+  if (state.page !== 'settings') {
+    state.page = 'settings';
+    syncSettingsControls();
+    renderPage();
+  }
+  setSettingsTab(tab && SETTINGS_TABS.includes(tab) ? tab : state.settingsTab);
+  el.settingsTitle.focus();
+}
+
+function closeSettingsPage() {
+  if (state.page !== 'settings') return;
+  state.page = 'items';
+  renderPage();
+}
+
+
+// ── 菜单 ──────────────────────────────────────────────────
+
+let menuAnchor = null;
+
+function closeMenu() {
+  if (el.menu.hidden) return;
+  el.menu.hidden = true;
+  el.menu.replaceChildren();
+  const anchor = menuAnchor;
+  menuAnchor = null;
+  if (anchor && anchor.isConnected) {
+    anchor.setAttribute('aria-expanded', 'false');
+    anchor.focus();
+  }
+}
+
+function openMenu(anchor, items) {
+  closeMenu();
+  menuAnchor = anchor;
+  el.menu.replaceChildren(
+    ...items.map((entry) => {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.setAttribute('role', 'menuitem');
+      button.disabled = Boolean(entry.disabled);
+      button.innerHTML = String(
+        html`${icon(entry.icon || 'i-download')}<span>${entry.label}</span>`,
+      );
+      button.addEventListener('click', () => {
+        closeMenu();
+        entry.onSelect();
+      });
+      return button;
+    }),
+  );
+  const rect = anchor.getBoundingClientRect();
+  el.menu.style.left = `${Math.max(8, rect.right - 208)}px`;
+  el.menu.style.top = `${rect.bottom + 6}px`;
+  el.menu.hidden = false;
+  anchor.setAttribute('aria-expanded', 'true');
+  const first = el.menu.querySelector('[role="menuitem"]:not(:disabled)');
+  if (first) first.focus();
+}
+
+// ── 渲染：侧栏 ────────────────────────────────────────────
+
+function renderSidebar() {
+  el.projectCount.textContent = String(state.projects.length);
+  el.projectList.replaceChildren(
+    ...state.projects.map((project) => {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'project';
+      button.dataset.id = project.id;
+      button.dataset.status = project.status;
+      const open = Math.max(0, project.total - project.done - project.cancelled);
+      button.innerHTML = String(
+        html`${icon(
+          PROJECT_STATUS_ICON[project.status] || 'i-project',
+          'icon project__icon',
+        )}<span class="project__name">${project.name}</span><span class="project__count">${open}</span>`,
+      );
+      button.setAttribute(
+        'aria-label',
+        `${project.name}，${PROJECT_STATUS_LABELS[project.status] || project.status}，${open} 条未完成`,
+      );
+      if (project.id === state.projectId) button.setAttribute('aria-current', 'true');
+      return button;
+    }),
+  );
+}
+
+// ── 渲染：多项目总览 ────────────────────────────────────────
+
+// 项目色只用于圆点和分段进度条（数据可视化），全部取自既有颜色令牌，深色主题自动适配
+const OVERVIEW_COLORS = ['--ok', '--danger', '--busy', '--accent', '--urgent', '--accent-hover'];
+
+function overviewColor(project, index) {
+  return OVERVIEW_COLORS[index % OVERVIEW_COLORS.length];
+}
+
+function overviewPhase(project) {
+  const iteration = project.iteration;
+  if (iteration) {
+    return iteration.kind === 'milestone' ? `里程碑 · ${iteration.name}` : iteration.name;
+  }
+  return PROJECT_STATUS_LABELS[project.status] || '未设阶段';
+}
+
+function overviewNext(project) {
+  const next = project.next_item;
+  if (!next) return project.total ? '全部工单已完成' : '还没有工单';
+  const label = DEFAULT_STATUS_LABELS[next.status] || next.status;
+  return `${label} · ${next.ref} ${next.title}`;
+}
+
+function overviewBar(project) {
+  const percent = Math.max(0, Math.min(100, Number(project.percent) || 0));
+  const bar = document.createElement('div');
+  bar.className = 'ov-bar';
+  bar.setAttribute('role', 'progressbar');
+  bar.setAttribute('aria-valuemin', '0');
+  bar.setAttribute('aria-valuemax', '100');
+  bar.setAttribute('aria-valuenow', String(percent));
+  const fill = document.createElement('span');
+  fill.className = 'ov-bar__fill';
+  fill.style.width = `${percent}%`;
+  bar.append(fill);
+  return bar;
+}
+
+function overviewMeta(project) {
+  return `已交付 ${project.done}/${project.total} · ${
+    project.deadline ? `${project.deadline} 截止` : '未设截止'
+  } · ${overviewNext(project)}`;
+}
+
+function overviewEnterButton(project, className) {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = className;
+  button.dataset.enter = project.id;
+  button.setAttribute('aria-label', `进入项目 ${project.name}`);
+  button.append(icon('i-arrow-up-right'));
+  return button;
+}
+
+function overviewCard(project, index) {
+  const card = document.createElement('article');
+  card.className = 'ov-card';
+  card.dataset.id = project.id;
+  card.style.setProperty('--ov-color', `var(${overviewColor(project, index)})`);
+  card.innerHTML = String(html`
+    <div class="ov-card__head">
+      <div class="ov-card__title">
+        <span class="ov-card__dot"></span><span class="ov-card__name">${project.name}</span>
+      </div>
+    </div>
+    <div class="ov-card__sub">
+      <span class="ov-card__phase">${overviewPhase(project)}</span>
+      <span class="ov-card__percent">${project.percent}%</span>
+    </div>
+  `);
+  card.querySelector('.ov-card__head').append(
+    overviewEnterButton(project, 'icon-button ov-card__open'),
+  );
+  card.append(overviewBar(project));
+  const meta = document.createElement('div');
+  meta.className = 'ov-card__meta';
+  meta.innerHTML = String(html`
+    <span>已交付 ${project.done}/${project.total}</span>
+    <span>${project.deadline ? `${project.deadline} 截止` : '未设截止'}</span>
+  `);
+  const next = document.createElement('p');
+  next.className = 'ov-card__next';
+  next.textContent = overviewNext(project);
+  const foot = document.createElement('button');
+  foot.type = 'button';
+  foot.className = 'button button--tiny button--ghost ov-card__enter';
+  foot.dataset.enter = project.id;
+  foot.append(icon('i-layers'), document.createTextNode('查看工单'));
+  card.append(meta, next, foot);
+  return card;
+}
+
+function overviewRow(project, index) {
+  const row = document.createElement('div');
+  row.className = 'ov-row';
+  row.dataset.id = project.id;
+  row.style.setProperty('--ov-color', `var(${overviewColor(project, index)})`);
+  row.innerHTML = String(html`
+    <div class="ov-row__title">
+      <span class="ov-row__dot"></span><span class="ov-row__name">${project.name}</span>
+    </div>
+    <span class="ov-row__phase">${overviewPhase(project)}</span>
+    <span class="ov-row__percent">${project.percent}%</span>
+    <div class="ov-row__meta">${overviewMeta(project)}</div>
+  `);
+  const bar = overviewBar(project);
+  bar.className = 'ov-bar ov-row__bar';
+  row.append(bar, overviewEnterButton(project, 'icon-button ov-row__enter'));
+  return row;
+}
+
+function renderOverview() {
+  const projects = state.overviewProjects.filter((project) => (
+    state.overviewStatus === 'all' || project.status === state.overviewStatus
+  ));
+  el.overviewCount.textContent = `${projects.length} 个项目`;
+  el.overviewBody.replaceChildren();
+  if (!projects.length) {
+    const empty = document.createElement('p');
+    empty.className = 'overview__empty';
+    empty.textContent = state.overviewProjects.length ? '没有符合状态的项目' : '还没有项目，先新建一个吧。';
+    el.overviewBody.append(empty);
+    return;
+  }
+  const list = document.createElement('div');
+  const isGrid = state.overviewView === 'grid';
+  list.className = isGrid ? 'overview__grid' : 'overview__list';
+  list.append(...projects.map(isGrid ? overviewCard : overviewRow));
+  el.overviewBody.append(list);
+}
+
+async function openOverview() {
+  openDialog(el.overviewDialog);
+  const result = await call('projects_overview', state.showArchived);
+  if (!result.ok) {
+    toast(result.error || '总览加载失败', 'error');
+    return;
+  }
+  state.overviewProjects = result.projects || [];
+  renderOverview();
+}
+
+function enterFromOverview(projectId) {
+  closeDialog(el.overviewDialog);
+  if (state.projects.some((project) => project.id === projectId)) selectProject(projectId);
+}
+
+// ── 渲染：项目头部 ────────────────────────────────────────
+
+function renderDistribution() {
+  el.distributionTrack.replaceChildren(
+    ...STATUSES.map((status) => {
+      const count = state.overallStats[status] || 0;
+      const segment = document.createElement('span');
+      segment.className = 'segment';
+      segment.dataset.status = status;
+      segment.style.flexGrow = String(count);
+      segment.hidden = count === 0;
+      return segment;
+    }),
+  );
+  el.distributionLegend.replaceChildren(
+    ...STATUSES.map((status) => {
+      const count = state.overallStats[status] || 0;
+      const label = DEFAULT_STATUS_LABELS[status] || status;
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'legend';
+      button.dataset.status = status;
+      button.setAttribute('aria-pressed', String(state.status === status));
+      button.setAttribute('aria-label', `全部工单：${label} ${count} 条，点击筛选`);
+      button.innerHTML = String(
+        html`<span class="legend__dot" data-status="${status}"></span>${label} <b>${count}</b>`,
+      );
+      button.addEventListener('click', guard(() => setStatusFilter(status)));
+      return button;
+    }),
+  );
+}
+
+/** 当前在工单页还是设置页；两页都不占的时候才露出“还没有项目”的空状态。 */
+function renderPage() {
+  const inSettings = state.page === 'settings';
+  el.settingsPage.hidden = !inSettings;
+  el.workspace.hidden = inSettings || !state.projectId;
+  el.blankProjects.hidden = inSettings || Boolean(state.projects.length);
+  el.openSettings.setAttribute('aria-pressed', String(inSettings));
+  renderSection();
+}
+
+function renderHeader() {
+  const project = currentProject();
+  if (!project) return;
+  el.projectTitle.textContent = project.name;
+  el.projectStatus.textContent = PROJECT_STATUS_LABELS[project.status] || project.status;
+  el.projectStatus.dataset.status = project.status;
+  el.projectStatus.hidden = project.status === 'active'; // 进行中的项目不挂状态标签
+  el.projectOverview.textContent = project.description || '';
+  el.projectOverview.hidden = !project.description;
+  el.openFolder.hidden = !project.path;
+  const archived = project.status === 'archived';
+  el.archiveProject.textContent = archived ? '恢复' : '归档';
+  el.archiveProject.setAttribute('aria-label', archived ? '恢复项目' : '归档项目');
+  el.archiveProject.title = archived ? '把项目恢复为进行中' : '把项目收进“已归档”';
+  renderDistribution();
+}
+
+// ── 渲染：类型标签页 ──────────────────────────────────────
+
+let tabSignature = '';
+
+function renderTabs() {
+  const signature = state.types.map((type) => `${type.key}:${type.name}`).join('|');
+  if (signature !== tabSignature) {
+    tabSignature = signature;
+    el.typeTabs.replaceChildren(
+      ...state.types.map((type) => {
+        const tab = document.createElement('button');
+        tab.type = 'button';
+        tab.className = 'tab';
+        tab.id = `tab-${type.key}`;
+        tab.dataset.type = type.key;
+        tab.setAttribute('role', 'tab');
+        tab.setAttribute('aria-controls', 'item-pane');
+        const count = document.createElement('span');
+        count.className = 'tab__count';
+        count.id = `tab-count-${type.key}`;
+        tab.append(document.createTextNode(type.name), count);
+        return tab;
+      }),
+    );
+  }
+  Array.from(el.typeTabs.children).forEach((tab) => {
+    const active = tab.dataset.type === state.type;
+    tab.setAttribute('aria-selected', String(active));
+    tab.tabIndex = active ? 0 : -1;
+  });
+  state.types.forEach((type) => {
+    const count = $(`tab-count-${type.key}`);
+    if (count) count.textContent = String(state.counts[type.key] || 0);
+  });
+}
+
+/** 标签页上跟类型有关的文案：按钮、搜索框、列表与详情的无障碍标签。 */
+function renderTypeText() {
+  const name = typeName(state.type);
+  el.newItemLabel.textContent = `新增${name}`;
+  el.search.placeholder = `搜索${name}`;
+  el.search.setAttribute('aria-label', `搜索${name}`);
+  el.itemPane.setAttribute('aria-label', `${name}列表`);
+  el.itemColumnTitle.textContent = name;
+  el.detailPane.setAttribute('aria-label', `${name}详情`);
+  el.deleteItem.setAttribute('aria-label', `删除这条${name}`);
+  el.newItem.setAttribute('aria-label', `新增${name}`);
+}
+
+function renderPriorityFilter() {
+  const entries = [{ value: 'all', label: '全部' }].concat(
+    PRIORITIES.map((priority) => ({
+      value: priority,
+      label: PRIORITY_LABELS[priority],
+      icon: PRIORITY_ICON[priority],
+    })),
+  );
+  el.priorityFilter.querySelectorAll('button').forEach((button) => button.remove());
+  entries.forEach((entry) => {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.dataset.value = entry.value;
+    button.setAttribute('aria-pressed', String(state.priority === entry.value));
+    if (entry.icon) button.append(icon(entry.icon));
+    button.append(document.createTextNode(entry.label));
+    button.addEventListener('click', guard(() => setPriorityFilter(entry.value)));
+    el.priorityFilter.append(button);
+  });
+}
+
+function renderIterationFilter() {
+  const select = el.iterationFilter;
+  const current = state.iterationFilter;
+  select.replaceChildren();
+  const all = document.createElement('option');
+  all.value = '';
+  all.textContent = '全部迭代';
+  select.append(all);
+  const none = document.createElement('option');
+  none.value = 'none';
+  none.textContent = '无归属';
+  select.append(none);
+  state.iterations.forEach((it) => {
+    const option = document.createElement('option');
+    option.value = it.id;
+    option.textContent = `${it.kind_label}｜${it.name}`;
+    select.append(option);
+  });
+  select.value = current;
+}
+
+/** 列表 / 看板切换：同一份筛选数据，两种视图。 */
+function renderViewSwitch() {
+  Array.from(el.viewSwitch.querySelectorAll('button')).forEach((button) => {
+    button.setAttribute('aria-pressed', String(button.dataset.view === state.itemView));
+  });
+  el.itemPane.hidden = state.itemView !== 'list';
+  el.itemBoard.hidden = state.itemView !== 'board';
+}
+
+// 看板内正在拖拽的工单 id（同页面拖拽，dragend / drop 后清空）
+let boardDragId = null;
+
+function renderBoard() {
+  renderViewSwitch();
+  if (state.itemView !== 'board') return;
+  const statuses = STATUSES;
+  el.itemBoard.replaceChildren(
+    ...statuses.map((status) => {
+      const column = document.createElement('div');
+      column.className = 'board__column';
+      column.dataset.status = status;
+      const head = document.createElement('h3');
+      head.className = 'board__head';
+      const label = document.createElement('span');
+      label.textContent = statusLabel(state.type, status);
+      const count = document.createElement('span');
+      count.className = 'board__count';
+      const cards = state.items.filter((item) => item.status === status);
+      count.textContent = String(cards.length);
+      head.append(label, count);
+      const body = document.createElement('div');
+      body.className = 'board__cards';
+      if (!cards.length) {
+        const empty = document.createElement('p');
+        empty.className = 'board__empty';
+        empty.textContent = '（空）';
+        body.append(empty);
+      } else {
+        cards.forEach((item) => {
+          const card = document.createElement('button');
+          card.type = 'button';
+          card.className = 'board__card';
+          card.dataset.id = item.id;
+          card.draggable = true;
+          card.setAttribute('aria-current', String(item.id === state.selectedId));
+          const ref = document.createElement('span');
+          ref.className = 'board__card-ref';
+          ref.textContent = item.ref;
+          const title = document.createElement('span');
+          title.className = 'board__card-title';
+          title.textContent = item.title;
+          card.append(ref, title);
+          card.addEventListener('click', () => selectItem(item.id));
+          card.addEventListener('dragstart', (event) => {
+            boardDragId = item.id;
+            card.classList.add('board__card--dragging');
+            if (event.dataTransfer) {
+              event.dataTransfer.effectAllowed = 'move';
+              event.dataTransfer.setData('text/plain', item.id);
+            }
+          });
+          card.addEventListener('dragend', () => {
+            boardDragId = null;
+            card.classList.remove('board__card--dragging');
+            el.itemBoard
+              .querySelectorAll('.board__column--drop')
+              .forEach((column) => column.classList.remove('board__column--drop'));
+          });
+          body.append(card);
+        });
+      }
+      column.addEventListener('dragover', (event) => {
+        event.preventDefault();
+        column.classList.add('board__column--drop');
+        if (event.dataTransfer) event.dataTransfer.dropEffect = 'move';
+      });
+      column.addEventListener('dragleave', (event) => {
+        if (!column.contains(event.relatedTarget)) column.classList.remove('board__column--drop');
+      });
+      column.addEventListener('drop', (event) => {
+        event.preventDefault();
+        column.classList.remove('board__column--drop');
+        const itemId = boardDragId
+          || (event.dataTransfer ? event.dataTransfer.getData('text/plain') : '');
+        boardDragId = null;
+        if (itemId) changeStatus(itemId, status);
+      });
+      column.append(head, body);
+      return column;
+    }),
+  );
+}
+
+// ── 渲染：列表 ────────────────────────────────────────────
+
+function renderList() {
+  const hasItems = state.items.length > 0;
+  el.itemTable.hidden = !hasItems;
+  el.blankItems.hidden = hasItems || !state.projectId;
+  if (!state.projectId) return;
+
+  const filtered = hasFilters();
+  const text = typeText(state.type);
+  el.blankTitle.textContent = filtered ? '没有符合条件的工单' : `还没有${typeName(state.type)}`;
+  el.blankText.textContent = filtered ? '换个状态、优先级或关键字再试试。' : text.blank;
+  el.blankAction.textContent = filtered ? '清除筛选' : `新建${typeName(state.type)}`;
+  el.blankAction.hidden = filtered ? false : !state.project;
+
+  el.itemRows.replaceChildren(
+    ...state.items.map((item) => {
+      const row = document.createElement('tr');
+      row.className = 'item';
+      row.dataset.id = item.id;
+      row.dataset.status = item.status;
+      row.setAttribute('aria-current', String(item.id === state.selectedId));
+      row.tabIndex = item.id === state.selectedId ? 0 : -1;
+      row.innerHTML = String(
+        html`<td class="item__ref">${item.ref}</td>
+          <td>
+            <span class="item__title"
+              >${icon(PRIORITY_ICON[item.priority] || 'i-medium', 'icon item__priority')}<span class="item__text">${item.title}</span></span
+            >
+          </td>
+          <td>
+            <span class="status" data-status="${item.status}"
+              >${icon(STATUS_ICON[item.status])}${statusLabel(item.type, item.status)}</span
+            >
+          </td>
+          <td class="time">${formatDate(item.start_at)}</td>
+          <td class="time">${formatDate(item.end_at)}</td>`,
+      );
+      return row;
+    }),
+  );
+
+  if (state.freshId) {
+    const row = el.itemRows.querySelector(`tr[data-id="${state.freshId}"]`);
+    if (row) row.dataset.fresh = 'true';
+  }
+}
+
+/** 今年的日期只显示“12-20”，其它年份显示完整日期；空值留白。 */
+function formatDate(value) {
+  if (!value) return '';
+  const year = String(new Date().getFullYear());
+  return value.startsWith(`${year}-`) ? value.slice(5) : value;
+}
+
+// ── 渲染：详情 ────────────────────────────────────────────
+
+let copiedRef = null;
+
+/** 工单列表工具栏「更多」下拉里的动作，按当前选中工单的状态和 Todoist 配置决定。 */
+function toolbarMoreItems(item) {
+  if (!item) return [];
+  const items = [];
+  if (item.status === 'todo') {
+    items.push({
+      label: '开始',
+      icon: 'i-progress',
+      onSelect: () => guard(changeStatus)(item.id, 'in_progress'),
+    });
+  } else if (item.status === 'in_progress') {
+    items.push({
+      label: '完成',
+      icon: 'i-done',
+      onSelect: () => guard(changeStatus)(item.id, 'done'),
+    });
+  }
+  if (state.todoist.hasToken) {
+    items.push({
+      label: todoistLinked(item) ? '更新 Todoist' : '推到 Todoist',
+      icon: 'i-layers',
+      onSelect: () => guard(pushTodoistItem)(item),
+    });
+  }
+  return items;
+}
+
+function renderToolbarMore() {
+  el.toolbarMore.hidden = toolbarMoreItems(currentItem()).length === 0;
+}
+
+function renderDetail() {
+  const item = currentItem();
+  el.detailPlaceholder.hidden = Boolean(item);
+  el.detailBody.hidden = !item;
+  if (!item) {
+    closeMenu();
+    return;
+  }
+  const text = typeText(item.type);
+  el.detailRef.textContent = item.ref;
+  el.detailTitle.textContent = item.title;
+  el.detailDescTitle.textContent = text.detail;
+  el.detailDesc.textContent = item.description || '未填写';
+  el.detailDesc.dataset.empty = item.description ? 'false' : 'true';
+  el.detailOutcomeTitle.textContent = text.extra;
+
+  const lines = String(item.outcome || '')
+    .split('\n')
+    .map((line) => line.trim())
+    .filter(Boolean);
+  if (lines.length) {
+    el.detailOutcome.replaceChildren(
+      ...lines.map((line) => {
+        const node = document.createElement('li');
+        node.textContent = line;
+        return node;
+      }),
+    );
+  } else {
+    const node = document.createElement('li');
+    node.className = 'is-empty';
+    node.textContent = text.extraEmpty;
+    el.detailOutcome.replaceChildren(node);
+  }
+
+  el.detailMeta.replaceChildren();
+  const addMeta = (content) => {
+    const span = document.createElement('span');
+    span.textContent = content;
+    el.detailMeta.append(span);
+  };
+  addMeta(item.type_name || typeName(item.type));
+  addMeta(`优先级 ${item.priority_label || PRIORITY_LABELS[item.priority] || item.priority}`);
+  if (item.start_at || item.end_at) {
+    addMeta(`${item.start_at || '未定'} → ${item.end_at || '未定'}`);
+  }
+  addMeta(`更新于 ${item.updated_at}`);
+  if (todoistLinked(item)) addMeta('Todoist 已同步');
+
+  el.detailStatusIcon.setAttribute('href', `#${STATUS_ICON[item.status] || 'i-todo'}`);
+  el.detailStatusLabel.textContent = statusLabel(item.type, item.status);
+  el.statusButton.dataset.status = item.status;
+  el.statusButton.setAttribute('aria-label', `状态：${statusLabel(item.type, item.status)}，点击修改`);
+
+  renderToolbarMore();
+
+  if (copiedRef !== item.id) {
+    el.copyLabel.textContent = '复制 AI 提示词';
+    el.copyIcon.setAttribute('href', '#i-spark');
+  }
+  refreshClosure();
+  refreshPlanning();
+  refreshLinks();
+  refreshActivities();
+}
+
+// ── 渲染：规划与关系 / 活动流（P1） ─────────────────────────
+
+async function refreshPlanning() {
+  const item = currentItem();
+  if (!item) return;
+  const result = await call('list_iterations', state.projectId);
+  state.iterations = result.ok ? result.iterations : [];
+  renderPlanning();
+  renderIterationFilter();
+}
+
+function renderPlanning() {
+  const item = currentItem();
+  if (!item) return;
+  const iteration = state.iterations.find((it) => it.id === item.iteration_id) || null;
+  const parent = item.parent_id ? findItem(item.parent_id) : null;
+  const parts = [];
+  parts.push(`时间盒：${iteration ? `${iteration.kind_label}｜${iteration.name}` : '无'}`);
+  parts.push(`父级：${parent ? `${parent.ref} ${parent.title}` : '无'}`);
+  el.detailPlanning.textContent = parts.join(' · ');
+}
+
+async function refreshLinks() {
+  const item = currentItem();
+  if (!item) {
+    state.itemLinks = { outgoing: [], incoming: [] };
+    renderLinks();
+    return;
+  }
+  const result = await call('list_item_links', item.id);
+  state.itemLinks = result.ok
+    ? { outgoing: result.outgoing, incoming: result.incoming }
+    : { outgoing: [], incoming: [] };
+  renderLinks();
+}
+
+function renderLinks() {
+  const entries = [];
+  state.itemLinks.outgoing.forEach((link) => {
+    entries.push({ id: link.id, text: `${link.relation_label} → ${link.to_ref} ${link.to_title}` });
+  });
+  state.itemLinks.incoming.forEach((link) => {
+    entries.push({ id: link.id, text: `${link.from_ref} ${link.from_title} → ${link.relation_label}` });
+  });
+  if (!entries.length) {
+    const li = document.createElement('li');
+    li.className = 'chip chip--empty';
+    li.textContent = '暂无关系';
+    el.detailLinks.replaceChildren(li);
+    return;
+  }
+  el.detailLinks.replaceChildren(
+    ...entries.map((entry) => {
+      const li = document.createElement('li');
+      li.className = 'chip';
+      const text = document.createElement('span');
+      text.textContent = entry.text;
+      li.append(text);
+      const remove = document.createElement('button');
+      remove.type = 'button';
+      remove.className = 'chip__remove';
+      remove.setAttribute('aria-label', '解除关系');
+      remove.textContent = '×';
+      remove.addEventListener('click', () => guard(deleteLink)(entry.id));
+      li.append(remove);
+      return li;
+    }),
+  );
+}
+
+async function refreshActivities() {
+  const item = currentItem();
+  if (!item) {
+    state.itemActivities = [];
+    renderActivities();
+    return;
+  }
+  const result = await call('list_activities', item.id);
+  state.itemActivities = result.ok ? result.activities : [];
+  renderActivities();
+}
+
+function renderActivities() {
+  const count = state.itemActivities.length;
+  el.detailActivityCount.textContent = String(count);
+  el.detailActivityCountSr.textContent = count ? `，共 ${count} 条变更记录` : '，暂无变更记录';
+  if (!count) {
+    const li = document.createElement('li');
+    li.className = 'chip chip--empty';
+    li.textContent = '暂无变更';
+    el.detailActivities.replaceChildren(li);
+    return;
+  }
+  el.detailActivities.replaceChildren(
+    ...state.itemActivities.map((entry) => {
+      const li = document.createElement('li');
+      const time = document.createElement('span');
+      time.className = 'run-time';
+      time.textContent = entry.created_at;
+      const field = document.createElement('span');
+      field.className = 'activity-field';
+      field.textContent = entry.field_label;
+      const diff = document.createElement('span');
+      diff.className = 'activity-diff';
+      diff.textContent = `${entry.before || '空'} → ${entry.after || '空'}`;
+      li.append(time, field, diff);
+      return li;
+    }),
+  );
+}
+
+// ── 交互：迭代 / 规划 / 依赖关系（P1） ──────────────────────
+
+async function openIterationDialog() {
+  const result = await call('list_iterations', state.projectId);
+  state.iterations = result.ok ? result.iterations : [];
+  renderIterationRows();
+  el.iterationForm.reset();
+  openDialog(el.iterationDialog);
+  el.iterationName.focus();
+}
+
+function renderIterationRows() {
+  if (!state.iterations.length) {
+    const li = document.createElement('li');
+    li.className = 'pick-empty';
+    li.textContent = '还没有时间盒，下面新建一个。';
+    el.iterationRows.replaceChildren(li);
+    return;
+  }
+  el.iterationRows.replaceChildren(
+    ...state.iterations.map((it) => {
+      const li = document.createElement('li');
+      const text = document.createElement('span');
+      text.textContent = `${it.kind_label}｜${it.name}` + (it.start_at ? `（${it.start_at} → ${it.end_at || '未定'}）` : '');
+      li.append(text);
+      const remove = document.createElement('button');
+      remove.type = 'button';
+      remove.className = 'chip__remove';
+      remove.setAttribute('aria-label', `删除 ${it.name}`);
+      remove.textContent = '×';
+      remove.addEventListener('click', () => guard(deleteIteration)(it.id, it.name));
+      li.append(remove);
+      return li;
+    }),
+  );
+}
+
+async function deleteIteration(iterationId, name) {
+  const ok = await confirmDialog({
+    title: '删除时间盒',
+    message: `确定删除「${name}」吗？里面的工单会保留，只是不再归属任何时间盒。`,
+    okLabel: '删除',
+  });
+  if (!ok) return;
+  const result = await call('delete_iteration', iterationId);
+  if (!result.ok) {
+    toast(result.error || '删除失败', 'error');
+    return;
+  }
+  toast('已删除时间盒');
+  await openIterationDialog();
+  await refreshPlanning();
+  await reloadAndRender();
+}
+
+async function openPlanningDialog() {
+  const item = currentItem();
+  if (!item) return;
+  const [iterations, items] = await Promise.all([
+    call('list_iterations', state.projectId),
+    call('list_work_items', state.projectId, 'all', 'all', '', state.type),
+  ]);
+  state.iterations = iterations.ok ? iterations.iterations : [];
+
+  el.planningIteration.replaceChildren();
+  const none = document.createElement('option');
+  none.value = '';
+  none.textContent = '（不归属时间盒）';
+  el.planningIteration.append(none);
+  state.iterations.forEach((it) => {
+    const option = document.createElement('option');
+    option.value = it.id;
+    option.textContent = `${it.kind_label}｜${it.name}`;
+    el.planningIteration.append(option);
+  });
+  el.planningIteration.value = item.iteration_id || '';
+
+  el.planningParent.replaceChildren();
+  const top = document.createElement('option');
+  top.value = '';
+  top.textContent = '（顶级工单）';
+  el.planningParent.append(top);
+  if (items.ok) {
+    items.items
+      .filter((entry) => entry.id !== item.id)
+      .forEach((entry) => {
+        const option = document.createElement('option');
+        option.value = entry.id;
+        option.textContent = `${entry.ref} ${entry.title}`;
+        el.planningParent.append(option);
+      });
+  }
+  el.planningParent.value = item.parent_id || '';
+  openDialog(el.planningDialog);
+}
+
+async function savePlanning(event) {
+  event.preventDefault();
+  const item = currentItem();
+  if (!item) return;
+  const data = {
+    id: item.id,
+    title: item.title,
+    iteration_id: el.planningIteration.value,
+    parent_id: el.planningParent.value,
+  };
+  const result = await busy(el.planningSubmit, '保存中…', () =>
+    call('save_work_item', state.projectId, data),
+  );
+  if (!result.ok) {
+    toast(result.error || '保存失败', 'error');
+    return;
+  }
+  closeDialog(el.planningDialog);
+  toast('已更新规划信息');
+  await reloadAndRender();
+}
+
+async function openLinkDialog() {
+  const item = currentItem();
+  if (!item) return;
+  const result = await call('list_work_items', state.projectId, 'all', 'all', '', state.type);
+  el.linkTarget.replaceChildren();
+  const placeholder = document.createElement('option');
+  placeholder.value = '';
+  placeholder.textContent = '（选择目标工单）';
+  el.linkTarget.append(placeholder);
+  if (result.ok) {
+    const linked = new Set([
+      ...state.itemLinks.outgoing.map((link) => link.to_item_id),
+      ...state.itemLinks.incoming.map((link) => link.from_item_id),
+    ]);
+    result.items
+      .filter((entry) => entry.id !== item.id && !linked.has(entry.id))
+      .forEach((entry) => {
+        const option = document.createElement('option');
+        option.value = entry.id;
+        option.textContent = `${entry.ref} ${entry.title}`;
+        el.linkTarget.append(option);
+      });
+  }
+  el.linkRelation.value = 'blocks';
+  openDialog(el.linkDialog);
+  el.linkTarget.focus();
+}
+
+async function saveLink(event) {
+  event.preventDefault();
+  const item = currentItem();
+  if (!item) return;
+  const target = el.linkTarget.value;
+  if (!target) {
+    toast('先选一条目标工单', 'error');
+    return;
+  }
+  const result = await busy(el.linkSubmit, '添加中…', () =>
+    call('save_item_link', state.projectId, item.id, target, el.linkRelation.value),
+  );
+  if (!result.ok) {
+    toast(result.error || '添加失败', 'error');
+    return;
+  }
+  closeDialog(el.linkDialog);
+  toast('已添加关系');
+  await refreshLinks();
+}
+
+async function deleteLink(linkId) {
+  const result = await call('delete_item_link', linkId);
+  if (!result.ok) {
+    toast(result.error || '解除失败', 'error');
+    return;
+  }
+  toast('已解除关系');
+  await refreshLinks();
+}
+
+async function setIterationFilter(value) {
+  state.iterationFilter = value;
+  await reloadAndRender();
+}
+
+function setItemView(view) {
+  state.itemView = view === 'board' ? 'board' : 'list';
+  renderBoard();
+  renderList();
+}
+
+// ── 渲染：验收与交接（工单详情的闭环区块） ────────────────────
+
+/** 拉当前工单的覆盖用例、验收命令与运行记录，随后渲染闭环区块。 */
+async function refreshClosure() {
+  const item = currentItem();
+  if (!item) {
+    state.itemCases = [];
+    state.itemRuns = [];
+    state.verification = null;
+    renderClosure();
+    return;
+  }
+  const [cases, runs, verification] = await Promise.all([
+    call('list_work_item_cases', item.id),
+    call('list_item_runs', item.id),
+    call('get_item_verification', item.id),
+  ]);
+  state.itemCases = cases.ok ? cases.cases : [];
+  state.itemRuns = runs.ok ? runs.runs : [];
+  state.verification = verification.ok ? verification.verification : null;
+  renderClosure();
+}
+
+function renderClosure() {
+  const item = currentItem();
+  if (!item) return;
+
+  // 覆盖用例：一条 chip 一个，点 × 解绑
+  if (state.itemCases.length) {
+    el.detailCases.replaceChildren(
+      ...state.itemCases.map((entry) => {
+        const li = document.createElement('li');
+        li.className = 'chip';
+        const text = document.createElement('span');
+        text.textContent = `${entry.ref} ${entry.title}`;
+        li.append(text);
+        const remove = document.createElement('button');
+        remove.type = 'button';
+        remove.className = 'chip__remove';
+        remove.setAttribute('aria-label', `解除关联 ${entry.ref}`);
+        remove.textContent = '×';
+        remove.addEventListener('click', () => guard(unlinkCase)(item.id, entry.case_id));
+        li.append(remove);
+        return li;
+      }),
+    );
+  } else {
+    const li = document.createElement('li');
+    li.className = 'chip chip--empty';
+    li.textContent = '暂无覆盖用例';
+    el.detailCases.replaceChildren(li);
+  }
+
+  // 验收命令：输入框回显，状态行显示最近结果
+  const verification = state.verification || {};
+  if (el.verifyCommand !== document.activeElement) {
+    el.verifyCommand.value = verification.command || '';
+  }
+  el.verifyStatus.textContent = verification.command
+    ? `最近结果：${verification.last_result_label || '未执行'}` +
+      (verification.last_run_at ? ` · ${verification.last_run_at}` : '')
+    : '未配置验收命令；配置后可一键执行并把结果记入运行记录。';
+  if (!verification.command) {
+    el.verifyOutput.hidden = true;
+  }
+
+  renderDetailRuns();
+}
+
+const RUNS_PREVIEW = 3;
+
+/** 运行记录：#detail-runs 始终可见；超过 3 条默认只显示最新 3 条，并给出展开按钮。 */
+function renderDetailRuns() {
+  const total = state.itemRuns.length;
+  const expanded = state.ui.runsExpanded;
+  const rows = total > RUNS_PREVIEW && !expanded
+    ? state.itemRuns.slice(0, RUNS_PREVIEW)
+    : state.itemRuns;
+
+  if (!rows.length) {
+    const li = document.createElement('li');
+    li.textContent = '暂无运行记录';
+    el.detailRuns.replaceChildren(li);
+  } else {
+    el.detailRuns.replaceChildren(
+      ...rows.map((run) => {
+        const li = document.createElement('li');
+        const time = document.createElement('span');
+        time.className = 'run-time';
+        time.textContent = run.created_at;
+        const kind = document.createElement('span');
+        kind.textContent = run.kind_label;
+        const result = document.createElement('span');
+        result.className = `run-result run-result--${run.result || 'none'}`;
+        result.textContent = run.result_label || '—';
+        const meta = document.createElement('span');
+        meta.textContent = run.kind === 'verify' ? `${run.elapsed_ms} ms` : '已生成';
+        li.append(time, kind, result, meta);
+        return li;
+      }),
+    );
+  }
+
+  if (total > RUNS_PREVIEW) {
+    if (!el.detailRunsToggle) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'button button--tiny button--ghost runs-toggle';
+      button.id = 'detail-runs-toggle';
+      button.setAttribute('aria-expanded', 'false');
+      button.setAttribute('aria-controls', 'detail-runs');
+      button.addEventListener('click', () => {
+        state.ui.runsExpanded = !state.ui.runsExpanded;
+        renderDetailRuns();
+      });
+      el.detailRuns.after(button);
+      el.detailRunsToggle = button;
+    }
+    el.detailRunsToggle.textContent = expanded ? '收起' : `查看全部 ${total} 条`;
+    el.detailRunsToggle.setAttribute('aria-expanded', String(expanded));
+  } else if (el.detailRunsToggle) {
+    el.detailRunsToggle.remove();
+    el.detailRunsToggle = null;
+  }
+}
+
+async function unlinkCase(itemId, caseId) {
+  const result = await call('unlink_work_item_case', itemId, caseId);
+  if (!result.ok) {
+    toast(result.error || '解除关联失败', 'error');
+    return;
+  }
+  state.itemCases = result.cases;
+  renderClosure();
+  toast('已解除关联');
+}
+
+async function openCaseLinkDialog() {
+  const item = currentItem();
+  if (!item) return;
+  // 用例库：按项目拉全部用例（关键字留空），已关联的默认勾上
+  const listed = await call('list_test_cases', state.projectId, 'all', '');
+  if (!listed.ok) {
+    toast(listed.error || '用例没有读出来', 'error');
+    return;
+  }
+  state.caseLinkPool = listed.cases;
+  state.caseLinkPicked = new Set(state.itemCases.map((entry) => entry.case_id));
+  renderCaseLinkRows();
+  openDialog(el.caseLinkDialog);
+}
+
+function renderCaseLinkRows() {
+  const pool = state.caseLinkPool;
+  if (!pool.length) {
+    const li = document.createElement('li');
+    li.className = 'pick-empty';
+    li.textContent = '这个项目还没有测试用例；先到「测试 → 用例库」建几条。';
+    el.caseLinkRows.replaceChildren(li);
+    return;
+  }
+  el.caseLinkRows.replaceChildren(
+    ...pool.map((entry) => {
+      const li = document.createElement('li');
+      const box = document.createElement('input');
+      box.type = 'checkbox';
+      box.checked = state.caseLinkPicked.has(entry.id);
+      box.addEventListener('change', () => {
+        if (box.checked) state.caseLinkPicked.add(entry.id);
+        else state.caseLinkPicked.delete(entry.id);
+      });
+      const title = document.createElement('span');
+      title.textContent = `${entry.ref} ${entry.title}`;
+      const meta = document.createElement('span');
+      meta.className = 'pick-meta';
+      meta.textContent = entry.status_label || entry.status;
+      li.append(box, title, meta);
+      return li;
+    }),
+  );
+}
+
+async function saveCaseLinks() {
+  const item = currentItem();
+  if (!item) return;
+  const wanted = new Set(state.caseLinkPicked);
+  const current = new Set(state.itemCases.map((entry) => entry.case_id));
+  for (const caseId of wanted) {
+    if (current.has(caseId)) continue;
+    const result = await call('link_work_item_case', item.id, caseId);
+    if (!result.ok) {
+      toast(result.error || '关联失败', 'error');
+      return;
+    }
+    state.itemCases = result.cases;
+  }
+  for (const caseId of current) {
+    if (wanted.has(caseId)) continue;
+    const result = await call('unlink_work_item_case', item.id, caseId);
+    if (!result.ok) {
+      toast(result.error || '解除关联失败', 'error');
+      return;
+    }
+    state.itemCases = result.cases;
+  }
+  closeDialog(el.caseLinkDialog);
+  renderClosure();
+  toast('关联已保存');
+}
+
+async function saveVerification() {
+  const item = currentItem();
+  if (!item) return;
+  const result = await call('save_item_verification', item.id, {
+    command: el.verifyCommand.value,
+  });
+  if (!result.ok) {
+    toast(result.error || '验收命令没有保存', 'error');
+    return;
+  }
+  state.verification = result.verification;
+  renderClosure();
+  toast(result.verification.command ? '验收命令已保存' : '验收命令已清除');
+}
+
+async function runVerification() {
+  const item = currentItem();
+  if (!item) return;
+  if (!(state.verification && state.verification.command)) {
+    toast('先保存一条验收命令', 'error');
+    return;
+  }
+  const originalLabel = el.runVerify.textContent;
+  el.runVerify.disabled = true;
+  el.runVerify.setAttribute('aria-busy', 'true');
+  el.runVerify.textContent = '执行验收…';
+  try {
+    const result = await call('verify_item', item.id);
+    if (!result.ok) {
+      toast(result.error || '验收没有跑起来', 'error');
+      return;
+    }
+    state.verification = result.verification;
+    state.itemRuns = (await call('list_item_runs', item.id)).runs || [];
+    el.verifyOutput.hidden = false;
+    el.verifyOutput.textContent = result.output || '无输出';
+    renderClosure();
+    toast(
+      result.result === 'passed'
+        ? `验收通过（${result.elapsed_ms} ms）`
+        : `验收${result.result_label}（${result.elapsed_ms} ms）`,
+      result.result === 'passed' ? 'success' : 'error',
+    );
+  } finally {
+    el.runVerify.disabled = false;
+    el.runVerify.removeAttribute('aria-busy');
+    el.runVerify.textContent = originalLabel;
+  }
+}
+
+async function exportHandoff(format) {
+  const item = currentItem();
+  if (!item) return;
+  const result = await call('build_handoff', item.id, format);
+  if (!result.ok) {
+    toast(result.error || '交接包没有生成', 'error');
+    return;
+  }
+  const content =
+    typeof result.content === 'string'
+      ? result.content
+      : JSON.stringify(result.content, null, 2);
+  await saveExport(result.filename, content);
+  const runs = await call('list_item_runs', item.id);
+  if (runs.ok) {
+    state.itemRuns = runs.runs;
+    renderClosure();
+  }
+}
+
+function renderAll() {
+  renderSidebar();
+  renderPage();
+  renderHeader();
+  renderTabs();
+  renderTypeText();
+  renderPriorityFilter();
+  renderIterationFilter();
+  renderList();
+  renderBoard();
+  renderDetail();
+  renderTests();
+  renderFiles();
+}
+
+// ── 渲染：测试 ────────────────────────────────────────────
+
+/** “2026-12-20 17:42:25” → “12-20”；只用来挤在窄列里，完整时间留在 data 里。 */
+function shortDate(value) {
+  return value ? String(value).slice(5, 10) : '';
+}
+
+function currentCase() {
+  return state.cases.find((entry) => entry.id === state.testSelectedId) || null;
+}
+
+function planRange(plan) {
+  if (!plan.start_at && !plan.end_at) return '—';
+  return `${shortDate(plan.start_at) || '未定'} ~ ${shortDate(plan.end_at) || '未定'}`;
+}
+
+/** 工单 / 测试 / 资料互斥：切走时把本区的工具栏、列表整块收起来。 */
+function renderSection() {
+  const section = state.section === 'tests' || state.section === 'files' ? state.section : 'items';
+  el.workspace.dataset.section = section;
+  Array.from(el.sectionTabs.querySelectorAll('[role="tab"]')).forEach((tab) => {
+    const active = tab.dataset.section === section;
+    tab.setAttribute('aria-selected', String(active));
+    tab.tabIndex = active ? 0 : -1;
+  });
+  el.typeTabs.hidden = section !== 'items';
+  el.itemsToolbar.hidden = section !== 'items';
+  el.itemsContent.hidden = section !== 'items';
+  el.testPage.hidden = section !== 'tests';
+  el.filesPage.hidden = section !== 'files';
+}
+
+function renderTestTabs() {
+  Array.from(el.testTabs.querySelectorAll('[role="tab"]')).forEach((tab) => {
+    const active = tab.dataset.view === state.testView;
+    tab.setAttribute('aria-selected', String(active));
+    tab.tabIndex = active ? 0 : -1;
+  });
+  const total = TEST_CASE_STATUSES.reduce(
+    (sum, status) => sum + (state.caseCounts[status] || 0),
+    0,
+  );
+  el.testCaseCount.textContent = String(total);
+  el.testPlanCount.textContent = String(state.plans.length);
+  el.testCodeCount.textContent = String((state.codeTotals && state.codeTotals.tested) || 0);
+}
+
+function renderCaseRows() {
+  el.caseRows.replaceChildren(
+    ...state.cases.map((entry) => {
+      const row = document.createElement('tr');
+      row.className = 'item';
+      row.dataset.id = entry.id;
+      row.dataset.status = entry.status;
+      row.setAttribute('aria-current', String(entry.id === state.testSelectedId));
+      row.tabIndex = entry.id === state.testSelectedId ? 0 : -1;
+      row.innerHTML = String(
+        html`<td class="item__ref">${entry.ref}</td>
+          <td>
+            <span class="item__title"
+              >${icon(PRIORITY_ICON[entry.priority] || 'i-medium', 'icon item__priority')}<span class="item__text">${entry.title}</span></span
+            >
+          </td>
+          <td><span class="pill" data-case-status="${entry.status}">${entry.status_label}</span></td>
+          <td class="time">${entry.steps.length}</td>
+          <td class="time">${shortDate(entry.updated_at)}</td>`,
+      );
+      return row;
+    }),
+  );
+}
+
+function renderPlanRows() {
+  el.planRows.replaceChildren(
+    ...state.plans.map((plan) => {
+      const row = document.createElement('tr');
+      row.className = 'item';
+      row.dataset.id = plan.id;
+      row.setAttribute('aria-current', String(plan.id === state.testSelectedPlanId));
+      row.tabIndex = plan.id === state.testSelectedPlanId ? 0 : -1;
+      row.innerHTML = String(
+        html`<td><span class="item__title"><span class="item__text">${plan.name}</span></span></td>
+          <td><span class="pill" data-plan-status="${plan.status}">${plan.status_label}</span></td>
+          <td class="time">${plan.executed}/${plan.total}</td>
+          <td class="time">${planRange(plan)}</td>`,
+      );
+      return row;
+    }),
+  );
+}
+
+function renderCaseDetail(entry) {
+  if (!entry) return;
+  el.caseRef.textContent = entry.ref;
+  el.caseStatus.textContent = entry.status_label;
+  el.caseStatus.dataset.caseStatus = entry.status;
+  el.caseTitle.textContent = entry.title;
+  el.casePrecondition.textContent = entry.precondition || '（没有填写）';
+  el.casePrecondition.dataset.empty = String(!entry.precondition);
+
+  el.caseMeta.replaceChildren();
+  const addMeta = (content) => {
+    const span = document.createElement('span');
+    span.textContent = content;
+    el.caseMeta.append(span);
+  };
+  addMeta(`优先级 ${entry.priority_label}`);
+  addMeta(`${entry.steps.length} 步`);
+  addMeta(`创建于 ${shortDate(entry.created_at)}`);
+  addMeta(`更新于 ${entry.updated_at}`);
+
+  if (!entry.steps.length) {
+    const node = document.createElement('li');
+    node.className = 'is-empty';
+    node.textContent = '还没有写步骤。';
+    el.caseSteps.replaceChildren(node);
+    return;
+  }
+  el.caseSteps.replaceChildren(
+    ...entry.steps.map((step) => {
+      const node = document.createElement('li');
+      const main = document.createElement('span');
+      main.textContent = step.action;
+      const expected = document.createElement('span');
+      expected.className = 'steps__expected';
+      expected.textContent = `预期：${step.expected || '（没写）'}`;
+      main.append(expected);
+      node.append(main);
+      return node;
+    }),
+  );
+}
+
+/** 一条执行记录：编号 + 标题 + 备注（就地编辑）+ 缺陷 + 结果按钮。 */
+function buildRunRow(run) {
+  const row = document.createElement('div');
+  row.className = 'run-row';
+  row.dataset.caseId = run.case_id;
+  row.dataset.result = run.result;
+  row.innerHTML = String(
+    html`<span class="run-row__ref">${run.case_ref}</span>
+      <span class="run-row__main">
+        <span class="run-row__title">${run.case_title}</span>
+        <input
+          class="run-row__note"
+          type="text"
+          maxlength="500"
+          placeholder="备注"
+          aria-label="${run.case_ref} 的执行备注"
+          value="${run.note}"
+        >
+      </span>`,
+  );
+  const note = row.querySelector('.run-row__note');
+  note.addEventListener('change', () => {
+    const value = note.value.trim();
+    if (value === run.note) return;
+    note.dataset.pending = 'true';
+    call('set_test_run', state.testSelectedPlanId, run.case_id, run.result, value)
+      .then((result) => {
+        delete note.dataset.pending;
+        if (!result.ok) {
+          note.value = run.note;
+          toast(result.error || '备注没保存上', 'error');
+          return;
+        }
+        state.runs = state.runs.map((entry) => (entry.case_id === run.case_id ? result.run : entry));
+        state.progress = result.progress;
+        renderTests();
+      })
+      .catch(reportError);
+  });
+
+  if (run.bug_ref) {
+    const bug = document.createElement('span');
+    bug.className = 'run-row__bug';
+    bug.textContent = run.bug_ref;
+    bug.title = '这条执行已经提了缺陷';
+    row.append(bug);
+  } else if (run.result === 'failed') {
+    const bugButton = document.createElement('button');
+    bugButton.type = 'button';
+    bugButton.className = 'button button--ghost';
+    bugButton.dataset.action = 'bug';
+    bugButton.textContent = '提缺陷';
+    bugButton.addEventListener('click', guard(() => createBugFromRun(run)));
+    row.append(bugButton);
+  }
+
+  const result = document.createElement('button');
+  result.type = 'button';
+  result.className = 'pill pill--button';
+  result.dataset.result = run.result;
+  result.dataset.action = 'result';
+  result.setAttribute('aria-haspopup', 'menu');
+  result.setAttribute('aria-expanded', 'false');
+  result.setAttribute(
+    'aria-label',
+    `${run.case_ref} 当前${run.result_label}，点击修改执行结果`,
+  );
+  result.innerHTML = String(
+    html`${icon(TEST_RESULT_ICON[run.result] || 'i-todo')}<span>${run.result_label}</span
+      >${icon('i-chevron-down', 'icon icon--end')}`,
+  );
+  result.addEventListener('click', () => {
+    openMenu(
+      result,
+      TEST_RESULTS.map((value) => ({
+        label: value === run.result ? `${TEST_RESULT_LABELS[value]}（当前）` : TEST_RESULT_LABELS[value],
+        icon: TEST_RESULT_ICON[value],
+        onSelect: () => {
+          setRunResult(run.case_id, value);
+        },
+      })),
+    );
+  });
+  row.append(result);
+  return row;
+}
+
+function renderPlanDetail(plan) {
+  if (!plan) return;
+  el.planStatus.textContent = plan.status_label;
+  el.planStatus.dataset.planStatus = plan.status;
+  el.planTitle.textContent = plan.name;
+  el.planHint.textContent = `${plan.executed}/${plan.total} 已执行`;
+  el.planDesc.textContent = plan.description || '（没有填写）';
+  el.planDesc.dataset.empty = String(!plan.description);
+
+  el.planMeta.replaceChildren();
+  const addMeta = (content) => {
+    const span = document.createElement('span');
+    span.textContent = content;
+    el.planMeta.append(span);
+  };
+  addMeta(planRange(plan));
+  addMeta(`创建于 ${shortDate(plan.created_at)}`);
+  addMeta(`更新于 ${plan.updated_at}`);
+
+  el.planProgress.textContent = `共 ${plan.total} 条　|　通过 ${plan.passed}　|　失败 ${plan.failed}　|　阻塞 ${plan.blocked}　|　跳过 ${plan.skipped}　|　未执行 ${plan.untested}`;
+
+  if (!state.runs.length) {
+    const empty = document.createElement('p');
+    empty.className = 'spec__text';
+    empty.dataset.empty = 'true';
+    empty.textContent = '这个计划还没有挑用例。点“编辑”勾几条进来。';
+    el.planRuns.replaceChildren(empty);
+    return;
+  }
+  el.planRuns.replaceChildren(...state.runs.map((run) => buildRunRow(run)));
+}
+
+function renderTestDetail() {
+  const view = state.testView;
+  const cases = view === 'cases';
+  const plans = view === 'plans';
+  const entry = cases ? currentCase() : plans ? state.plan : currentCodeEntry();
+  el.testPlaceholder.hidden = Boolean(entry);
+  el.caseBody.hidden = !entry || !cases;
+  el.planBody.hidden = !entry || !plans;
+  el.codeBody.hidden = !entry || cases || plans;
+  const hint = el.testPlaceholder.querySelector('p');
+  if (hint) {
+    hint.innerHTML = cases || plans
+      ? '在左侧选择一条用例或计划，<br>查看步骤与执行情况'
+      : '在左侧选一个文件，<br>看它有哪些单元测试';
+  }
+  if (!entry) return;
+  if (cases) renderCaseDetail(entry);
+  else if (plans) renderPlanDetail(entry);
+  else renderCodeDetail(entry);
+}
+
+function renderTests() {
+  renderTestTabs();
+  const view = state.testView;
+  const cases = view === 'cases';
+  const plans = view === 'plans';
+  const code = view === 'code';
+
+  const placeholder = cases ? '搜索用例' : plans ? '搜索计划' : '搜索文件';
+  el.testSearch.placeholder = placeholder;
+  el.testSearch.setAttribute('aria-label', placeholder);
+  el.testSearch.hidden = plans; // 计划列表暂时不按关键字筛
+  el.testNew.hidden = code;
+  el.testExport.hidden = code;
+  el.codeRescan.hidden = !code;
+  el.codeRunAll.hidden = !code;
+  el.testNewLabel.textContent = cases ? '新增用例' : '新建计划';
+  el.testNew.setAttribute('aria-label', cases ? '新增用例' : '新建计划');
+  el.testColumnTitle.textContent = cases ? '用例' : '计划';
+  el.testPane.setAttribute(
+    'aria-label',
+    cases ? '用例列表' : plans ? '测试计划列表' : '代码文件列表',
+  );
+
+  el.caseTable.hidden = !cases || !state.cases.length;
+  el.planTable.hidden = !plans || !state.plans.length;
+  const codeEmpty = !state.codeFiles.length && !state.codeOrphans.length && !state.codeUntested.length;
+  el.codeTable.hidden = !code || codeEmpty;
+  const empty = cases ? !state.cases.length : plans ? !state.plans.length : codeEmpty;
+  el.testBlank.hidden = !empty || !state.projectId;
+  if (empty) {
+    if (cases) {
+      el.testBlankTitle.textContent = state.testKeyword ? '没有符合条件的用例' : '还没有用例';
+      el.testBlankText.textContent = state.testKeyword
+        ? '换个关键字再试试。'
+        : '用例是长期资产：写一次，之后每轮计划都能反复执行。';
+      el.testBlankAction.textContent = state.testKeyword ? '清除搜索' : '新建用例';
+    } else if (plans) {
+      el.testBlankTitle.textContent = '还没有测试计划';
+      el.testBlankText.textContent = '计划挑一批用例来执行、记录结果，失败的可以直接提缺陷。';
+      el.testBlankAction.textContent = '新建计划';
+    } else {
+      renderCodeBlank();
+    }
+  }
+  if (cases) {
+    renderCaseRows();
+  } else if (plans) {
+    renderPlanRows();
+  } else {
+    renderCodeRows();
+  }
+  renderTestDetail();
+}
+
+// ── 渲染：资料（本机路径引用 + 软件内虚拟相对路径） ──────────
+
+function formatFileSize(size) {
+  const bytes = Number(size) || 0;
+  if (bytes < 1024) return bytes ? `${bytes} B` : '—';
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function renderFiles() {
+  const files = state.files;
+  if (!files.some((entry) => entry.id === state.fileSelectedId)) {
+    state.fileSelectedId = null;
+    state.fileDetailNote = '';
+  }
+  el.filesCount.textContent = String(files.length);
+  el.filesAddManual.hidden = state.hasDialogs;
+  el.filesAdd.hidden = !state.hasDialogs;
+  el.filesAddFolder.hidden = !state.hasDialogs;
+  const empty = !files.length;
+  el.filesTable.hidden = empty;
+  el.filesBlank.hidden = !empty || !state.projectId;
+  el.filesBlank.querySelector('.blank__title').textContent = state.fileKeyword
+    ? '没有符合条件的资料'
+    : '还没有关联资料';
+  el.filesBlank.querySelector('.blank__text').textContent = state.fileKeyword
+    ? '换个关键字再试试。'
+    : '添加电脑本地的文件或文件夹，只记录路径引用，不复制文件内容；文件夹用虚拟相对路径表示。';
+  el.filesBlankAction.hidden = Boolean(state.fileKeyword);
+  el.filesBlankAction.textContent = state.hasDialogs ? '添加文件' : '手工登记';
+  el.filesRows.replaceChildren(
+    ...files.map((file) => {
+      const row = document.createElement('tr');
+      row.className = file.missing ? 'item file-row--missing' : 'item';
+      row.dataset.id = file.id;
+      if (file.id === state.fileSelectedId) row.setAttribute('aria-current', 'true');
+      const folder = file.folder ? `${file.folder}/` : '';
+      row.innerHTML = String(
+        html`<td>
+            <div class="file-vpath">
+              ${icon('i-file', 'icon')}
+              <div>
+                <div class="file-vpath__text">${file.name}</div>
+                <div class="file-sub">${folder ? `${folder} · ` : ''}${file.path}</div>
+              </div>
+            </div>
+          </td>
+          <td class="time">${formatFileSize(file.size)}</td>
+          <td><span class="pill" data-file-status="${file.missing ? 'missing' : 'ok'}">${file.missing ? '文件已移动' : '正常'}</span></td>
+          <td class="file-note" data-has-note="${file.note ? 'true' : 'false'}" title="${file.note || ''}">${file.note || '—'}</td>
+          <td>
+            <div class="file-actions">
+              <button type="button" class="icon-button" data-file-action="open" aria-label="打开" title="打开">${icon('i-select', 'icon')}</button>
+              <button type="button" class="icon-button" data-file-action="folder" aria-label="打开所在目录" title="打开所在目录">${icon('i-folder', 'icon')}</button>
+              <button type="button" class="icon-button" data-file-action="edit" aria-label="编辑资料" title="编辑">${icon('i-edit', 'icon')}</button>
+              <button type="button" class="icon-button button--danger-text" data-file-action="delete" aria-label="移除记录" title="移除记录">${icon('i-trash', 'icon')}</button>
+            </div>
+          </td>`,
+      );
+      return row;
+    }),
+  );
+  renderFileDetail();
+}
+
+/** 右侧资料详情：显示选中资料的备注，并允许原地修改保存。 */
+function renderFileDetail() {
+  const file = state.files.find((entry) => entry.id === state.fileSelectedId);
+  el.filesDetailPlaceholder.hidden = Boolean(file);
+  el.filesDetailBody.hidden = !file;
+  if (!file) return;
+  el.fileDetailStatus.textContent = file.missing ? '文件已移动' : '正常';
+  el.fileDetailStatus.dataset.fileStatus = file.missing ? 'missing' : 'ok';
+  el.fileDetailSize.textContent = formatFileSize(file.size);
+  el.fileDetailTitle.textContent = file.name;
+  el.fileDetailPath.textContent = file.path;
+  if (el.fileDetailNote.value !== state.fileDetailNote) {
+    el.fileDetailNote.value = state.fileDetailNote;
+  }
+  clearFieldError(el.fileDetailNote, el.fileDetailNoteError);
+  el.fileDetailSave.disabled = state.fileDetailNote.trim() === (file.note || '').trim();
+}
+
+function selectFile(fileId) {
+  const file = state.files.find((entry) => entry.id === fileId);
+  if (!file) return;
+  if (state.fileSelectedId === fileId) return; // 已经选中就不冲掉未保存的输入
+  state.fileSelectedId = file.id;
+  state.fileDetailNote = file.note || '';
+  renderFiles();
+}
+
+async function saveFileDetailNote() {
+  const file = state.files.find((entry) => entry.id === state.fileSelectedId);
+  if (!file) return;
+  const note = state.fileDetailNote.trim();
+  if (note === (file.note || '').trim()) return;
+  el.fileDetailSave.disabled = true;
+  const result = await call('update_project_file', file.id, { note });
+  if (!result.ok) {
+    el.fileDetailSave.disabled = false;
+    showFieldError(el.fileDetailNote, el.fileDetailNoteError, result.error || '备注没保存成功');
+    return;
+  }
+  clearFieldError(el.fileDetailNote, el.fileDetailNoteError);
+  file.note = result.file.note;
+  state.fileDetailNote = result.file.note;
+  toast('备注已保存');
+  renderFiles();
+}
+
+let filesSeq = 0;
+
+async function refreshFiles() {
+  filesSeq += 1;
+  const mine = filesSeq;
+  if (!state.projectId) {
+    state.files = [];
+    renderFiles();
+    return;
+  }
+  const result = await call('list_project_files', state.projectId, state.fileKeyword.trim());
+  if (mine !== filesSeq) return;
+  if (result.ok) state.files = result.files;
+  else toast(result.error || '资料没有加载出来', 'error');
+  renderFiles();
+}
+
+// ── 交互：资料 ────────────────────────────────────────────
+
+async function askPickFiles() {
+  const initial = state.project ? state.project.path : '';
+  const picked = await call('pick_files', initial);
+  if (!picked.ok) {
+    toast('当前模式不支持选择本机文件，请用「手工登记」填写路径', 'error');
+    return null;
+  }
+  return picked.paths || [];
+}
+
+function openFileAddDialog(paths, summaryText) {
+  state.fileAddPaths = paths;
+  el.fileAddSummary.replaceChildren(
+    document.createTextNode(`${summaryText}。一次性登记当时存在的文件，只保存路径引用。`),
+  );
+  el.fileAddSummary.hidden = false;
+  el.fileAddPrefix.value = '';
+  el.fileAddContext.textContent = '';
+  clearFieldError(el.fileAddPrefix, el.fileAddPrefixError);
+  openDialog(el.fileAddDialog);
+  el.fileAddPrefix.focus();
+}
+
+async function startAddFiles() {
+  const paths = await askPickFiles();
+  if (!paths || !paths.length) return;
+  openFileAddDialog(
+    paths,
+    paths.length === 1 ? `已选择 1 个文件` : `已选择 ${paths.length} 个文件`,
+  );
+}
+
+async function startAddFolder() {
+  const initial = state.project ? state.project.path : '';
+  const picked = await call('pick_material_folder', initial);
+  if (!picked.ok) {
+    toast('当前模式不支持选择本机文件夹，请用「手工登记」填写路径', 'error');
+    return;
+  }
+  if (!picked.path) return;
+  openFileAddDialog([picked.path], `已选择文件夹：${picked.path}`);
+}
+
+async function submitFileAdd(event) {
+  event.preventDefault();
+  clearFieldError(el.fileAddPrefix, el.fileAddPrefixError);
+  const result = await call(
+    'save_project_files', state.projectId, state.fileAddPaths, el.fileAddPrefix.value.trim(),
+  );
+  if (!result.ok) {
+    if (result.field === 'vpath' || result.field === 'paths') {
+      showFieldError(el.fileAddPrefix, el.fileAddPrefixError, result.error);
+    } else {
+      applyFailure(el.fileAddForm, result);
+    }
+    return;
+  }
+  closeDialog(el.fileAddDialog);
+  state.fileAddPaths = [];
+  const added = (result.added || []).length;
+  const skipped = result.skipped || [];
+  toast(skipped.length ? `已登记 ${added} 份资料，跳过 ${skipped.length} 份` : `已登记 ${added} 份资料`);
+  if (skipped.length) toast(skipped[0].reason || '部分文件未登记', 'error');
+  await refreshFiles();
+}
+
+function openFileDialog(file = null) {
+  state.fileEditingId = file ? file.id : null;
+  el.fileDialogTitle.textContent = file ? '编辑资料' : '手工登记资料';
+  el.fileSubmit.textContent = file ? '保存' : '登记';
+  el.filePath.value = file ? file.path : '';
+  el.fileVpath.value = file ? file.vpath : '';
+  el.fileNote.value = file ? file.note : '';
+  el.fileSummary.hidden = true;
+  el.fileContext.textContent = file && file.missing ? '原文件已移动，可用「浏览…」重新定位。' : '';
+  el.fileBrowse.hidden = !state.hasDialogs;
+  clearFieldError(el.filePath, el.filePathError);
+  clearFieldError(el.fileVpath, el.fileVpathError);
+  openDialog(el.fileDialog);
+  (file ? el.fileVpath : el.filePath).focus();
+}
+
+async function browseFileForDialog() {
+  const paths = await askPickFiles();
+  if (paths && paths.length) el.filePath.value = paths[0];
+}
+
+async function submitFileDialog(event) {
+  event.preventDefault();
+  clearFieldError(el.filePath, el.filePathError);
+  clearFieldError(el.fileVpath, el.fileVpathError);
+  const path = el.filePath.value.trim();
+  const vpath = el.fileVpath.value.trim();
+  const note = el.fileNote.value.trim();
+  const editing = Boolean(state.fileEditingId);
+  const current = editing ? state.files.find((entry) => entry.id === state.fileEditingId) : null;
+  if (current && path && path !== current.path) {
+    const relocated = await call('relocate_project_file', state.fileEditingId, path);
+    if (!relocated.ok) {
+      if (relocated.field === 'path') showFieldError(el.filePath, el.filePathError, relocated.error);
+      else applyFailure(el.fileForm, relocated);
+      return;
+    }
+  }
+  const result = editing
+    ? await call('update_project_file', state.fileEditingId, { vpath, note })
+    : await call('save_project_file', state.projectId, path, vpath, note);
+  if (!result.ok) {
+    if (result.field === 'path') showFieldError(el.filePath, el.filePathError, result.error);
+    else if (result.field === 'vpath') showFieldError(el.fileVpath, el.fileVpathError, result.error);
+    else applyFailure(el.fileForm, result);
+    return;
+  }
+  const editedId = state.fileEditingId;
+  closeDialog(el.fileDialog);
+  state.fileEditingId = null;
+  toast(editing ? '资料已更新' : '资料已登记');
+  await refreshFiles();
+  if (editedId && editedId === state.fileSelectedId) {
+    const selected = state.files.find((entry) => entry.id === editedId);
+    state.fileDetailNote = selected ? selected.note || '' : '';
+    renderFileDetail();
+  }
+}
+
+async function handleFileAction(fileId, action) {
+  const file = state.files.find((entry) => entry.id === fileId);
+  if (!file) return;
+  if (action === 'open') {
+    const result = await call('open_project_file', fileId);
+    if (!result.ok) toast(result.error || '没法打开这份资料', 'error');
+  } else if (action === 'folder') {
+    const result = await call('open_project_file_folder', fileId);
+    if (!result.ok) toast(result.error || '没法打开所在目录', 'error');
+  } else if (action === 'edit') {
+    openFileDialog(file);
+  } else if (action === 'delete') {
+    const yes = await confirmDialog({
+      title: '移除这条资料？',
+      message: `「${file.vpath}」的登记记录会被移除，电脑上的原文件不会删除。`,
+      okLabel: '移除',
+    });
+    if (!yes) return;
+    const result = await call('delete_project_file', fileId);
+    if (!result.ok) {
+      toast(result.error || '移除失败', 'error');
+      return;
+    }
+    toast('已移除资料记录');
+    await refreshFiles();
+  }
+}
+
+/** 代码页签的空状态：没填路径 / 路径不对 / 扫不出测试，三种说法。 */
+function renderCodeBlank() {
+  if (!state.codeHasPath) {
+    el.testBlankTitle.textContent = '项目还没有填路径';
+    el.testBlankText.textContent = '填上代码目录，这里会列出哪些文件有单元测试、哪些还没有。';
+    el.testBlankAction.textContent = '编辑项目';
+    return;
+  }
+  if (state.codeError) {
+    el.testBlankTitle.textContent = '没能扫描这个目录';
+    el.testBlankText.textContent = state.codeError;
+    el.testBlankAction.textContent = '重新扫描';
+    return;
+  }
+  el.testBlankTitle.textContent = state.codeKeyword ? '没有匹配的文件' : '没有找到单元测试';
+  el.testBlankText.textContent = state.codeKeyword
+    ? '换个关键字再试试。'
+    : '支持 pytest（test_*.py / *_test.py）和 PHPUnit（*Test.php）。文件名对得上才算有测试。';
+  el.testBlankAction.textContent = state.codeKeyword ? '清除搜索' : '重新扫描';
+}
+
+// ── 代码测试：文件列表与详情 ──────────────────────────────
+
+function codeLangOf(path) {
+  if (/\.php$/i.test(path)) return 'PHP';
+  if (/\.py$/i.test(path)) return 'Python';
+  return '';
+}
+
+function codeEntryFor(path) {
+  const found =
+    state.codeFiles.find((entry) => entry.path === path) ||
+    state.codeOrphans.find((entry) => entry.path === path);
+  if (found) return found;
+  if (state.codeUntested.includes(path)) {
+    return { path, lang_label: codeLangOf(path), tests: [], test_files: [], tested: false };
+  }
+  return null;
+}
+
+function currentCodeEntry() {
+  return state.codeSelected ? codeEntryFor(state.codeSelected) : null;
+}
+
+/** 按搜索词过滤后的三组：有测试的源文件、对不上源的测试文件、没测试的源文件。 */
+function visibleCodeLists() {
+  const keyword = state.codeKeyword.trim().toLowerCase();
+  const match = (path) => !keyword || path.toLowerCase().includes(keyword);
+  return {
+    tested: state.codeFiles.filter((entry) => match(entry.path)),
+    orphans: state.codeOrphans.filter((entry) => match(entry.path)),
+    untested: state.codeUntested.filter(match),
+  };
+}
+
+function reconcileCodeSelection() {
+  const lists = visibleCodeLists();
+  const pool = [...lists.tested, ...lists.orphans].map((entry) => entry.path);
+  const alive = pool.includes(state.codeSelected) || state.codeUntested.includes(state.codeSelected);
+  if (state.codeSelected && alive) return;
+  state.codeSelected = pool.length ? pool[0] : state.codeUntested[0] || null;
+}
+
+function buildCodeRow(entry, tested) {
+  const row = document.createElement('tr');
+  row.className = 'item';
+  row.dataset.path = entry.path;
+  row.dataset.tested = String(tested);
+  row.setAttribute('aria-current', String(entry.path === state.codeSelected));
+  row.tabIndex = entry.path === state.codeSelected ? 0 : -1;
+  const count = entry.is_test_file
+    ? `${entry.tests.length} 条（测试文件）`
+    : tested
+      ? String(entry.tests.length)
+      : '—';
+  row.innerHTML = String(
+    html`<td><span class="item__title"><span class="item__text">${entry.path}</span></span></td>
+      <td class="time">${entry.lang_label || codeLangOf(entry.path)}</td>
+      <td class="time">${count}</td>`,
+  );
+  return row;
+}
+
+function renderCodeRows() {
+  const lists = visibleCodeLists();
+  const rows = [
+    ...lists.tested.map((entry) => buildCodeRow(entry, true)),
+    ...lists.orphans.map((entry) => buildCodeRow(entry, true)),
+  ];
+  if (state.codeShowUntested) {
+    rows.push(
+      ...lists.untested.map((path) =>
+        buildCodeRow({ path, tests: [], lang_label: codeLangOf(path) }, false),
+      ),
+    );
+  }
+  if (lists.untested.length) {
+    const row = document.createElement('tr');
+    row.className = 'item item--more';
+    row.innerHTML = String(
+      html`<td colspan="3"
+        ><button type="button" class="button button--ghost" data-action="toggle-untested">
+          ${state.codeShowUntested
+            ? '收起没有单元测试的文件'
+            : `还有 ${lists.untested.length} 个文件没有单元测试`}
+        </button></td
+      >`,
+    );
+    rows.push(row);
+  }
+  el.codeRows.replaceChildren(...rows);
+}
+
+function buildCodeCase(item) {
+  const row = document.createElement('div');
+  row.className = 'code-case';
+  row.dataset.status = item.status;
+  row.innerHTML = String(
+    html`<span class="code-case__name">${item.name}</span>
+      <span class="code-case__time">${item.duration}s</span>`,
+  );
+  if (item.message) {
+    const message = document.createElement('p');
+    message.className = 'code-case__msg';
+    message.textContent = item.message;
+    row.append(message);
+  }
+  return row;
+}
+
+function renderCodeResult(entry) {
+  const run = state.codeRuns[entry.path];
+  el.codeResultBlock.hidden = !run;
+  if (!run) {
+    el.codeStatus.hidden = true;
+    return;
+  }
+  el.codeStatus.hidden = false;
+  el.codeStatus.textContent = CODE_STATUS_LABELS[run.status] || run.status;
+  el.codeStatus.dataset.result = CODE_STATUS_TONE[run.status] || 'untested';
+
+  const summary = run.summary || {};
+  el.codeResultLine.textContent = [
+    run.message,
+    `共 ${summary.total || 0} 条`,
+    `通过 ${summary.passed || 0}`,
+    `失败 ${summary.failed || 0}`,
+    summary.skipped ? `跳过 ${summary.skipped}` : '',
+    `耗时 ${run.duration || 0}s`,
+  ]
+    .filter(Boolean)
+    .join('　|　');
+
+  const cases = run.cases || [];
+  if (cases.length) {
+    el.codeCases.replaceChildren(...cases.map((item) => buildCodeCase(item)));
+  } else {
+    const empty = document.createElement('p');
+    empty.className = 'spec__text';
+    empty.dataset.empty = 'true';
+    empty.textContent = '没有用例结果，看下面的命令与输出。';
+    el.codeCases.replaceChildren(empty);
+  }
+
+  const output = [run.command, run.output].filter(Boolean).join('\n\n');
+  el.codeOutputBox.hidden = !output;
+  el.codeOutput.textContent = output;
+}
+
+function renderCodeDetail(entry) {
+  const tested = Boolean(entry.tests && entry.tests.length);
+  el.codeLang.textContent = entry.is_test_file ? '测试文件' : codeLangOf(entry.path) || '文件';
+  el.codeTitle.textContent = entry.path;
+  el.codeHint.textContent = tested ? `${entry.tests.length} 条单元测试` : '没有单元测试';
+
+  el.codeMeta.replaceChildren();
+  const addMeta = (content) => {
+    const span = document.createElement('span');
+    span.textContent = content;
+    el.codeMeta.append(span);
+  };
+  if (entry.is_test_file) {
+    addMeta('这个测试文件没对上具体源文件');
+  } else if (entry.test_files && entry.test_files.length) {
+    addMeta(`测试在：${entry.test_files.join('、')}`);
+  } else {
+    addMeta('按约定找测试：test_x.py / x_test.py / XTest.php');
+  }
+  if (entry.lang_label) addMeta(entry.lang_label);
+
+  if (tested) {
+    el.codeTests.replaceChildren(
+      ...entry.tests.map((test) => {
+        const node = document.createElement('li');
+        node.innerHTML = String(
+          html`<span class="code-tests__name">${test.name}</span>
+            <span class="code-tests__where">${test.file}:${test.line}</span>`,
+        );
+        return node;
+      }),
+    );
+  } else {
+    const node = document.createElement('li');
+    node.className = 'is-empty';
+    node.textContent = entry.is_test_file ? '这个文件里解析不出用例。' : '没有找到对应的单元测试。';
+    el.codeTests.replaceChildren(node);
+  }
+
+  el.codeRun.hidden = !tested && !entry.is_test_file;
+  el.codeRun.disabled = Boolean(state.codeRunning);
+  el.codeRun.textContent = state.codeRunning ? '运行中…' : '运行这个文件';
+  renderCodeResult(entry);
+}
+
+// ── 数据加载 ──────────────────────────────────────────────
+
+let requestSeq = 0;
+
+async function loadProjects() {
+  const result = await call('list_projects', state.showArchived);
+  if (!result.ok) {
+    toast(result.error || '项目列表没有加载出来', 'error');
+    return;
+  }
+  state.projects = result.projects;
+  renderSidebar();
+}
+
+async function fetchItems(mine) {
+  if (mine !== requestSeq) return;
+  if (!state.projectId) {
+    Object.assign(state, {
+      project: null, items: [], stats: {}, overallStats: {}, counts: {}, selectedId: null,
+    });
+    return;
+  }
+  const result = await call(
+    'list_work_items',
+    state.projectId,
+    state.status,
+    state.priority,
+    state.keyword.trim(),
+    state.type,
+    state.iterationFilter || '',
+  );
+  if (mine !== requestSeq) return;
+  if (!result.ok) {
+    toast(result.error || '工单列表没有加载出来', 'error');
+    return;
+  }
+  state.project = result.project;
+  state.stats = result.stats || {};
+  state.overallStats = result.overall_stats || result.stats || {};
+  applyTypes(result.types);
+  state.counts = result.counts || {};
+  state.items = result.items;
+  reconcileSelection();
+  state.selectedByType[state.type] = state.selectedId;
+}
+
+let freshTimer = 0;
+
+/** 让某一行闪一下：列表在这期间重画也继续标着，到点再撤掉。 */
+function flashFresh(itemId) {
+  state.freshId = itemId;
+  window.clearTimeout(freshTimer);
+  freshTimer = window.setTimeout(() => {
+    state.freshId = null;
+    el.itemRows.querySelectorAll('tr[data-fresh]').forEach((row) => {
+      delete row.dataset.fresh;
+    });
+  }, 1600);
+}
+
+function reconcileSelection() {
+  if (state.selectedId && state.items.some((item) => item.id === state.selectedId)) return;
+  state.selectedId = state.items.length ? state.items[0].id : null;
+}
+
+async function reloadAndRender() {
+  requestSeq += 1;
+  const mine = requestSeq;
+  renderAll();
+  await fetchItems(mine);
+  if (mine !== requestSeq) return;
+  renderAll();
+}
+
+// ── 交互：测试 ────────────────────────────────────────────
+
+let testSeq = 0;
+
+function reconcileTestSelection() {
+  if (state.testView === 'cases') {
+    if (state.testSelectedId && state.cases.some((entry) => entry.id === state.testSelectedId)) {
+      return;
+    }
+    state.testSelectedId = state.cases.length ? state.cases[0].id : null;
+    return;
+  }
+  if (state.testSelectedPlanId && state.plans.some((entry) => entry.id === state.testSelectedPlanId)) {
+    return;
+  }
+  state.testSelectedPlanId = state.plans.length ? state.plans[0].id : null;
+}
+
+/** 选中计划的执行清单；切到用例页签时顺手清空，免得详情面板串味。 */
+async function loadSelectedPlan(mine) {
+  if (state.testView !== 'plans' || !state.testSelectedPlanId) {
+    state.plan = null;
+    state.runs = [];
+    state.progress = null;
+    return;
+  }
+  const result = await call('list_test_runs', state.testSelectedPlanId);
+  if (mine !== testSeq) return;
+  if (!result.ok) {
+    state.plan = null;
+    state.runs = [];
+    state.progress = null;
+    toast(result.error || '执行清单没有加载出来', 'error');
+    return;
+  }
+  state.plan = result.plan;
+  state.runs = result.runs;
+  state.progress = result.progress;
+}
+
+async function refreshTests() {
+  if (state.testView === 'code') {
+    await refreshCodeTests();
+    return;
+  }
+  testSeq += 1;
+  const mine = testSeq;
+  if (!state.projectId) {
+    Object.assign(state, {
+      cases: [],
+      caseCounts: {},
+      plans: [],
+      plan: null,
+      runs: [],
+      progress: null,
+      testSelectedId: null,
+      testSelectedPlanId: null,
+    });
+    renderAll();
+    return;
+  }
+  const cases = await call('list_test_cases', state.projectId, 'all', state.testKeyword.trim());
+  if (mine !== testSeq) return;
+  if (cases.ok) {
+    state.cases = cases.cases;
+    state.caseCounts = cases.counts || {};
+  } else {
+    toast(cases.error || '用例列表没有加载出来', 'error');
+  }
+
+  const plans = await call('list_test_plans', state.projectId);
+  if (mine !== testSeq) return;
+  if (plans.ok) state.plans = plans.plans;
+  else toast(plans.error || '测试计划没有加载出来', 'error');
+
+  reconcileTestSelection();
+  await loadSelectedPlan(mine);
+  if (mine !== testSeq) return;
+  renderAll();
+}
+
+/** 改完一条执行结果：清单、计划统计、左侧进度列一起刷新。 */
+async function reloadPlan() {
+  await loadSelectedPlan(testSeq);
+  if (!state.projectId) return;
+  const plans = await call('list_test_plans', state.projectId);
+  if (plans.ok) state.plans = plans.plans;
+  renderAll();
+}
+
+async function setSection(section) {
+  const next = section === 'tests' || section === 'files' ? section : 'items';
+  if (state.section === next) return;
+  state.section = next;
+  closeMenu();
+  renderSection();
+  if (next === 'tests') {
+    await refreshTests();
+  } else if (next === 'files') {
+    await refreshFiles();
+  } else {
+    // 切回工单区要重拉：在测试里提的缺陷、改过的工单都得看得见
+    await reloadAndRender();
+  }
+}
+
+async function setTestView(view) {
+  const next = view === 'plans' ? 'plans' : view === 'code' ? 'code' : 'cases';
+  if (state.testView === next) return;
+  state.testView = next;
+  closeMenu();
+  if (next === 'code') {
+    state.codeShowUntested = false;
+    renderTests();
+    await refreshCodeTests();
+    return;
+  }
+  reconcileTestSelection();
+  await refreshTests();
+}
+
+function selectTestCase(caseId) {
+  if (state.testSelectedId === caseId) return;
+  state.testSelectedId = caseId;
+  state.testView = 'cases';
+  closeMenu();
+  renderTests();
+}
+
+async function selectTestPlan(planId) {
+  if (state.testSelectedPlanId === planId && state.testView === 'plans') return;
+  state.testSelectedPlanId = planId;
+  state.testView = 'plans';
+  closeMenu();
+  await loadSelectedPlan(testSeq);
+  renderTests();
+}
+
+/** 扫一遍项目目录。同一项目只扫一次，切项目或点「重新扫描」才重来。 */
+async function refreshCodeTests(force = false) {
+  if (!state.projectId) {
+    Object.assign(state, {
+      codeFiles: [],
+      codeUntested: [],
+      codeOrphans: [],
+      codeTotals: {},
+      codeError: '',
+      codeSelected: null,
+      codeScanned: null,
+      codeRuns: {},
+      codeShowUntested: false,
+    });
+    renderTests();
+    return;
+  }
+  if (!force && state.codeScanned === state.projectId) {
+    reconcileCodeSelection();
+    renderTests();
+    return;
+  }
+  const projectId = state.projectId;
+  state.codeScanning = true;
+  renderTests();
+  const result = await call('scan_code_tests', projectId);
+  if (projectId !== state.projectId) return; // 扫的时候换了项目
+  state.codeScanning = false;
+  if (!result.ok) {
+    toast(result.error || '扫描没有成功', 'error');
+    renderTests();
+    return;
+  }
+  state.codeHasPath = result.has_path !== false;
+  state.codeError = result.error || '';
+  state.codeFiles = result.files || [];
+  state.codeUntested = result.untested || [];
+  state.codeOrphans = result.orphans || [];
+  state.codeTotals = result.totals || {};
+  state.codeScanned = projectId;
+  reconcileCodeSelection();
+  renderTests();
+}
+
+function selectCodeFile(path) {
+  if (state.codeSelected === path) return;
+  state.codeSelected = path;
+  closeMenu();
+  renderTests();
+}
+
+/** 跑一个源文件的测试；target 为空就是全项目。 */
+async function runCode(target) {
+  if (!state.projectId || state.codeRunning) return;
+  state.codeRunning = true;
+  renderTests();
+  const result = await call('run_code_tests', state.projectId, target || '');
+  state.codeRunning = false;
+  if (!result.ok) {
+    toast(result.error || '跑不起来', 'error');
+    renderTests();
+    return;
+  }
+  state.codeRuns = { ...state.codeRuns, [target || '']: result.run };
+  renderTests();
+  toast(result.run.message || '跑完了');
+}
+
+async function setRunResult(caseId, result) {
+  if (!state.testSelectedPlanId) return;
+  const done = await call('set_test_run', state.testSelectedPlanId, caseId, result);
+  if (!done.ok) {
+    toast(done.error || '执行结果没保存上', 'error');
+    return;
+  }
+  state.runs = state.runs.map((entry) => (entry.case_id === caseId ? done.run : entry));
+  state.progress = done.progress;
+  await reloadPlan();
+  toast(`${done.run.case_ref} 记为${done.run.result_label}`);
+}
+
+async function createBugFromRun(run) {
+  if (!state.testSelectedPlanId) return;
+  const done = await call('create_bug_from_run', state.testSelectedPlanId, run.case_id);
+  if (!done.ok) {
+    toast(done.error || '缺陷没有提成功', 'error');
+    return;
+  }
+  state.runs = state.runs.map((entry) => (entry.case_id === run.case_id ? done.run : entry));
+  await reloadPlan();
+  await loadProjects(); // 侧栏的项目未完成条数会变
+  toast(`已提缺陷 ${done.item.ref}`);
+}
+
+async function askDeleteCase(caseId) {
+  const entry = state.cases.find((row) => row.id === caseId);
+  if (!entry) return;
+  const confirmed = await confirmDialog({
+    title: `删除用例 ${entry.ref}？`,
+    message: '用例和它的步骤都会删掉；已经记在各计划里的执行结果也会一起消失。',
+    okLabel: '删除用例',
+  });
+  if (!confirmed) return;
+  const done = await call('delete_test_case', caseId);
+  if (!done.ok) {
+    toast(done.error || '删除失败', 'error');
+    return;
+  }
+  state.testSelectedId = null;
+  await refreshTests();
+  toast(`已删除用例 ${entry.ref}`);
+}
+
+async function askDeletePlan(planId) {
+  const plan = state.plans.find((row) => row.id === planId);
+  if (!plan) return;
+  const confirmed = await confirmDialog({
+    title: `删除计划「${plan.name}」？`,
+    message: '这次执行的结果会一起删掉；用例本身不受影响。',
+    okLabel: '删除计划',
+  });
+  if (!confirmed) return;
+  const done = await call('delete_test_plan', planId);
+  if (!done.ok) {
+    toast(done.error || '删除失败', 'error');
+    return;
+  }
+  state.testSelectedPlanId = null;
+  await refreshTests();
+  toast(`已删除计划「${plan.name}」`);
+}
+
+async function exportTestCases() {
+  if (!state.projectId) return;
+  const result = await call('export_test_cases', state.projectId);
+  if (!result.ok) {
+    toast(result.error || '导出失败', 'error');
+    return;
+  }
+  await saveExport(result.filename, result.content);
+}
+
+async function exportTestPlan() {
+  if (!state.testSelectedPlanId) return;
+  const result = await call('export_test_plan', state.testSelectedPlanId);
+  if (!result.ok) {
+    toast(result.error || '导出失败', 'error');
+    return;
+  }
+  await saveExport(result.filename, result.content);
+}
+
+// ── 交互：项目 ────────────────────────────────────────────
+
+async function selectProject(projectId) {
+  if (state.page === 'settings') {
+    state.page = 'items';
+    if (projectId === state.projectId) {
+      renderPage();
+      return;
+    }
+  } else if (projectId === state.projectId) {
+    return;
+  }
+  state.projectId = projectId;
+  state.project = state.projects.find((project) => project.id === projectId) || null;
+  state.type = state.types.length ? state.types[0].key : 'requirement';
+  state.selectedId = null;
+  state.selectedByType = {};
+  state.items = [];
+  state.stats = {};
+  state.overallStats = {};
+  state.counts = {};
+  state.keyword = '';
+  state.status = 'all';
+  state.priority = 'all';
+  el.search.value = '';
+  state.testSelectedId = null;
+  state.testSelectedPlanId = null;
+  state.cases = [];
+  state.caseCounts = {};
+  state.plans = [];
+  state.plan = null;
+  state.runs = [];
+  state.progress = null;
+  state.testView = 'cases';
+  state.testKeyword = '';
+  state.codeFiles = [];
+  state.codeUntested = [];
+  state.codeOrphans = [];
+  state.codeTotals = {};
+  state.codeError = '';
+  state.codeSelected = null;
+  state.codeScanned = null;
+  state.codeRuns = {};
+  state.codeShowUntested = false;
+  state.codeKeyword = '';
+  el.testSearch.value = '';
+  state.files = [];
+  state.fileKeyword = '';
+  el.filesSearch.value = '';
+  saveSetting('last_project', projectId);
+  await reloadAndRender();
+  if (state.section === 'tests') await refreshTests();
+  if (state.section === 'files') await refreshFiles();
+}
+
+async function toggleArchive() {
+  const project = currentProject();
+  if (!project) return;
+  const next = project.status === 'archived' ? 'active' : 'archived';
+  const result = await call('save_project', { id: project.id, status: next });
+  if (!result.ok) {
+    toast(result.error || '状态没有改成', 'error');
+    return;
+  }
+  await loadProjects();
+  const exists = state.projects.some((entry) => entry.id === state.projectId);
+  if (!exists) {
+    state.projectId = state.projects.length ? state.projects[0].id : null;
+    state.project = state.projects.find((entry) => entry.id === state.projectId) || null;
+    state.selectedId = null;
+    state.selectedByType = {};
+    state.items = [];
+    state.stats = {};
+    state.overallStats = {};
+  state.overallStats = {};
+    state.counts = {};
+    saveSetting('last_project', state.projectId || '');
+  }
+  await reloadAndRender();
+  toast(next === 'archived' ? `「${project.name}」已归档` : `「${project.name}」已恢复`);
+}
+
+async function restoreArchivedProject(projectId, projectName) {
+  const result = await call('save_project', { id: projectId, status: 'active' });
+  if (!result.ok) {
+    toast(result.error || '恢复项目失败', 'error');
+    return;
+  }
+  await loadProjects();
+  const project = state.projects.find((entry) => entry.id === projectId) || null;
+  if (project) {
+    state.projectId = project.id;
+    state.project = project;
+    saveSetting('last_project', project.id);
+  }
+  await reloadAndRender();
+  toast(`「${projectName || '项目'}」已恢复`);
+  await renderArchivedProjects();
+}
+
+async function askDeleteProject() {
+  const project = currentProject();
+  if (!project) return false;
+  const confirmed = await confirmDialog({
+    title: `删除项目「${project.name}」？`,
+    message: `${countText() || '这个项目下的工单'}会一起删掉，之后无法恢复。文件夹里的代码不受影响。`,
+    okLabel: '删除项目',
+  });
+  if (!confirmed) return false;
+  const result = await call('delete_project', project.id);
+  if (!result.ok) {
+    toast(result.error || '删除失败', 'error');
+    return false;
+  }
+  toast(`已删除项目「${project.name}」`);
+  state.projectId = null;
+  state.project = null;
+  state.selectedId = null;
+  state.items = [];
+  state.counts = {};
+  saveSetting('last_project', '');
+  await loadProjects();
+  await bootstrap();
+  return true;
+}
+
+async function openFolder() {
+  const project = currentProject();
+  if (!project) return;
+  const result = await call('open_folder', project.id);
+  if (!result.ok) toast(result.error || '目录打不开', 'info');
+}
+
+// ── 交互：工单 ────────────────────────────────────────────
+
+function selectItem(itemId) {
+  if (state.selectedId === itemId) return;
+  state.selectedId = itemId;
+  state.selectedByType[state.type] = itemId;
+  renderList();
+  renderDetail();
+  const row = el.itemRows.querySelector(`tr[data-id="${itemId}"]`);
+  if (row) row.focus();
+}
+
+async function setStatusFilter(status) {
+  state.status = state.status === status ? 'all' : status;
+  await reloadAndRender();
+}
+
+async function setPriorityFilter(priority) {
+  state.priority = state.priority === priority ? 'all' : priority;
+  await reloadAndRender();
+}
+
+async function setType(key) {
+  if (key === state.type) return;
+  if (state.selectedId) state.selectedByType[state.type] = state.selectedId;
+  state.type = key;
+  state.selectedId = state.selectedByType[key] || null;
+  state.items = [];
+  state.stats = {};
+  state.overallStats = {};
+  renderTabs();
+  renderTypeText();
+  await reloadAndRender();
+}
+
+async function changeStatus(itemId, status) {
+  const item = findItem(itemId);
+  if (!item || item.status === status) return;
+  // 完成前的验收门禁：未通过项列出来，确认后才切换（只提示，不强制拦截）
+  if (status === 'done') {
+    const gate = await call('check_item_gate', itemId);
+    if (gate.ok && gate.blocked) {
+      const lines = gate.blockers.map((entry) => `· ${entry.ref} ${entry.title}（${entry.state_label}）`);
+      const confirmed = await confirmDialog({
+        title: `还有 ${gate.blockers.length} 项未通过，仍然完成 ${item.ref}？`,
+        message: lines.join('\n'),
+        okLabel: '仍然完成',
+      });
+      if (!confirmed) return;
+    }
+  }
+  const result = await call('set_work_item_status', itemId, status);
+  if (!result.ok) {
+    toast(result.error || '状态没有改成功', 'error');
+    return;
+  }
+  state.selectedId = result.item.id;
+  state.selectedByType[state.type] = result.item.id;
+  await loadProjects();
+  await reloadAndRender();
+  toast(`状态已改为「${statusLabel(result.item.type, result.item.status)}」`);
+}
+
+async function askDeleteItem(itemId) {
+  const item = findItem(itemId);
+  if (!item) return false;
+  const name = typeName(item.type);
+  const confirmed = await confirmDialog({
+    title: `删除${name} ${item.ref}？`,
+    message: `「${item.title}」会被删掉，之后无法恢复。`,
+    okLabel: '删除',
+  });
+  if (!confirmed) return false;
+  const index = state.items.findIndex((entry) => entry.id === itemId);
+  const result = await call('delete_work_item', itemId);
+  if (!result.ok) {
+    toast(result.error || '删除失败', 'error');
+    return false;
+  }
+  const next = state.items[index + 1] || state.items[index - 1] || null;
+  state.selectedId = next ? next.id : null;
+  if (state.selectedByType[state.type] === itemId) {
+    state.selectedByType[state.type] = state.selectedId;
+  }
+  await loadProjects();
+  await reloadAndRender();
+  toast(`已删除${name} ${item.ref}`);
+  return true;
+}
+
+async function copyPrompt() {
+  const item = currentItem();
+  if (!item) return;
+  const result = await call('build_prompt', item.id);
+  if (!result.ok) {
+    toast(result.error || '提示词没有生成出来', 'error');
+    return;
+  }
+  const copied = await writeClipboard(result.content);
+  if (!copied) {
+    toast('复制失败，系统可能没有给剪贴板权限', 'error');
+    return;
+  }
+  copiedRef = item.id;
+  el.copyLabel.textContent = '已复制';
+  el.copyIcon.setAttribute('href', '#i-check');
+  toast('提示词已复制，粘贴给编码 Agent 就能开工');
+}
+
+async function writeClipboard(text) {
+  try {
+    if (navigator.clipboard && window.isSecureContext) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch (error) {
+    console.error(error);
+  }
+  // 兜底：pywebview 里 navigator.clipboard 有时不可用
+  const area = document.createElement('textarea');
+  area.value = text;
+  area.setAttribute('readonly', 'true');
+  area.style.position = 'fixed';
+  area.style.opacity = '0';
+  document.body.append(area);
+  area.select();
+  let ok = false;
+  try {
+    ok = document.execCommand('copy');
+  } catch (error) {
+    console.error(error);
+  }
+  area.remove();
+  return ok;
+}
+
+// ── 导出 ──────────────────────────────────────────────────
+
+function downloadText(filename, content) {
+  const url = URL.createObjectURL(new Blob([content], { type: 'text/markdown' }));
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  link.click();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+async function saveExport(filename, content) {
+  const saved = await call('save_text', filename, content);
+  if (!saved.ok) {
+    if (saved.unsupported) {
+      downloadText(filename, content);
+      toast(`已下载 ${filename}`);
+      return;
+    }
+    toast(saved.error || '文件没有写出去', 'error');
+    return;
+  }
+  if (saved.saved) toast(`已导出到 ${saved.path}`);
+}
+
+async function exportWorkItem(item) {
+  if (!item) return;
+  const result = await call('export_work_item', item.id);
+  if (!result.ok) {
+    toast(result.error || '导出失败', 'error');
+    return;
+  }
+  await saveExport(result.filename, result.content);
+}
+
+async function exportProject() {
+  if (!state.projectId) return;
+  const result = await call('export_project', state.projectId);
+  if (!result.ok) {
+    toast(result.error || '导出失败', 'error');
+    return;
+  }
+  await saveExport(result.filename, result.content);
+}
+
+// ── 对话框：项目 ──────────────────────────────────────────
+
+const projectDialog = { editingId: null };
+
+function buildChoices(container, choices, onSelect) {
+  container.replaceChildren(
+    ...choices.map((choice) => {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.dataset.value = choice.value;
+      button.setAttribute('role', 'radio');
+      button.setAttribute('aria-checked', String(Boolean(choice.selected)));
+      if (choice.icon) button.append(icon(choice.icon));
+      button.append(document.createTextNode(choice.label));
+      button.addEventListener('click', () => {
+        container
+          .querySelectorAll('[role="radio"]')
+          .forEach((node) => node.setAttribute('aria-checked', String(node === button)));
+        onSelect(choice.value);
+      });
+      return button;
+    }),
+  );
+}
+
+function choiceValue(container, fallback) {
+  const active = container.querySelector('[role="radio"][aria-checked="true"]');
+  return active ? active.dataset.value : fallback;
+}
+
+function openProjectDialog(project) {
+  projectDialog.editingId = project ? project.id : null;
+  el.projectForm.reset();
+  el.projectNameError.hidden = true;
+  el.projectSummary.hidden = true;
+  el.projectDialogTitle.textContent = project ? '编辑项目' : '新建项目';
+  el.projectSubmit.textContent = project ? '保存项目' : '创建项目';
+  el.projectName.value = project ? project.name : '';
+  el.projectPath.value = project ? project.path : '';
+  el.projectDesc.value = project ? project.description : '';
+  buildChoices(
+    el.projectStatusGroup,
+    PROJECT_STATUSES.map((status) => ({
+      value: status,
+      label: PROJECT_STATUS_LABELS[status],
+      icon: PROJECT_STATUS_ICON[status],
+      selected: (project ? project.status : 'active') === status,
+    })),
+    () => {},
+  );
+  openDialog(el.projectDialog);
+  el.projectName.focus();
+  if (project) el.projectName.select();
+}
+
+// ── 对话框：工单 ──────────────────────────────────────────
+
+const itemDialog = { editingId: null, typeKey: 'requirement' };
+
+function openItemDialog(itemId) {
+  const item = itemId ? findItem(itemId) : null;
+  if (itemId && !item) return;
+  itemDialog.editingId = item ? item.id : null;
+  itemDialog.typeKey = item ? item.type : state.type;
+  const name = typeName(itemDialog.typeKey);
+  const text = typeText(itemDialog.typeKey);
+
+  el.itemForm.reset();
+  clearFieldError(el.itemTitle, el.itemTitleError);
+  clearFieldError(el.itemEndAt, el.itemEndAtError);
+  el.itemSummary.hidden = true;
+  el.itemDialogTitle.textContent = item ? `编辑${name} ${item.ref}` : `新增${name}`;
+  el.itemSubmit.textContent = item ? '保存' : `保存${name}`;
+  el.itemContext.textContent = item
+    ? `创建于 ${item.created_at}`
+    : state.project
+      ? state.project.name
+      : '';
+  el.itemTitle.value = item ? item.title : '';
+  el.itemStartAt.value = item ? item.start_at : '';
+  el.itemEndAt.value = item ? item.end_at : '';
+  el.itemDesc.value = item ? item.description : '';
+  el.itemOutcome.value = item ? item.outcome : '';
+  el.itemDescLabel.textContent = text.detail;
+  el.itemDescHint.textContent = text.detailHint;
+  el.itemOutcomeLabel.textContent = text.extra;
+  el.itemOutcomeHint.textContent = text.extraHint;
+
+  buildChoices(
+    el.itemStatusGroup,
+    STATUSES.map((status) => ({
+      value: status,
+      label: statusLabel(itemDialog.typeKey, status),
+      icon: STATUS_ICON[status],
+      selected: (item ? item.status : 'todo') === status,
+    })),
+    () => {},
+  );
+  buildChoices(
+    el.itemPriorityGroup,
+    PRIORITIES.map((priority) => ({
+      value: priority,
+      label: PRIORITY_LABELS[priority],
+      icon: PRIORITY_ICON[priority],
+      selected: (item ? item.priority : 'medium') === priority,
+    })),
+    () => {},
+  );
+
+  openDialog(el.itemDialog);
+  el.itemTitle.focus();
+  if (item) el.itemTitle.select();
+}
+
+// ── 对话框：工单类型 ──────────────────────────────────────
+
+const typeDialog = { editingKey: null };
+
+function renderTypeList() {
+  el.typeList.replaceChildren(
+    ...state.types.map((type) => {
+      const row = document.createElement('li');
+      row.className = 'type-row';
+      row.dataset.key = type.key;
+      row.innerHTML = String(
+        html`<span class="type-row__main"
+          ><span class="type-row__name">${type.name}</span
+          ><span class="type-row__meta"
+            >${type.prefix}-001${type.builtin ? '　·　内置' : ''}</span
+          ></span
+        >`,
+      );
+      const actions = document.createElement('span');
+      actions.className = 'type-row__actions';
+
+      const edit = document.createElement('button');
+      edit.type = 'button';
+      edit.className = 'button button--ghost';
+      edit.dataset.action = 'edit';
+      edit.textContent = '编辑';
+      edit.setAttribute('aria-label', `编辑类型 ${type.name}`);
+      edit.addEventListener('click', () => openTypeDialog(type.key));
+      actions.append(edit);
+
+      if (!type.builtin) {
+        const remove = document.createElement('button');
+        remove.type = 'button';
+        remove.className = 'button button--ghost button--danger-text';
+        remove.dataset.action = 'delete';
+        remove.textContent = '删除';
+        remove.setAttribute('aria-label', `删除类型 ${type.name}`);
+        remove.addEventListener('click', guard(() => askDeleteType(type.key)));
+        actions.append(remove);
+      }
+
+      row.append(actions);
+      return row;
+    }),
+  );
+}
+
+/** 从工单类型入口进来：打开设置页并切到「类型」分类。 */
+function openTypesDialog() {
+  openSettingsPage('types');
+}
+
+function openTypeDialog(key) {
+  const type = key ? typeDef(key) : null;
+  typeDialog.editingKey = type ? type.key : null;
+  el.typeForm.reset();
+  el.typeNameError.hidden = true;
+  el.typePrefixError.hidden = true;
+  el.typeSummary.hidden = true;
+  el.typeDialogTitle.textContent = type ? `编辑类型「${type.name}」` : '新建工单类型';
+  el.typeName.value = type ? type.name : '';
+  el.typePrefix.value = type ? type.prefix : '';
+  el.typeDetail.value = type ? type.detail_title : '';
+  el.typeExtra.value = type ? type.extra_title : '';
+  el.typeTodo.value = type ? type.todo_label : '';
+  el.typeProgress.value = type ? type.in_progress_label : '';
+  el.typeDone.value = type ? type.done_label : '';
+  el.typeCancelled.value = type ? type.cancelled_label : '';
+  openDialog(el.typeDialog);
+  el.typeName.focus();
+  if (type) el.typeName.select();
+}
+
+async function askDeleteType(key) {
+  const type = typeDef(key);
+  if (!type) return false;
+  const count = state.counts[key] || 0;
+  if (count) {
+    toast(`「${type.name}」下还有 ${count} 条工单，先处理掉它们再删这个类型`, 'error');
+    return false;
+  }
+  const confirmed = await confirmDialog({
+    title: `删除类型「${type.name}」？`,
+    message: '标签页里就不会再有它了。已经建好的工单不受影响。',
+    okLabel: '删除类型',
+  });
+  if (!confirmed) return false;
+  const result = await call('delete_item_type', key);
+  if (!result.ok) {
+    toast(result.error || '删除失败', 'error');
+    return false;
+  }
+  applyTypes(result.types);
+  renderTypeList();
+  await reloadAndRender();
+  toast(`已删除类型「${type.name}」`);
+  return true;
+}
+
+// ── 对话框：测试用例 ──────────────────────────────────────
+
+const caseDialog = { editingId: null };
+
+function renumberSteps() {
+  Array.from(el.stepEditor.children).forEach((row, index) => {
+    row.querySelector('.step-row__no').textContent = String(index + 1);
+    const remove = row.querySelector('[data-action="remove-step"]');
+    if (remove) remove.setAttribute('aria-label', `删除第 ${index + 1} 步`);
+  });
+}
+
+/** 加一行步骤，返回“操作”那个输入框，方便接着聚焦。 */
+function addStepRow(step) {
+  const row = document.createElement('div');
+  row.className = 'step-row';
+
+  const no = document.createElement('span');
+  no.className = 'step-row__no';
+
+  const action = document.createElement('input');
+  action.className = 'field__input';
+  action.type = 'text';
+  action.maxLength = 500;
+  action.placeholder = '操作';
+  action.dataset.field = 'action';
+  action.setAttribute('aria-label', '这一步做什么');
+  action.value = step && step.action ? step.action : '';
+
+  const expected = document.createElement('input');
+  expected.className = 'field__input';
+  expected.type = 'text';
+  expected.maxLength = 500;
+  expected.placeholder = '预期结果';
+  expected.dataset.field = 'expected';
+  expected.setAttribute('aria-label', '预期看到什么');
+  expected.value = step && step.expected ? step.expected : '';
+
+  const remove = document.createElement('button');
+  remove.type = 'button';
+  remove.className = 'icon-button button--danger-text';
+  remove.dataset.action = 'remove-step';
+  remove.append(icon('i-trash'));
+  remove.addEventListener('click', () => {
+    row.remove();
+    renumberSteps();
+  });
+
+  row.append(no, action, expected, remove);
+  el.stepEditor.append(row);
+  renumberSteps();
+  return action;
+}
+
+/** 把编辑框里的步骤按顺序读出来；空行交给后端丢掉。 */
+function readSteps() {
+  return Array.from(el.stepEditor.children).map((row) => ({
+    action: row.querySelector('[data-field="action"]').value,
+    expected: row.querySelector('[data-field="expected"]').value,
+  }));
+}
+
+function openCaseDialog(caseId) {
+  const entry = caseId ? state.cases.find((row) => row.id === caseId) : null;
+  if (caseId && !entry) return;
+  caseDialog.editingId = entry ? entry.id : null;
+
+  el.caseForm.reset();
+  el.stepEditor.replaceChildren();
+  clearFieldError(el.caseTitleInput, el.caseTitleError);
+  el.caseSummary.hidden = true;
+  el.caseDialogTitle.textContent = entry ? `编辑用例 ${entry.ref}` : '新增用例';
+  el.caseSubmit.textContent = entry ? '保存' : '保存用例';
+  el.caseContext.textContent = entry
+    ? `创建于 ${entry.created_at}`
+    : state.project
+      ? state.project.name
+      : '';
+  el.caseTitleInput.value = entry ? entry.title : '';
+  el.casePreconditionInput.value = entry ? entry.precondition : '';
+
+  buildChoices(
+    el.casePriorityGroup,
+    PRIORITIES.map((priority) => ({
+      value: priority,
+      label: PRIORITY_LABELS[priority],
+      icon: PRIORITY_ICON[priority],
+      selected: (entry ? entry.priority : 'medium') === priority,
+    })),
+    () => {},
+  );
+  buildChoices(
+    el.caseStatusGroup,
+    TEST_CASE_STATUSES.map((status) => ({
+      value: status,
+      label: TEST_CASE_STATUS_LABELS[status],
+      icon: status === 'ready' ? 'i-done' : status === 'draft' ? 'i-todo' : 'i-cancelled',
+      selected: (entry ? entry.status : 'ready') === status,
+    })),
+    () => {},
+  );
+
+  const steps = entry && entry.steps.length ? entry.steps : [null];
+  steps.forEach((step) => addStepRow(step));
+
+  openDialog(el.caseDialog);
+  el.caseTitleInput.focus();
+  if (entry) el.caseTitleInput.select();
+}
+
+// ── 对话框：测试计划 ──────────────────────────────────────
+
+const planDialog = { editingId: null };
+
+function updatePlanCaseCount() {
+  const checked = el.planCases.querySelectorAll('input:checked').length;
+  el.planCaseCount.textContent = checked ? `已选 ${checked} 条` : '还没选';
+}
+
+function renderPlanCasePicker(selectedIds) {
+  const chosen = new Set(selectedIds || []);
+  el.planCases.replaceChildren();
+  if (!state.cases.length) {
+    const empty = document.createElement('p');
+    empty.className = 'pick pick--empty';
+    empty.textContent = '先到用例库建几条用例，计划才有得挑。';
+    el.planCases.append(empty);
+    el.planCaseCount.textContent = '';
+    return;
+  }
+  state.cases.forEach((entry) => {
+    const label = document.createElement('label');
+    label.className = 'pick';
+    const box = document.createElement('input');
+    box.type = 'checkbox';
+    box.value = entry.id;
+    box.checked = chosen.has(entry.id);
+    box.dataset.ref = entry.ref;
+    box.addEventListener('change', updatePlanCaseCount);
+    label.append(box);
+    label.insertAdjacentHTML(
+      'beforeend',
+      String(
+        html`<span class="pick__ref">${entry.ref}</span
+          ><span class="pick__title">${entry.title}</span
+          ><span class="pick__state">${entry.status_label}</span>`,
+      ),
+    );
+    el.planCases.append(label);
+  });
+  updatePlanCaseCount();
+}
+
+function pickedCaseIds() {
+  return Array.from(el.planCases.querySelectorAll('input:checked')).map((box) => box.value);
+}
+
+function openPlanDialog(planId) {
+  const plan = planId ? state.plans.find((row) => row.id === planId) : null;
+  if (planId && !plan) return;
+  planDialog.editingId = plan ? plan.id : null;
+
+  el.planForm.reset();
+  clearFieldError(el.planNameInput, el.planNameError);
+  clearFieldError(el.planEnd, el.planEndError);
+  el.planSummary.hidden = true;
+  el.planDialogTitle.textContent = plan ? `编辑计划「${plan.name}」` : '新建测试计划';
+  el.planSubmit.textContent = plan ? '保存' : '保存计划';
+  el.planContext.textContent = plan
+    ? `创建于 ${plan.created_at}`
+    : state.project
+      ? state.project.name
+      : '';
+  el.planNameInput.value = plan ? plan.name : '';
+  el.planStart.value = plan ? plan.start_at : '';
+  el.planEnd.value = plan ? plan.end_at : '';
+  el.planDescInput.value = plan ? plan.description : '';
+
+  buildChoices(
+    el.planStatusGroup,
+    TEST_PLAN_STATUSES.map((status) => ({
+      value: status,
+      label: TEST_PLAN_STATUS_LABELS[status],
+      icon: status === 'done' ? 'i-done' : status === 'running' ? 'i-progress' : 'i-todo',
+      selected: (plan ? plan.status : 'pending') === status,
+    })),
+    () => {},
+  );
+
+  // 只有在详情面板里编辑时手上才有这份执行清单，其余情况按空集开始勾
+  const selected = plan && state.plan && state.plan.id === plan.id ? state.runs.map((run) => run.case_id) : [];
+  renderPlanCasePicker(selected);
+
+  openDialog(el.planDialog);
+  el.planNameInput.focus();
+  if (plan) el.planNameInput.select();
+}
+
+/** 用例详情里的“加入计划”：挑一个已有计划，把这条用例追加进去。 */
+function addCaseToPlan() {
+  const entry = currentCase();
+  if (!entry) return;
+  if (!state.plans.length) {
+    toast('还没有测试计划，先建一个');
+    openPlanDialog(null);
+    return;
+  }
+  openMenu(
+    el.casePlan,
+    state.plans.map((plan) => ({
+      label: plan.name,
+      icon: 'i-layers',
+      onSelect: () => {
+        appendCaseToPlan(entry, plan);
+      },
+    })),
+  );
+}
+
+async function appendCaseToPlan(entry, plan) {
+  const runs = await call('list_test_runs', plan.id);
+  if (!runs.ok) {
+    toast(runs.error || '计划没有读到', 'error');
+    return;
+  }
+  const ids = runs.runs.map((run) => run.case_id);
+  if (ids.includes(entry.id)) {
+    toast(`${entry.ref} 已经在这个计划里了`);
+    return;
+  }
+  ids.push(entry.id);
+  const done = await call('set_plan_cases', plan.id, ids);
+  if (!done.ok) {
+    toast(done.error || '加不进这个计划', 'error');
+    return;
+  }
+  await refreshTests();
+  toast(`${entry.ref} 已加入「${plan.name}」`);
+}
+
+// ── 事件绑定 ──────────────────────────────────────────────
+
+function isTypingTarget(target) {
+  if (!target) return false;
+  const tag = target.tagName;
+  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable;
+}
+
+function anyDialogOpen() {
+  return Array.from(document.querySelectorAll('dialog')).some((dialog) => dialog.open);
+}
+
+function bind() {
+  // 主题与设置
+  el.themeToggle.addEventListener('click', () => {
+    const next = currentTheme() === 'dark' ? 'light' : 'dark';
+    applyTheme(next);
+    saveSetting('theme', next);
+  });
+
+  el.openSettings.addEventListener('click', () => openSettingsPage());
+  el.settingsBack.addEventListener('click', () => closeSettingsPage());
+  el.openOverview.addEventListener('click', guard(openOverview));
+  el.overviewClose.addEventListener('click', () => closeDialog(el.overviewDialog));
+  el.overviewViews.addEventListener('click', (event) => {
+    const button = event.target.closest('[data-overview-view]');
+    if (!button) return;
+    state.overviewView = button.dataset.overviewView;
+    for (const item of el.overviewViews.querySelectorAll('[data-overview-view]')) {
+      item.setAttribute('aria-pressed', String(item === button));
+    }
+    renderOverview();
+  });
+  el.overviewStatus.addEventListener('change', () => {
+    state.overviewStatus = el.overviewStatus.value;
+    renderOverview();
+  });
+  el.overviewBody.addEventListener('click', (event) => {
+    const button = event.target.closest('[data-enter]');
+    if (button) enterFromOverview(button.dataset.enter);
+  });
+  // 设置页分类：点选 + 左右方向键在分类间移动
+  el.settingsTabs.addEventListener(
+    'click',
+    guard((event) => {
+      const tab = event.target.closest('[role="tab"]');
+      if (tab) setSettingsTab(tab.dataset.settingsTab);
+    }),
+  );
+  el.settingsTabs.addEventListener('keydown', (event) => {
+    if (event.key !== 'ArrowRight' && event.key !== 'ArrowLeft') return;
+    event.preventDefault();
+    const index = SETTINGS_TABS.indexOf(state.settingsTab);
+    const step = event.key === 'ArrowRight' ? 1 : -1;
+    const next = SETTINGS_TABS[(index + step + SETTINGS_TABS.length) % SETTINGS_TABS.length];
+    const tab = el.settingsTabs.querySelector(`[data-settings-tab="${next}"]`);
+    if (tab) tab.focus();
+    setSettingsTab(next);
+  });
+  buildChoices(
+    el.themeChoice,
+    THEME_CHOICES.map((choice) => ({ ...choice, selected: choice.value === themeSetting() })),
+    (value) => {
+      guard(() => setThemePreference(value))();
+    },
+  );
+  buildChoices(
+    el.densityChoice,
+    DENSITY_CHOICES.map((choice) => ({ ...choice, selected: choice.value === state.density })),
+    (value) => {
+      guard(() => setDensity(value))();
+    },
+  );
+
+  el.settingsShowArchived.addEventListener(
+    'change',
+    guard(() => setShowArchived(el.settingsShowArchived.checked)),
+  );
+  el.archiveList.addEventListener('click', (event) => {
+    const button = event.target.closest('.archive-row__restore');
+    if (!button) return;
+    guard(() => restoreArchivedProject(button.dataset.projectId, button.dataset.projectName))();
+  });
+
+  // 应用名称：失焦或回车才存，校验交给后端
+  el.settingsAppName.addEventListener('change', guard(() => setAppName(el.settingsAppName)));
+  el.settingsAppName.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      el.settingsAppName.blur();
+    }
+  });
+  // 应用图标：按钮打开文件选择，选中后由 handleAppIconFile 读取并保存
+  el.settingsIconUpload.addEventListener('click', () => el.settingsIconFile.click());
+  el.settingsIconReset.addEventListener('click', guard(() => saveAppIcon('')));
+  el.settingsIconFile.addEventListener('change', guard(handleAppIconFile));
+
+  // 运行器路径：失焦或回车才存，边打字边存会把半截路径写进库
+  el.settingsPythonPath.addEventListener(
+    'change',
+    guard(() => setRunnerPath('python_path', el.settingsPythonPath)),
+  );
+  el.settingsPhpunitPath.addEventListener(
+    'change',
+    guard(() => setRunnerPath('phpunit_path', el.settingsPhpunitPath)),
+  );
+  [el.settingsPythonPath, el.settingsPhpunitPath].forEach((input) => {
+    input.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter') input.blur();
+    });
+  });
+  el.settingsDetectRunners.addEventListener('click', guard(detectRunners));
+  el.settingsEnvironmentRefresh.addEventListener('click', guard(() => refreshEnvironment()));
+
+  // Todoist：token 失焦/回车才存，存完自动连一次；项目下拉改了就立刻生效
+  el.settingsTodoistToken.addEventListener('keydown', (event) => {
+    if (event.key !== 'Enter') return;
+    event.preventDefault();
+    guard(setTodoistToken)();
+  });
+  el.settingsTodoistTest.addEventListener('click', guard(setTodoistToken));
+  el.settingsTodoistClear.addEventListener('click', guard(clearTodoistToken));
+  el.settingsTodoistProject.addEventListener(
+    'change',
+    guard(async () => {
+      await saveSetting('todoist_project', el.settingsTodoistProject.value);
+      await refreshTodoist();
+    }),
+  );
+  // 工单 / 测试 / 资料：三个分区页签互相切换
+  el.sectionTabs.addEventListener(
+    'click',
+    guard(async (event) => {
+      const tab = event.target.closest('[role="tab"]');
+      if (tab) await setSection(tab.dataset.section);
+    }),
+  );
+  el.sectionTabs.addEventListener('keydown', (event) => {
+    if (event.key !== 'ArrowRight' && event.key !== 'ArrowLeft') return;
+    event.preventDefault();
+    const tabs = Array.from(el.sectionTabs.querySelectorAll('[role="tab"]'));
+    if (!tabs.length) return;
+    const current = tabs.findIndex((tab) => tab.dataset.section === state.section);
+    const step = event.key === 'ArrowRight' ? 1 : -1;
+    const target = tabs[(current + step + tabs.length) % tabs.length];
+    if (target) target.focus();
+    setSection(target.dataset.section).catch(reportError);
+  });
+
+  // 资料：一次性快照登记、手工登记、打开与移除
+  el.filesAdd.addEventListener('click', guard(startAddFiles));
+  el.filesAddFolder.addEventListener('click', guard(startAddFolder));
+  el.filesAddManual.addEventListener('click', guard(() => openFileDialog()));
+  el.filesBlankAction.addEventListener('click', guard(() => (state.hasDialogs ? startAddFiles() : openFileDialog())));
+  el.fileAddForm.addEventListener('submit', guard(submitFileAdd));
+  el.fileForm.addEventListener('submit', guard(submitFileDialog));
+  el.fileBrowse.addEventListener('click', guard(browseFileForDialog));
+  el.filesRows.addEventListener(
+    'click',
+    guard(async (event) => {
+      const button = event.target.closest('[data-file-action]');
+      if (button) {
+        const row = button.closest('tr[data-id]');
+        if (row) await handleFileAction(row.dataset.id, button.dataset.fileAction);
+        return;
+      }
+      const row = event.target.closest('tr[data-id]');
+      if (row) selectFile(row.dataset.id);
+    }),
+  );
+  el.fileDetailNote.addEventListener('input', () => {
+    state.fileDetailNote = el.fileDetailNote.value;
+    const file = state.files.find((entry) => entry.id === state.fileSelectedId);
+    if (file) el.fileDetailSave.disabled = state.fileDetailNote.trim() === (file.note || '').trim();
+    clearFieldError(el.fileDetailNote, el.fileDetailNoteError);
+  });
+  el.fileDetailSave.addEventListener('click', guard(saveFileDetailNote));
+  el.fileDetailOpen.addEventListener('click', guard(() => handleFileAction(state.fileSelectedId, 'open')));
+  el.fileDetailEdit.addEventListener('click', guard(() => {
+    const file = state.files.find((entry) => entry.id === state.fileSelectedId);
+    if (file) openFileDialog(file);
+  }));
+  el.fileDetailDelete.addEventListener('click', guard(() => handleFileAction(state.fileSelectedId, 'delete')));
+  let fileSearchTimer = 0;
+  el.filesSearch.addEventListener('input', () => {
+    window.clearTimeout(fileSearchTimer);
+    fileSearchTimer = window.setTimeout(() => {
+      state.fileKeyword = el.filesSearch.value;
+      refreshFiles().catch(reportError);
+    }, 150);
+  });
+
+  // 测试：用例库 / 测试计划
+  el.testTabs.addEventListener(
+    'click',
+    guard(async (event) => {
+      const tab = event.target.closest('[role="tab"]');
+      if (tab) await setTestView(tab.dataset.view);
+    }),
+  );
+  // 搜索框不套 guard：guard 锁的是元素，连续输入时第二次及以后的输入会被直接吞掉，
+  // 表现成「框里是新词，列表还是旧词的结果」。并发请求交给 refreshTests 的 testSeq 丢弃旧的，
+  // 再加 150ms 防抖，避免每敲一个字都发一次请求。
+  let testSearchTimer = 0;
+  el.testSearch.addEventListener('input', () => {
+    if (state.testView === 'code') {
+      state.codeKeyword = el.testSearch.value;
+      reconcileCodeSelection();
+      renderTests();
+      return;
+    }
+    state.testKeyword = el.testSearch.value;
+    clearTimeout(testSearchTimer);
+    testSearchTimer = setTimeout(() => {
+      refreshTests().catch(() => {});
+    }, 150);
+  });
+  el.testSearch.addEventListener('keydown', (event) => {
+    if (event.key !== 'Escape') return;
+    el.testSearch.value = '';
+    if (state.testView === 'code') {
+      state.codeKeyword = '';
+      reconcileCodeSelection();
+      renderTests();
+      return;
+    }
+    state.testKeyword = '';
+    refreshTests().catch(reportError);
+  });
+  el.testNew.addEventListener('click', () => {
+    if (state.testView === 'cases') openCaseDialog(null);
+    else if (state.testView === 'plans') openPlanDialog(null);
+  });
+  el.testBlankAction.addEventListener('click', () => {
+    if (state.testView === 'code') {
+      if (state.codeKeyword) {
+        el.testSearch.value = '';
+        state.codeKeyword = '';
+        reconcileCodeSelection();
+        renderTests();
+        return;
+      }
+      if (!state.codeHasPath) {
+        openProjectDialog(state.projectId);
+        return;
+      }
+      refreshCodeTests(true).catch(reportError);
+      return;
+    }
+    if (state.testView === 'cases' && state.testKeyword) {
+      el.testSearch.value = '';
+      state.testKeyword = '';
+      refreshTests().catch(reportError);
+      return;
+    }
+    if (state.testView === 'cases') openCaseDialog(null);
+    else openPlanDialog(null);
+  });
+  el.testExport.addEventListener(
+    'click',
+    guard(async () => {
+      if (state.testView === 'cases') await exportTestCases();
+      else await exportTestPlan();
+    }),
+  );
+
+  el.codeRescan.addEventListener(
+    'click',
+    guard(async () => {
+      await refreshCodeTests(true);
+    }),
+  );
+  el.codeRunAll.addEventListener(
+    'click',
+    guard(async () => {
+      await runCode('');
+    }),
+  );
+  el.codeRun.addEventListener(
+    'click',
+    guard(async () => {
+      await runCode(state.codeSelected || '');
+    }),
+  );
+  el.codeRows.addEventListener('click', (event) => {
+    const toggle = event.target.closest('[data-action="toggle-untested"]');
+    if (toggle) {
+      state.codeShowUntested = !state.codeShowUntested;
+      renderTests();
+      return;
+    }
+    const row = event.target.closest('tr[data-path]');
+    if (row) selectCodeFile(row.dataset.path);
+  });
+
+  el.caseRows.addEventListener('click', (event) => {
+    const row = event.target.closest('tr[data-id]');
+    if (row) selectTestCase(row.dataset.id);
+  });
+  el.planRows.addEventListener(
+    'click',
+    guard(async (event) => {
+      const row = event.target.closest('tr[data-id]');
+      if (row) await selectTestPlan(row.dataset.id);
+    }),
+  );
+  el.caseRows.addEventListener('keydown', (event) => {
+    if (event.key !== 'Enter' && event.key !== ' ') return;
+    const row = event.target.closest('tr[data-id]');
+    if (!row) return;
+    event.preventDefault();
+    selectTestCase(row.dataset.id);
+  });
+  el.caseEdit.addEventListener('click', () => {
+    if (state.testSelectedId) openCaseDialog(state.testSelectedId);
+  });
+  el.casePlan.addEventListener('click', () => addCaseToPlan());
+  el.caseDelete.addEventListener(
+    'click',
+    guard(async () => {
+      if (state.testSelectedId) await askDeleteCase(state.testSelectedId);
+    }),
+  );
+  el.planEdit.addEventListener('click', () => {
+    if (state.testSelectedPlanId) openPlanDialog(state.testSelectedPlanId);
+  });
+  el.planDelete.addEventListener(
+    'click',
+    guard(async () => {
+      if (state.testSelectedPlanId) await askDeletePlan(state.testSelectedPlanId);
+    }),
+  );
+  el.planExport.addEventListener('click', guard(exportTestPlan));
+
+  el.stepAdd.addEventListener('click', () => {
+    addStepRow(null).focus();
+  });
+
+  el.caseForm.addEventListener(
+    'submit',
+    guard(async (event) => {
+      event.preventDefault();
+      const data = {
+        title: el.caseTitleInput.value.trim(),
+        precondition: el.casePreconditionInput.value,
+        priority: choiceValue(el.casePriorityGroup, 'medium'),
+        status: choiceValue(el.caseStatusGroup, 'ready'),
+        steps: readSteps(),
+      };
+      if (!data.title) {
+        showFieldError(el.caseTitleInput, el.caseTitleError, '用例标题不能为空');
+        el.caseTitleInput.focus();
+        return;
+      }
+      if (caseDialog.editingId) data.id = caseDialog.editingId;
+      const result = await call('save_test_case', state.projectId, data);
+      if (!result.ok) {
+        if (result.kind === 'validation') {
+          showFieldError(el.caseTitleInput, el.caseTitleError, result.error);
+          el.caseTitleInput.focus();
+        } else {
+          el.caseSummary.textContent = result.error || '保存失败';
+          el.caseSummary.hidden = false;
+        }
+        return;
+      }
+      closeDialog(el.caseDialog);
+      state.testView = 'cases';
+      state.testSelectedId = result.case.id;
+      await refreshTests();
+      toast(result.created ? `已新建用例 ${result.case.ref}` : '用例已保存');
+    }),
+  );
+
+  el.planForm.addEventListener(
+    'submit',
+    guard(async (event) => {
+      event.preventDefault();
+      const data = {
+        name: el.planNameInput.value.trim(),
+        description: el.planDescInput.value,
+        status: choiceValue(el.planStatusGroup, 'pending'),
+        start_at: el.planStart.value,
+        end_at: el.planEnd.value,
+        case_ids: pickedCaseIds(),
+      };
+      if (!data.name) {
+        showFieldError(el.planNameInput, el.planNameError, '计划名称不能为空');
+        el.planNameInput.focus();
+        return;
+      }
+      if (planDialog.editingId) data.id = planDialog.editingId;
+      const result = await call('save_test_plan', state.projectId, data);
+      if (!result.ok) {
+        if (result.field === 'end_at') {
+          showFieldError(el.planEnd, el.planEndError, result.error);
+          el.planEnd.focus();
+        } else if (result.kind === 'validation' || result.kind === 'duplicate') {
+          showFieldError(el.planNameInput, el.planNameError, result.error);
+          el.planNameInput.focus();
+        } else {
+          el.planSummary.textContent = result.error || '保存失败';
+          el.planSummary.hidden = false;
+        }
+        return;
+      }
+      closeDialog(el.planDialog);
+      state.testView = 'plans';
+      state.testSelectedPlanId = result.plan.id;
+      await refreshTests();
+      toast(result.created ? `已新建计划「${result.plan.name}」` : '计划已保存');
+    }),
+  );
+
+  // 侧栏
+  el.newProject.addEventListener('click', () => openProjectDialog(null));
+  el.blankNewProject.addEventListener('click', () => openProjectDialog(null));
+  el.projectList.addEventListener(
+    'click',
+    guard(async (event) => {
+      const button = event.target.closest('.project');
+      if (button) await selectProject(button.dataset.id);
+    }),
+  );
+
+  // 项目头部
+  el.editProject.addEventListener('click', () => openProjectDialog(state.project));
+  el.archiveProject.addEventListener('click', guard(toggleArchive));
+  el.deleteProject.addEventListener('click', guard(askDeleteProject));
+  el.openFolder.addEventListener('click', guard(openFolder));
+
+  // 标签页：点击 + 左右方向键
+  el.typeTabs.addEventListener(
+    'click',
+    guard(async (event) => {
+      const tab = event.target.closest('[role="tab"]');
+      if (tab) await setType(tab.dataset.type);
+    }),
+  );
+  el.typeTabs.addEventListener('keydown', (event) => {
+    if (event.key !== 'ArrowRight' && event.key !== 'ArrowLeft') return;
+    event.preventDefault();
+    const index = state.types.findIndex((type) => type.key === state.type);
+    if (index < 0) return;
+    const step = event.key === 'ArrowRight' ? 1 : -1;
+    const next = (index + step + state.types.length) % state.types.length;
+    // 先把焦点挪到新的标签页，再等它的内容加载回来
+    const loading = setType(state.types[next].key);
+    const tab = $(`tab-${state.type}`);
+    if (tab) tab.focus();
+    loading.catch(reportError);
+  });
+
+  // 工具栏
+  el.search.addEventListener(
+    'input',
+    guard(async () => {
+      state.keyword = el.search.value;
+      await reloadAndRender();
+    }),
+  );
+  el.search.addEventListener('keydown', (event) => {
+    if (event.key !== 'Escape') return;
+    el.search.value = '';
+    state.keyword = '';
+    guard(reloadAndRender)();
+  });
+  el.newItem.addEventListener('click', () => openItemDialog(null));
+  el.blankAction.addEventListener(
+    'click',
+    guard(async () => {
+      if (hasFilters()) {
+        state.keyword = '';
+        state.status = 'all';
+        state.priority = 'all';
+        el.search.value = '';
+        await reloadAndRender();
+        return;
+      }
+      openItemDialog(null);
+    }),
+  );
+  el.exportButton.addEventListener(
+    'click',
+    guard(async () => {
+      if (!state.projectId) return;
+      const item = currentItem();
+      const name = typeName(state.type);
+      openMenu(el.exportButton, [
+        {
+          label: `导出当前${name}（Markdown）`,
+          icon: 'i-download',
+          disabled: !item,
+          onSelect: () => guard(exportWorkItem)(item),
+        },
+        {
+          label: '导出整个项目（Markdown）',
+          icon: 'i-download',
+          onSelect: () => guard(exportProject)(),
+        },
+      ]);
+    }),
+  );
+
+  // 列表
+  el.itemRows.addEventListener('click', (event) => {
+    const row = event.target.closest('tr[data-id]');
+    if (row) selectItem(row.dataset.id);
+  });
+  el.itemRows.addEventListener('dblclick', (event) => {
+    const row = event.target.closest('tr[data-id]');
+    if (row) openItemDialog(row.dataset.id);
+  });
+  el.itemRows.addEventListener('keydown', (event) => {
+    const row = event.target.closest('tr[data-id]');
+    if (!row) return;
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.preventDefault();
+      const index = state.items.findIndex((item) => item.id === row.dataset.id);
+      const next = state.items[index + (event.key === 'ArrowDown' ? 1 : -1)];
+      if (next) selectItem(next.id);
+      return;
+    }
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      openItemDialog(row.dataset.id);
+      return;
+    }
+    if (event.key === 'Delete') {
+      event.preventDefault();
+      guard(askDeleteItem)(row.dataset.id);
+    }
+  });
+
+  // 详情
+  el.detailActivityToggle.addEventListener('click', () => {
+    state.ui.activityExpanded = !state.ui.activityExpanded;
+    el.detailActivities.hidden = !state.ui.activityExpanded;
+    el.detailActivityToggle.setAttribute('aria-expanded', String(state.ui.activityExpanded));
+  });
+  el.copyPrompt.addEventListener('click', guard(copyPrompt));
+  el.editItem.addEventListener('click', () => {
+    if (state.selectedId) openItemDialog(state.selectedId);
+  });
+  el.deleteItem.addEventListener('click', () => {
+    if (state.selectedId) guard(askDeleteItem)(state.selectedId);
+  });
+  // 验收与交接
+  el.linkCase.addEventListener('click', guard(openCaseLinkDialog));
+  el.caseLinkForm.addEventListener(
+    'submit',
+    guard(async (event) => {
+      event.preventDefault();
+      await saveCaseLinks();
+    }),
+  );
+  el.saveVerify.addEventListener('click', guard(saveVerification));
+  el.runVerify.addEventListener('click', guard(runVerification));
+  el.handoffMd.addEventListener('click', guard(() => exportHandoff('markdown')));
+  el.handoffJson.addEventListener('click', guard(() => exportHandoff('json')));
+  // P1：规划 / 依赖 / 看板 / 迭代
+  el.editPlanning.addEventListener('click', guard(openPlanningDialog));
+  el.planningForm.addEventListener('submit', guard(savePlanning));
+  el.addLink.addEventListener('click', guard(openLinkDialog));
+  el.linkForm.addEventListener('submit', guard(saveLink));
+  el.manageIterations.addEventListener('click', guard(openIterationDialog));
+  el.iterationForm.addEventListener(
+    'submit',
+    guard(async (event) => {
+      event.preventDefault();
+      const name = el.iterationName.value.trim();
+      if (!name) {
+        toast('时间盒名称不能为空', 'error');
+        return;
+      }
+      const result = await busy(el.iterationSubmit, '保存中…', () =>
+        call('save_iteration', state.projectId, {
+          name,
+          kind: el.iterationKind.value,
+          start_at: el.iterationStart.value,
+          end_at: el.iterationEnd.value,
+        }),
+      );
+      if (!result.ok) {
+        toast(result.error || '新建失败', 'error');
+        return;
+      }
+      el.iterationForm.reset();
+      toast('已新建时间盒');
+      await openIterationDialog();
+      await refreshPlanning();
+    }),
+  );
+  el.iterationFilter.addEventListener('change', () => {
+    guard(setIterationFilter)(el.iterationFilter.value);
+  });
+  el.viewSwitch.addEventListener('click', (event) => {
+    const button = event.target.closest('button[data-view]');
+    if (button) setItemView(button.dataset.view);
+  });
+  el.statusButton.addEventListener('click', () => {
+    const item = currentItem();
+    if (!item) return;
+    if (!el.menu.hidden && menuAnchor === el.statusButton) {
+      closeMenu();
+      return;
+    }
+    openMenu(
+      el.statusButton,
+      STATUSES.map((status) => ({
+        label: statusLabel(item.type, status),
+        icon: STATUS_ICON[status],
+        onSelect: () => guard(changeStatus)(item.id, status),
+      })),
+    );
+  });
+  el.toolbarMore.addEventListener('click', () => {
+    const item = currentItem();
+    if (!item) return;
+    if (!el.menu.hidden && menuAnchor === el.toolbarMore) {
+      closeMenu();
+      return;
+    }
+    const entries = toolbarMoreItems(item);
+    if (entries.length) openMenu(el.toolbarMore, entries);
+  });
+
+  // 项目对话框
+  el.projectForm.addEventListener(
+    'submit',
+    guard(async (event) => {
+      event.preventDefault();
+      el.projectNameError.hidden = true;
+      el.projectSummary.hidden = true;
+      const name = el.projectName.value.trim();
+      if (!name) {
+        showFieldError(el.projectName, el.projectNameError, '项目名称不能为空');
+        return;
+      }
+      const data = {
+        id: projectDialog.editingId || '',
+        name,
+        status: choiceValue(el.projectStatusGroup, 'active'),
+        path: el.projectPath.value.trim(),
+        description: el.projectDesc.value,
+      };
+      const result = await busy(el.projectSubmit, '保存中…', () => call('save_project', data));
+      if (!result.ok) {
+        applyFailure(el.projectForm, result);
+        return;
+      }
+      closeDialog(el.projectDialog);
+      const created = result.created;
+      if (created) {
+        state.projectId = result.project.id;
+        state.selectedId = null;
+        state.selectedByType = {};
+        state.type = state.types.length ? state.types[0].key : 'requirement';
+        saveSetting('last_project', result.project.id);
+      }
+      await loadProjects();
+      await reloadAndRender();
+      toast(created ? `已创建项目「${result.project.name}」` : `已保存项目「${result.project.name}」`);
+    }),
+  );
+
+  el.projectBrowse.addEventListener(
+    'click',
+    guard(async () => {
+      const result = await call('pick_folder', el.projectPath.value.trim());
+      if (result.ok && result.path) el.projectPath.value = result.path;
+    }),
+  );
+
+  // 工单对话框
+  el.itemForm.addEventListener(
+    'submit',
+    guard(async (event) => {
+      event.preventDefault();
+      clearFieldError(el.itemTitle, el.itemTitleError);
+      clearFieldError(el.itemEndAt, el.itemEndAtError);
+      el.itemSummary.hidden = true;
+      const title = el.itemTitle.value.trim();
+      if (!title) {
+        showFieldError(el.itemTitle, el.itemTitleError, '标题不能为空');
+        return;
+      }
+      const data = {
+        id: itemDialog.editingId || '',
+        type: itemDialog.typeKey,
+        title,
+        description: el.itemDesc.value,
+        outcome: el.itemOutcome.value,
+        status: choiceValue(el.itemStatusGroup, 'todo'),
+        priority: choiceValue(el.itemPriorityGroup, 'medium'),
+        start_at: el.itemStartAt.value,
+        end_at: el.itemEndAt.value,
+      };
+      const result = await busy(el.itemSubmit, '保存中…', () =>
+        call('save_work_item', state.projectId, data),
+      );
+      if (!result.ok) {
+        applyFailure(el.itemForm, result);
+        return;
+      }
+      closeDialog(el.itemDialog);
+      flashFresh(result.item.id);
+      state.selectedId = result.item.id;
+      if (result.item.type === state.type) {
+        state.selectedByType[state.type] = result.item.id;
+      } else {
+        state.type = result.item.type;
+        state.items = [];
+      }
+      await loadProjects();
+      await reloadAndRender();
+      toast(
+        result.created
+          ? `已新建${typeName(result.item.type)} ${result.item.ref}`
+          : `已保存 ${result.item.ref}`,
+      );
+    }),
+  );
+
+  // 类型对话框
+  el.newType.addEventListener('click', () => openTypeDialog(null));
+  el.typeForm.addEventListener(
+    'submit',
+    guard(async (event) => {
+      event.preventDefault();
+      el.typeNameError.hidden = true;
+      el.typePrefixError.hidden = true;
+      el.typeSummary.hidden = true;
+      const name = el.typeName.value.trim();
+      if (!name) {
+        showFieldError(el.typeName, el.typeNameError, '类型名称不能为空');
+        return;
+      }
+      const data = {
+        key: typeDialog.editingKey || '',
+        name,
+        prefix: el.typePrefix.value.trim(),
+        detail_title: el.typeDetail.value.trim(),
+        extra_title: el.typeExtra.value.trim(),
+        todo_label: el.typeTodo.value.trim(),
+        in_progress_label: el.typeProgress.value.trim(),
+        done_label: el.typeDone.value.trim(),
+        cancelled_label: el.typeCancelled.value.trim(),
+      };
+      const result = await busy(el.typeSubmit, '保存中…', () => call('save_item_type', data));
+      if (!result.ok) {
+        applyFailure(el.typeForm, result);
+        return;
+      }
+      closeDialog(el.typeDialog);
+      applyTypes(result.types);
+      renderTypeList();
+      await reloadAndRender();
+      toast(result.created ? `已新增类型「${result.type.name}」` : `已保存类型「${result.type.name}」`);
+    }),
+  );
+
+  // 确认框与通用关闭
+  el.confirmOk.addEventListener('click', () => settleConfirm(true));
+  el.confirmCancel.addEventListener('click', () => settleConfirm(false));
+  el.confirmDialog.addEventListener('cancel', (event) => {
+    event.preventDefault();
+    settleConfirm(false);
+  });
+  document.addEventListener('click', (event) => {
+    const closer = event.target.closest('[data-close]');
+    if (closer) {
+      const dialog = closer.closest('dialog');
+      if (dialog) closeDialog(dialog);
+      return;
+    }
+    const anchor = menuAnchor;
+    if (!el.menu.hidden && !el.menu.contains(event.target) && !(anchor && anchor.contains(event.target))) {
+      closeMenu();
+    }
+  });
+  el.fatalRetry.addEventListener('click', () => window.location.reload());
+
+  // 快捷键
+  document.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape' && !el.menu.hidden) {
+      closeMenu();
+      return;
+    }
+    if (event.key === 'Escape' && state.page === 'settings') {
+      closeSettingsPage();
+      return;
+    }
+    if (event.metaKey || event.ctrlKey || event.altKey) return;
+    if (isTypingTarget(event.target) || anyDialogOpen()) return;
+    // 设置页里没有列表和搜索框，N 与 / 不该在背后弹出东西
+    if (state.page === 'settings') return;
+    if (event.key === '/') {
+      event.preventDefault();
+      const target = state.section === 'tests' ? el.testSearch : el.search;
+      target.focus();
+      target.select();
+      return;
+    }
+    if ((event.key === 'n' || event.key === 'N') && state.projectId) {
+      event.preventDefault();
+      if (state.section === 'tests') {
+        if (state.testView === 'cases') openCaseDialog(null);
+        else if (state.testView === 'plans') openPlanDialog(null);
+      } else {
+        openItemDialog(null);
+      }
+      return;
+    }
+    if (event.key === 'p' || event.key === 'P') {
+      event.preventDefault();
+      openProjectDialog(null);
+    }
+  });
+}
+
+// ── 启动 ──────────────────────────────────────────────────
+
+async function bootstrap() {
+  await loadProjects();
+  if (!state.projects.length) {
+    state.projectId = null;
+    state.project = null;
+    state.items = [];
+    state.counts = {};
+    state.selectedId = null;
+    renderAll();
+    return;
+  }
+  const exists = state.projects.some((project) => project.id === state.projectId);
+  state.projectId = exists ? state.projectId : state.projects[0].id;
+  state.project = state.projects.find((project) => project.id === state.projectId) || null;
+  if (!exists) state.selectedId = null;
+  await reloadAndRender();
+}
+
+let booted = false;
+
+// 端到端测试靠它等首屏渲染完；正常交互不看它
+let readyResolve = null;
+const ready = new Promise((resolve) => {
+  readyResolve = resolve;
+});
+
+async function boot() {
+  if (booted) return;
+  booted = true;
+  try {
+    const info = await call('app_info');
+    if (!info.ok) throw new Error(info.error || '后端没有返回应用信息');
+    state.mode = info.mode === 'window' ? 'window' : 'browser';
+    state.hasDialogs = Boolean(info.has_dialogs);
+    state.settings = info.settings || {};
+    applyTypes(info.types);
+    applyTheme(state.settings.theme || null);
+    applyBranding();
+    state.showArchived = state.settings.show_archived === '1';
+    el.settingsShowArchived.checked = state.showArchived;
+    el.settingsAppName.value = state.settings.app_name || '';
+    applyDensity(state.settings.density);
+    state.projectId = state.settings.last_project || null;
+    el.projectBrowse.hidden = !state.hasDialogs;
+    el.loading.hidden = true;
+    bind();
+    setSettingsTab('general');
+    await bootstrap();
+    await refreshTodoist();
+    renderAll();
+  } catch (error) {
+    console.error(error);
+    el.loading.hidden = true;
+    el.fatal.hidden = false;
+    el.fatalText.textContent = `请确认后端已经启动。${error && error.message ? error.message : ''}`;
+    el.fatal.focus();
+  } finally {
+    if (readyResolve) readyResolve();
+  }
+}
+
+// 给端到端测试和截图脚本用的观察入口；正常的交互逻辑不依赖它
+window.harness = {
+  ready,
+  state: () => ({
+    mode: state.mode,
+    hasDialogs: state.hasDialogs,
+    loading: !el.loading.hidden,
+    fatal: !el.fatal.hidden,
+    fatalText: el.fatalText.textContent,
+    theme: currentTheme(),
+    showArchived: state.showArchived,
+    page: state.page,
+    density: state.density,
+    projects: state.projects.map((project) => [project.id, project.name, project.status]),
+    projectId: state.projectId,
+    project: state.project ? state.project.name : null,
+    type: state.type,
+    types: state.types.map((type) => type.name),
+    typeKeys: state.types.map((type) => type.key),
+    counts: { ...state.counts },
+    refs: state.items.map((item) => item.ref),
+    items: state.items.map((item) => ({
+      ref: item.ref,
+      title: item.title,
+      type: item.type,
+      type_name: item.type_name,
+      status: item.status,
+      priority: item.priority,
+      start_at: item.start_at,
+      end_at: item.end_at,
+    })),
+    selectedId: state.selectedId,
+    selectedRef: currentItem() ? currentItem().ref : null,
+    todoistHasToken: state.todoist.hasToken,
+    todoistLinks: Object.keys(state.todoist.links),
+    todoistProjects: state.todoist.projects.map((project) => project.name),
+    detailTitle: el.detailBody.hidden ? null : el.detailTitle.textContent,
+    status: state.status,
+    priority: state.priority,
+    keyword: state.keyword,
+    stats: { ...state.stats },
+    overallStats: { ...state.overallStats },
+    settings: { ...state.settings },
+    toast: state.lastToast,
+    lastToast: state.lastToast,
+    blank: el.blankItems.hidden ? null : el.blankTitle.textContent,
+    blankAction: hasFilters() ? 'clear-filters' : 'new',
+    dialogs: Array.from(document.querySelectorAll('dialog'))
+      .filter((dialog) => dialog.open)
+      .map((dialog) => dialog.id),
+    focus: document.activeElement && document.activeElement.id ? document.activeElement.id : null,
+    menuOpen: !el.menu.hidden,
+    itemDialog: el.itemDialog.open,
+    settingsTab: state.settingsTab,
+    section: state.section,
+    testView: state.testView,
+    caseRefs: state.cases.map((entry) => entry.ref),
+    cases: state.cases.map((entry) => ({
+      ref: entry.ref,
+      title: entry.title,
+      status: entry.status,
+      priority: entry.priority,
+      steps: entry.steps.map((step) => [step.action, step.expected]),
+    })),
+    caseCounts: { ...state.caseCounts },
+    caseDetailRef: el.caseBody.hidden ? null : el.caseRef.textContent,
+    caseDialog: el.caseDialog.open,
+    planNames: state.plans.map((plan) => plan.name),
+    plans: state.plans.map((plan) => ({
+      name: plan.name,
+      status: plan.status,
+      total: plan.total,
+      executed: plan.executed,
+    })),
+    planName: state.plan ? state.plan.name : null,
+    planProgress: state.progress ? { ...state.progress } : null,
+    runs: state.runs.map((run) => ({
+      ref: run.case_ref,
+      result: run.result,
+      note: run.note,
+      bug: run.bug_ref,
+    })),
+    planDialog: el.planDialog.open,
+    stepRows: el.stepEditor.children.length,
+    pickedCases: pickedCaseIds(),
+    codeFiles: state.codeFiles.map((entry) => ({
+      path: entry.path,
+      tests: entry.tests.length,
+      testFiles: entry.test_files,
+    })),
+    codeOrphans: state.codeOrphans.map((entry) => entry.path),
+    codeUntested: state.codeUntested.slice(0, 50),
+    codeTotals: { ...state.codeTotals },
+    codeSelected: state.codeSelected,
+    codeDetail: el.codeBody.hidden ? null : el.codeTitle.textContent,
+    codeTests: el.codeTests.querySelectorAll('li:not(.is-empty)').length,
+    codeStatus: el.codeStatus.hidden ? null : el.codeStatus.textContent,
+    codeSummary: el.codeResultLine.textContent,
+    codeRun: state.codeRunning ? 'running' : 'idle',
+    runnerDetect: state.runnerDetect,
+    environment: state.environment,
+    environmentLoading: state.environmentLoading,
+    files: state.files.map((entry) => ({
+      id: entry.id,
+      path: entry.path,
+      vpath: entry.vpath,
+      name: entry.name,
+      folder: entry.folder,
+      note: entry.note,
+      size: entry.size,
+      missing: entry.missing,
+    })),
+    fileAddDialog: el.fileAddDialog.open,
+    fileDialog: el.fileDialog.open,
+    fileSelectedId: state.fileSelectedId,
+    fileDetail: el.filesDetailBody.hidden
+      ? null
+      : {
+          title: el.fileDetailTitle.textContent,
+          path: el.fileDetailPath.textContent,
+          note: el.fileDetailNote.value,
+          savedNote: (state.files.find((entry) => entry.id === state.fileSelectedId) || {}).note || '',
+          saveEnabled: !el.fileDetailSave.disabled,
+        },
+    itemCases: state.itemCases.map((entry) => entry.ref),
+    itemRuns: state.itemRuns.map((run) => ({
+      kind: run.kind,
+      kindLabel: run.kind_label,
+      result: run.result,
+      resultLabel: run.result_label,
+      elapsedMs: run.elapsed_ms,
+    })),
+    verification: state.verification
+      ? {
+          command: state.verification.command,
+          lastResult: state.verification.last_result,
+          lastResultLabel: state.verification.last_result_label,
+        }
+      : null,
+    caseLinkDialog: el.caseLinkDialog.open,
+    verifyStatus: el.verifyStatus.textContent,
+    verifyOutput: el.verifyOutput.hidden ? null : el.verifyOutput.textContent,
+    itemView: state.itemView,
+    iterationFilter: state.iterationFilter,
+    iterations: state.iterations.map((it) => ({ id: it.id, name: it.name, kind: it.kind })),
+    itemLinks: {
+      outgoing: state.itemLinks.outgoing.map((link) => link.to_ref),
+      incoming: state.itemLinks.incoming.map((link) => link.from_ref),
+    },
+    itemActivities: state.itemActivities.map((entry) => ({
+      field: entry.field,
+      before: entry.before,
+      after: entry.after,
+    })),
+    detailPlanning: el.detailPlanning ? el.detailPlanning.textContent : null,
+    activityExpanded: state.ui.activityExpanded,
+    runsExpanded: state.ui.runsExpanded,
+    toolbarMoreHidden: el.toolbarMore.hidden,
+    toolbarMoreLabels: !el.menu.hidden && menuAnchor === el.toolbarMore
+      ? Array.from(el.menu.querySelectorAll('[role="menuitem"]')).map((button) => button.textContent.trim())
+      : [],
+    boardStatuses: state.itemView === 'board'
+      ? Array.from(el.itemBoard.querySelectorAll('.board__column')).map((col) => ({
+          status: col.dataset.status,
+          count: col.querySelectorAll('.board__card').length,
+        }))
+      : [],
+    planningDialog: el.planningDialog.open,
+    linkDialog: el.linkDialog.open,
+    iterationDialog: el.iterationDialog.open,
+    section: state.section,
+  }),
+  selectItemByRef(refKey) {
+    const item = findItem(refKey);
+    if (!item) return false;
+    state.selectedId = item.id;
+    state.selectedByType[state.type] = item.id;
+    renderAll();
+    return true;
+  },
+  openItemDialog: (itemId) => openItemDialog(itemId),
+  openProjectDialog: () => openProjectDialog(null),
+  openTypesDialog: () => openTypesDialog(),
+  askDeleteItem: (itemId) => askDeleteItem(itemId),
+  askDeleteProject: () => askDeleteProject(),
+  setType: (key) => setType(key),
+  setSection: (section) => setSection(section),
+  setTestView: (view) => setTestView(view),
+  selectTestCase: (caseId) => selectTestCase(caseId),
+  selectTestPlan: (planId) => selectTestPlan(planId),
+  openCaseDialog: (caseId) => openCaseDialog(caseId),
+  openPlanDialog: (planId) => openPlanDialog(planId),
+  addStepRow: (action, expected) => addStepRow({ action, expected }),
+  readSteps: () => readSteps(),
+  setRunResult: (caseId, result) => setRunResult(caseId, result),
+  askDeleteCase: (caseId) => askDeleteCase(caseId),
+  askDeletePlan: (planId) => askDeletePlan(planId),
+  selectCodeFile: (path) => selectCodeFile(path),
+  runCode: (target) => runCode(target || ''),
+  rescanCode: (force = true) => refreshCodeTests(Boolean(force)),
+  setTheme: (theme) => setThemePreference(theme),
+  openSettings: () => openSettingsPage(),
+  openFileDialog: (fileId) => {
+    const file = fileId ? state.files.find((entry) => entry.id === fileId) : null;
+    openFileDialog(file || null);
+  },
+  submitFileAdd: (prefix) => {
+    el.fileAddPrefix.value = prefix || '';
+    return submitFileAdd(new Event('submit'));
+  },
+  submitFileDialog: (path, vpath, note) => {
+    el.filePath.value = path || '';
+    el.fileVpath.value = vpath || '';
+    el.fileNote.value = note || '';
+    return submitFileDialog(new Event('submit'));
+  },
+  refreshFiles: () => refreshFiles(),
+  selectFile: (fileId) => selectFile(fileId),
+  saveFileDetailNote: () => saveFileDetailNote(),
+  /** 把一个场景留下的现场收拾干净：关菜单、关对话框、清掉筛选。 */
+  async resetUi() {
+    closeSettingsPage();
+    setSettingsTab('general');
+    closeMenu();
+    settleConfirm(false);
+    Array.from(document.querySelectorAll('dialog')).forEach((dialog) => closeDialog(dialog));
+    state.keyword = '';
+    state.status = 'all';
+    state.priority = 'all';
+    state.testKeyword = '';
+    state.files = [];
+    state.fileKeyword = '';
+    state.fileSelectedId = null;
+    state.fileDetailNote = '';
+    el.filesSearch.value = '';
+    state.section = 'items';
+    state.testView = 'cases';
+    state.testSelectedId = null;
+    state.testSelectedPlanId = null;
+    state.codeKeyword = '';
+    state.codeSelected = null;
+    state.codeShowUntested = false;
+    state.codeRuns = {};
+    el.search.value = '';
+    el.testSearch.value = '';
+    await reloadAndRender();
+  },
+};
+
+if (hasBridge()) {
+  boot();
+} else {
+  document.addEventListener('pywebviewready', boot, { once: true });
+  window.setTimeout(boot, 800);
+}

@@ -1,0 +1,4 @@
+pywebview>=6.0
+# 设置里的机密项（Todoist token）用 AES-256-GCM 加密后落库。没装也能启动：
+# Windows 上退回 DPAPI（密钥由系统托管）；非 Windows 又没装时报错，不会退化成明文。
+cryptography>=42

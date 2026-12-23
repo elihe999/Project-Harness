@@ -1,0 +1,2356 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""数据层：基于 sqlite3 的项目 / 工单 / 工单类型 / 设置的增删改查。
+
+“需求”“缺陷”只是两种内置的工单类型：所有工单共用 work_items 这一张表、同一套字段和同一套
+状态，用 type 指向 item_types 里的类型定义。类型定义本身也是数据（不是写死的枚举），所以
+“再加一种技术支持工单”只是往 item_types 里多一行，不需要改代码，也不需要改表。
+
+约定：
+- 连接为 autocommit 模式，每条写语句自身即原子操作；
+- 输入不合法抛 ValidationError，目标行不存在抛 NotFoundError；
+  两者均为 StoreError 子类，界面层统一捕获后提示用户；
+- 线程安全：界面层（pywebview 的 js_api、浏览器模式的多线程 HTTP 服务）会从不同线程
+  调用，所以每个公开方法整体持锁执行，内部的多步操作（先查后写）也因此是原子的。
+"""
+from __future__ import annotations
+
+import base64
+import binascii
+import functools
+import os
+import re
+import sqlite3
+import threading
+import uuid
+from datetime import datetime
+from pathlib import Path
+from typing import Dict, Iterable, List, Optional, Tuple
+
+from . import secrets
+from .models import (
+    ACTIVITY_FIELDS,
+    BUILTIN_TYPES,
+    DEFAULT_TYPE_KEY,
+    ITEM_RUN_KINDS,
+    ITEM_STATUSES,
+    ITERATION_KINDS,
+    LINK_RELATIONS,
+    PRIORITIES,
+    PROJECT_STATUSES,
+    TEST_CASE_STATUSES,
+    TEST_PLAN_STATUSES,
+    TEST_RESULTS,
+    VERIFICATION_RESULTS,
+    Activity,
+    ItemLink,
+    ItemRun,
+    ItemVerification,
+    ItemType,
+    Iteration,
+    Project,
+    ProjectFile,
+    TestCase,
+    TestPlan,
+    TestRun,
+    TestStep,
+    WorkItem,
+    WorkItemCase,
+)
+
+_PROJECTS_TABLE = """CREATE TABLE IF NOT EXISTS projects (
+    id          TEXT PRIMARY KEY,
+    name        TEXT NOT NULL UNIQUE,
+    description TEXT NOT NULL DEFAULT '',
+    status      TEXT NOT NULL DEFAULT 'active',
+    path        TEXT NOT NULL DEFAULT '',
+    created_at  TEXT NOT NULL,
+    updated_at  TEXT NOT NULL,
+    archived_at TEXT NOT NULL DEFAULT ''
+)"""
+
+# 工单类型：内置的需求、缺陷和用户自己加的类型都是这一张表里的一行
+_ITEM_TYPES_TABLE = """CREATE TABLE IF NOT EXISTS item_types (
+    key                 TEXT PRIMARY KEY,
+    name                TEXT NOT NULL UNIQUE,
+    prefix              TEXT NOT NULL UNIQUE,
+    detail_title        TEXT NOT NULL DEFAULT '',
+    extra_title         TEXT NOT NULL DEFAULT '',
+    todo_label          TEXT NOT NULL DEFAULT '',
+    in_progress_label   TEXT NOT NULL DEFAULT '',
+    done_label          TEXT NOT NULL DEFAULT '',
+    cancelled_label     TEXT NOT NULL DEFAULT '',
+    builtin             INTEGER NOT NULL DEFAULT 0,
+    position            INTEGER NOT NULL DEFAULT 0
+)"""
+
+# 所有工单共用的表：用 type 指向 item_types，编号在“项目 + 类型”内自增。
+# 单独抽成常量：新建库时拼进 _SCHEMA，旧库迁移时也要按它建表（迁移在事务里进行，
+# 而 executescript 会先提交事务，所以那里只能用 execute）
+_WORK_ITEMS_TABLE = """CREATE TABLE IF NOT EXISTS work_items (
+    id          TEXT PRIMARY KEY,
+    project_id  TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    type        TEXT NOT NULL REFERENCES item_types(key),
+    number      INTEGER NOT NULL,
+    title       TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    outcome     TEXT NOT NULL DEFAULT '',
+    status      TEXT NOT NULL DEFAULT 'todo',
+    priority    TEXT NOT NULL DEFAULT 'medium',
+    start_at    TEXT NOT NULL DEFAULT '',
+    end_at      TEXT NOT NULL DEFAULT '',
+    created_at  TEXT NOT NULL,
+    updated_at  TEXT NOT NULL,
+    UNIQUE (project_id, type, number)
+)"""
+
+_WORK_ITEMS_INDEX = (
+    "CREATE INDEX IF NOT EXISTS idx_work_items_project ON work_items(project_id)"
+)
+
+# 测试用例：编号在项目内自增（TC-001），步骤单独一张表，一行一步
+_TEST_CASES_TABLE = """CREATE TABLE IF NOT EXISTS test_cases (
+    id           TEXT PRIMARY KEY,
+    project_id   TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    number       INTEGER NOT NULL,
+    title        TEXT NOT NULL,
+    precondition TEXT NOT NULL DEFAULT '',
+    priority     TEXT NOT NULL DEFAULT 'medium',
+    status       TEXT NOT NULL DEFAULT 'ready',
+    created_at   TEXT NOT NULL,
+    updated_at   TEXT NOT NULL,
+    UNIQUE (project_id, number)
+)"""
+
+_TEST_STEPS_TABLE = """CREATE TABLE IF NOT EXISTS test_case_steps (
+    id       TEXT PRIMARY KEY,
+    case_id  TEXT NOT NULL REFERENCES test_cases(id) ON DELETE CASCADE,
+    position INTEGER NOT NULL,
+    action   TEXT NOT NULL,
+    expected TEXT NOT NULL DEFAULT '',
+    UNIQUE (case_id, position)
+)"""
+
+# 测试计划：同一项目内计划名不重复
+_TEST_PLANS_TABLE = """CREATE TABLE IF NOT EXISTS test_plans (
+    id          TEXT PRIMARY KEY,
+    project_id  TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    name        TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    status      TEXT NOT NULL DEFAULT 'pending',
+    start_at    TEXT NOT NULL DEFAULT '',
+    end_at      TEXT NOT NULL DEFAULT '',
+    created_at  TEXT NOT NULL,
+    updated_at  TEXT NOT NULL,
+    UNIQUE (project_id, name)
+)"""
+
+# 一次执行记录：某个用例在这次计划里的结果；失败提的缺陷用 bug_item_id 回指工单
+_TEST_RUNS_TABLE = """CREATE TABLE IF NOT EXISTS test_runs (
+    id          TEXT PRIMARY KEY,
+    plan_id     TEXT NOT NULL REFERENCES test_plans(id) ON DELETE CASCADE,
+    case_id     TEXT NOT NULL REFERENCES test_cases(id) ON DELETE CASCADE,
+    result      TEXT NOT NULL DEFAULT 'untested',
+    note        TEXT NOT NULL DEFAULT '',
+    bug_item_id TEXT REFERENCES work_items(id) ON DELETE SET NULL,
+    executed_at TEXT NOT NULL DEFAULT '',
+    UNIQUE (plan_id, case_id)
+)"""
+
+_TEST_INDEXES = (
+    "CREATE INDEX IF NOT EXISTS idx_test_cases_project ON test_cases(project_id)",
+    "CREATE INDEX IF NOT EXISTS idx_test_plans_project ON test_plans(project_id)",
+    "CREATE INDEX IF NOT EXISTS idx_test_runs_plan ON test_runs(plan_id)",
+)
+
+# 工单 ↔ Todoist 任务的对应关系：推过才有这一行；工单删了跟着删（外键级联）
+_TODOIST_LINKS_TABLE = """CREATE TABLE IF NOT EXISTS todoist_links (
+    item_id       TEXT PRIMARY KEY REFERENCES work_items(id) ON DELETE CASCADE,
+    task_id       TEXT NOT NULL,
+    synced_at     TEXT NOT NULL,
+    synced_status TEXT NOT NULL DEFAULT ''
+)"""
+
+# 项目资料：只存本机路径引用，不复制文件内容。path 是绝对路径，vpath 是软件内的虚拟相对
+# 路径（父目录段即“虚拟文件夹”，不单独落库）；两者在项目内各自唯一。
+_PROJECT_FILES_TABLE = """CREATE TABLE IF NOT EXISTS project_files (
+    id          TEXT PRIMARY KEY,
+    project_id  TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    path        TEXT NOT NULL,
+    vpath       TEXT NOT NULL,
+    note        TEXT NOT NULL DEFAULT '',
+    size        INTEGER NOT NULL DEFAULT 0,
+    created_at  TEXT NOT NULL,
+    updated_at  TEXT NOT NULL,
+    UNIQUE (project_id, path),
+    UNIQUE (project_id, vpath)
+)"""
+
+_PROJECT_FILES_INDEXES = (
+    "CREATE INDEX IF NOT EXISTS idx_project_files_project ON project_files(project_id)",
+)
+
+# 工单 ↔ 测试用例的双向关联：一行一条关联，不复制用例内容；两端删除都级联清理
+_WORK_ITEM_CASES_TABLE = """CREATE TABLE IF NOT EXISTS work_item_cases (
+    item_id     TEXT NOT NULL REFERENCES work_items(id) ON DELETE CASCADE,
+    case_id     TEXT NOT NULL REFERENCES test_cases(id) ON DELETE CASCADE,
+    created_at  TEXT NOT NULL,
+    PRIMARY KEY (item_id, case_id)
+)"""
+
+_WORK_ITEM_CASES_INDEXES = (
+    "CREATE INDEX IF NOT EXISTS idx_work_item_cases_case ON work_item_cases(case_id)",
+)
+
+# 工单上配置的一条验收命令：命令留空表示未配置；只在用户触发时执行
+_ITEM_VERIFICATIONS_TABLE = """CREATE TABLE IF NOT EXISTS item_verifications (
+    item_id      TEXT PRIMARY KEY REFERENCES work_items(id) ON DELETE CASCADE,
+    command      TEXT NOT NULL DEFAULT '',
+    runner       TEXT NOT NULL DEFAULT '',
+    last_result  TEXT NOT NULL DEFAULT '',
+    last_run_at  TEXT NOT NULL DEFAULT ''
+)"""
+
+# 只追加的运行记录：交接包导出 / 验收执行；随工单删除一并清理，不提供编辑
+_ITEM_RUNS_TABLE = """CREATE TABLE IF NOT EXISTS item_runs (
+    id           TEXT PRIMARY KEY,
+    item_id      TEXT NOT NULL REFERENCES work_items(id) ON DELETE CASCADE,
+    kind         TEXT NOT NULL,
+    snapshot     TEXT NOT NULL DEFAULT '',
+    result       TEXT NOT NULL DEFAULT '',
+    elapsed_ms   INTEGER NOT NULL DEFAULT 0,
+    created_at   TEXT NOT NULL
+)"""
+
+_ITEM_RUNS_INDEXES = (
+    "CREATE INDEX IF NOT EXISTS idx_item_runs_item ON item_runs(item_id, created_at)",
+)
+
+# ── P1：迭代 / 依赖 / 活动流 ─────────────────────────────────
+
+_ITERATIONS_TABLE = """CREATE TABLE IF NOT EXISTS iterations (
+    id          TEXT PRIMARY KEY,
+    project_id  TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    name        TEXT NOT NULL,
+    kind        TEXT NOT NULL DEFAULT 'iteration',
+    start_at    TEXT NOT NULL DEFAULT '',
+    end_at      TEXT NOT NULL DEFAULT '',
+    created_at  TEXT NOT NULL,
+    updated_at  TEXT NOT NULL,
+    UNIQUE (project_id, name)
+)"""
+
+_ITEM_LINKS_TABLE = """CREATE TABLE IF NOT EXISTS item_links (
+    id           TEXT PRIMARY KEY,
+    project_id   TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    from_item_id TEXT NOT NULL REFERENCES work_items(id) ON DELETE CASCADE,
+    to_item_id   TEXT NOT NULL REFERENCES work_items(id) ON DELETE CASCADE,
+    relation     TEXT NOT NULL,
+    created_at   TEXT NOT NULL,
+    UNIQUE (project_id, from_item_id, to_item_id, relation)
+)"""
+
+_ITEM_LINKS_INDEXES = (
+    "CREATE INDEX IF NOT EXISTS idx_item_links_from ON item_links(from_item_id)",
+    "CREATE INDEX IF NOT EXISTS idx_item_links_to ON item_links(to_item_id)",
+)
+
+_ACTIVITIES_TABLE = """CREATE TABLE IF NOT EXISTS activities (
+    id         TEXT PRIMARY KEY,
+    item_id    TEXT NOT NULL REFERENCES work_items(id) ON DELETE CASCADE,
+    field      TEXT NOT NULL,
+    before     TEXT NOT NULL DEFAULT '',
+    after      TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+)"""
+
+_ACTIVITIES_INDEXES = (
+    "CREATE INDEX IF NOT EXISTS idx_activities_item ON activities(item_id, created_at DESC)",
+)
+
+_SETTINGS_TABLE = """CREATE TABLE IF NOT EXISTS settings (
+    key         TEXT PRIMARY KEY,
+    value       TEXT NOT NULL
+)"""
+
+_SCHEMA = "\n".join(
+    f"{statement};" for statement in (
+        _PROJECTS_TABLE, _ITEM_TYPES_TABLE, _WORK_ITEMS_TABLE, _WORK_ITEMS_INDEX,
+        _TEST_CASES_TABLE, _TEST_STEPS_TABLE, _TEST_PLANS_TABLE, _TEST_RUNS_TABLE,
+        *_TEST_INDEXES,
+        _TODOIST_LINKS_TABLE,
+        _PROJECT_FILES_TABLE,
+        *_PROJECT_FILES_INDEXES,
+        _WORK_ITEM_CASES_TABLE,
+        *_WORK_ITEM_CASES_INDEXES,
+        _ITEM_VERIFICATIONS_TABLE,
+        _ITEM_RUNS_TABLE,
+        *_ITEM_RUNS_INDEXES,
+        _ITERATIONS_TABLE,
+        _ITEM_LINKS_TABLE,
+        *_ITEM_LINKS_INDEXES,
+        _ACTIVITIES_TABLE,
+        *_ACTIVITIES_INDEXES,
+        _SETTINGS_TABLE,
+    )
+)
+
+# 读一条工单时顺手把类型定义带出来，省得界面层再去查一次；别名统一加 type_ 前缀
+_ITEM_SELECT = (
+    "SELECT w.*, t.name AS type_name, t.prefix AS type_prefix, "
+    "t.detail_title AS type_detail_title, t.extra_title AS type_extra_title, "
+    "t.todo_label AS type_todo_label, t.in_progress_label AS type_in_progress_label, "
+    "t.done_label AS type_done_label, t.cancelled_label AS type_cancelled_label, "
+    "t.builtin AS type_builtin, t.position AS type_position "
+    "FROM work_items w JOIN item_types t ON t.key = w.type"
+)
+
+_PROJECT_FIELDS = ("name", "description", "status", "path")
+# 工单创建之后还能修改的字段。type 不在其中：一条工单属于哪种类型，创建时就定下了
+_ITEM_FIELDS = ("title", "description", "outcome", "status", "priority", "start_at", "end_at", "iteration_id", "parent_id")
+# 工单类型能改的字段（key / builtin / position 由程序维护）
+_TYPE_FIELDS = (
+    "name", "prefix", "detail_title", "extra_title",
+    "todo_label", "in_progress_label", "done_label", "cancelled_label",
+)
+# 测试用例 / 测试计划创建之后还能修改的字段（number、project_id 由程序维护）
+_CASE_FIELDS = ("title", "precondition", "priority", "status")
+_PLAN_FIELDS = ("name", "description", "status", "start_at", "end_at")
+# 资料创建后还能修改的字段（path、project_id 由程序维护；path 要改请删掉重加或重新定位）
+_FILE_FIELDS = ("vpath", "note")
+# 资料行只取这些列，兼容开发期旧库里残留的多余列
+_FILE_COLUMNS = ("id", "project_id", "path", "vpath", "note", "size", "created_at", "updated_at")
+# 验收命令配置可改的字段；last_result / last_run_at 由执行层回填，界面不直接改
+_VERIFICATION_FIELDS = ("command", "runner", "last_result", "last_run_at")
+_VERIFICATION_COMMAND_MAX = 500
+# 运行记录里的输出摘要截断上限，与 codetests 保持一致
+_RUN_SNAPSHOT_MAX = 4000
+# 活动流的 before / after 摘要截断上限
+_ACTIVITY_SNAPSHOT_MAX = 200
+# 迭代名称长度上限
+_ITERATION_NAME_MAX = 100
+_VPATH_UNSAFE = '<>:"|?*'
+_STATUS_LABEL_FIELDS = {
+    "todo_label": "“待开始”状态的文案",
+    "in_progress_label": "“进行中”状态的文案",
+    "done_label": "“已完成”状态的文案",
+    "cancelled_label": "“已取消”状态的文案",
+}
+
+# 设置项：键 → 允许的取值（None 表示任意文本）。只有偏离默认值的项才会存进数据库，
+# 空值表示“清除这项设置”。应用里所有要落盘的东西（项目、工单、类型、界面偏好）都在这一个库里。
+SETTINGS = {
+    "theme": ("light", "dark"),  # 界面主题；没有这一项时跟随系统
+    "last_project": None,  # 上次选中的项目 id
+    "show_archived": ("0", "1"),  # 侧栏与设置页里的“显示已归档的项目”
+    "density": ("compact",),  # 工单列表密度；没有这一项时是“舒适”
+    "python_path": None,  # 代码测试用的 Python（空＝自己找 .venv / PATH）
+    "phpunit_path": None,  # 代码测试用的 phpunit 命令（空＝自己找 vendor/bin / PATH）
+    "todoist_token": None,  # Todoist 个人 API token；空＝没接
+    "todoist_project": None,  # 推到 Todoist 的哪个项目；空＝收件箱
+    "app_name": None,  # 侧栏与窗口标题显示的名称（空＝project-harness）
+    "app_icon": None,  # 应用图标，data URL（空＝内置标记）
+}
+
+# 应用名称：只允许中英文、数字、空格与少量标点。白名单本身就把引号、分号、尖括号、
+# 注释符等 SQL / HTML 注入会用到的字符挡在外面；SQL 仍全部走参数化查询，这是第二道保险。
+_APP_NAME_MAX = 24
+_APP_NAME_PATTERN = re.compile(r"^[\w .·-]+$")
+_APP_NAME_ERROR = (
+    "应用名称只能包含中英文、数字、空格以及 . _ - ·，不能包含引号、分号、尖括号或 -- 等字符"
+)
+
+# 应用图标：只收浏览器能直接显示、也适合做 favicon 的几种格式，按文件头核对真实类型
+_APP_ICON_MAX_BYTES = 512 * 1024
+_APP_ICON_MIMES = ("image/png", "image/jpeg", "image/webp", "image/gif", "image/svg+xml")
+_SVG_EVENT_ATTR = re.compile(r"\son[a-z]+\s*=")
+
+# 工单列表排序：进行中 → 待开始 → 已完成 → 已取消；同状态按优先级，再按编号
+_ITEM_ORDER = (
+    "CASE status WHEN 'in_progress' THEN 0 WHEN 'todo' THEN 1 "
+    "WHEN 'done' THEN 2 ELSE 3 END, "
+    "CASE priority WHEN 'high' THEN 0 WHEN 'medium' THEN 1 ELSE 2 END, "
+    "number"
+)
+
+_DATE_FORMAT = "%Y-%m-%d"
+_DATE_PATTERN = re.compile(r"\d{4}-\d{2}-\d{2}")
+_PREFIX_PATTERN = re.compile(r"[A-Z0-9]{1,6}")
+
+
+class StoreError(Exception):
+    """存储层可预期的错误基类。"""
+
+
+class ValidationError(StoreError, ValueError):
+    """输入不合法（如名称为空、状态取值未知）。field 指出出错的字段，没有对应字段时为 None。"""
+
+    def __init__(self, message: str, field: Optional[str] = None) -> None:
+        super().__init__(message)
+        self.field = field
+
+
+class DuplicateNameError(ValidationError):
+    """名称重复（项目名称、工单类型名称）。"""
+
+
+class NotFoundError(StoreError, LookupError):
+    """操作的对象不存在（可能已被删除）。"""
+
+
+def _now() -> str:
+    """本地时间戳，精确到秒，形如 2026-12-20 10:30:00。"""
+    return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+
+def _clean(value) -> str:
+    return str(value or "").strip()
+
+
+def _check_choice(value, allowed: Iterable[str], label: str) -> None:
+    if value not in allowed:
+        raise ValidationError(f"无效的{label}：{value!r}")
+
+
+def _check_date(fields: Dict[str, object], key: str, label: str) -> None:
+    """就地规范化并校验一个日期字段：空串表示没填，否则必须是 YYYY-MM-DD 格式的真实日期。"""
+    value = _clean(fields[key])
+    # 不用 date.fromisoformat：它在 3.11+ 还接受 2026-1-5、20261220 这类写法
+    try:
+        valid = not value or (
+            bool(_DATE_PATTERN.fullmatch(value))
+            and bool(datetime.strptime(value, _DATE_FORMAT))
+        )
+    except ValueError:
+        valid = False
+    if not valid:
+        raise ValidationError(f"{label}请按 2026-12-20 这样的格式填写", field=key)
+    fields[key] = value
+
+
+def _check_date_order(start: str, end: str) -> None:
+    """开始、结束都填了的时候，结束不能早于开始。"""
+    if start and end and end < start:
+        raise ValidationError("结束时间不能早于开始时间", field="end_at")
+
+
+def _check_length(value: str, label: str, field: str, limit: int = 20) -> None:
+    if len(value) > limit:
+        raise ValidationError(f"{label}请控制在 {limit} 个字以内", field=field)
+
+
+def _like_pattern(keyword: str) -> str:
+    """把用户输入转义成安全的 LIKE 模式（% 与 _ 按字面匹配）。"""
+    escaped = keyword.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    return f"%{escaped}%"
+
+
+def _validate_project(fields: Dict[str, object]) -> None:
+    """就地规范化并校验项目字段。"""
+    if "name" in fields:
+        fields["name"] = _clean(fields["name"])
+        if not fields["name"]:
+            raise ValidationError("项目名称不能为空")
+    if "status" in fields:
+        _check_choice(fields["status"], PROJECT_STATUSES, "项目状态")
+    for key in ("description", "path"):
+        if key in fields:
+            fields[key] = _clean(fields[key])
+
+
+def _validate_app_name(text: str) -> str:
+    """应用名称：空串表示恢复默认；限制长度并只放行安全字符（中英文、数字、空格与 . _ - ·）。"""
+    if not text:
+        return ""
+    if len(text) > _APP_NAME_MAX:
+        raise ValidationError(f"应用名称请控制在 {_APP_NAME_MAX} 个字以内")
+    if not _APP_NAME_PATTERN.fullmatch(text) or "--" in text:
+        raise ValidationError(_APP_NAME_ERROR)
+    return text
+
+
+def _check_icon_bytes(mime: str, raw: bytes) -> None:
+    """按文件头核对图标内容和声明的 MIME 一致，顺带挡住伪装成图片的脚本。"""
+    if mime == "image/png":
+        ok = raw.startswith(b"\x89PNG\r\n\x1a\n")
+    elif mime == "image/jpeg":
+        ok = raw.startswith(b"\xff\xd8\xff")
+    elif mime == "image/gif":
+        ok = raw.startswith((b"GIF87a", b"GIF89a"))
+    elif mime == "image/webp":
+        ok = len(raw) >= 12 and raw[:4] == b"RIFF" and raw[8:12] == b"WEBP"
+    elif mime == "image/svg+xml":
+        try:
+            text = raw.decode("utf-8-sig")
+        except UnicodeDecodeError as exc:
+            raise ValidationError("SVG 图标不是有效的 UTF-8 文本，请重新选择图片") from exc
+        lowered = text.lower()
+        if "<svg" not in lowered:
+            raise ValidationError("图标内容不是有效的 SVG，请重新选择图片")
+        if "<script" in lowered or "javascript:" in lowered or _SVG_EVENT_ATTR.search(lowered):
+            raise ValidationError("SVG 图标里不能包含脚本，请换一张图片")
+        return
+    else:
+        ok = False
+    if not ok:
+        raise ValidationError("图标内容和声明的格式对不上，请重新选择图片")
+
+
+def _validate_app_icon(text: str) -> str:
+    """应用图标：只接受 base64 的 data URL，并校验格式、大小和文件头。"""
+    if not text:
+        return ""
+    if not text.startswith("data:") or "," not in text:
+        raise ValidationError("图标格式不正确，请重新选择图片")
+    header, _, payload = text.partition(",")
+    mime, _, encoding = header[len("data:"):].partition(";")
+    mime = mime.strip().lower()
+    if mime not in _APP_ICON_MIMES:
+        raise ValidationError("图标只支持 PNG、JPEG、WebP、GIF、SVG 格式")
+    if encoding.strip().lower() != "base64":
+        raise ValidationError("图标格式不正确，请重新选择图片")
+    try:
+        raw = base64.b64decode(payload, validate=True)
+    except (binascii.Error, ValueError) as exc:
+        raise ValidationError("图标内容损坏，请重新选择图片") from exc
+    if not raw:
+        raise ValidationError("图标内容是空的，请重新选择图片")
+    if len(raw) > _APP_ICON_MAX_BYTES:
+        raise ValidationError(f"图标不能超过 {_APP_ICON_MAX_BYTES // 1024} KB，请换一张小一点的图片")
+    _check_icon_bytes(mime, raw)
+    return text
+
+
+def _validate_setting(key: str, value) -> str:
+    """校验并规范化一项设置，返回规范化后的值（空串表示清除）。"""
+    if key not in SETTINGS:
+        raise ValidationError(f"未知的设置项：{key!r}")
+    text = _clean(value)
+    if key == "app_name":
+        return _validate_app_name(text)
+    if key == "app_icon":
+        return _validate_app_icon(text)
+    allowed = SETTINGS[key]
+    if allowed is not None and text and text not in allowed:
+        raise ValidationError(f"设置项 {key} 的取值无效：{text!r}")
+    return text
+
+
+def _validate_item(fields: Dict[str, object]) -> None:
+    """就地规范化并校验工单字段（type 由调用方单独校验：它必须真的存在于 item_types 里）。"""
+    if "title" in fields:
+        fields["title"] = _clean(fields["title"])
+        if not fields["title"]:
+            raise ValidationError("标题不能为空", field="title")
+        _check_length(fields["title"], "标题", "title", 200)
+    if "status" in fields:
+        _check_choice(fields["status"], ITEM_STATUSES, "工单状态")
+    if "priority" in fields:
+        _check_choice(fields["priority"], PRIORITIES, "优先级")
+    for key in ("description", "outcome"):
+        if key in fields:
+            fields[key] = _clean(fields[key])
+    if "start_at" in fields:
+        _check_date(fields, "start_at", "开始时间")
+    if "end_at" in fields:
+        _check_date(fields, "end_at", "结束时间")
+
+
+def _validate_item_type(fields: Dict[str, object]) -> None:
+    """就地规范化并校验工单类型字段。"""
+    if "name" in fields:
+        fields["name"] = _clean(fields["name"])
+        if not fields["name"]:
+            raise ValidationError("类型名称不能为空", field="name")
+        _check_length(fields["name"], "类型名称", "name")
+    if "prefix" in fields:
+        text = _clean(fields["prefix"]).upper()
+        if text and not _PREFIX_PATTERN.fullmatch(text):
+            raise ValidationError("编号前缀只能是 1–6 位英文字母或数字，例如 SUP", field="prefix")
+        fields["prefix"] = text
+    for key, label in (("detail_title", "第一段的标题"), ("extra_title", "第二段的标题")):
+        if key in fields:
+            fields[key] = _clean(fields[key])
+            _check_length(fields[key], label, key)
+    for key, label in _STATUS_LABEL_FIELDS.items():
+        if key in fields:
+            fields[key] = _clean(fields[key])
+            _check_length(fields[key], label, key, 8)
+
+
+def _validate_test_case(fields: Dict[str, object]) -> None:
+    """就地规范化并校验用例字段（步骤由 _normalize_steps 单独处理）。"""
+    if "title" in fields:
+        fields["title"] = _clean(fields["title"])
+        if not fields["title"]:
+            raise ValidationError("用例标题不能为空", field="title")
+        _check_length(fields["title"], "用例标题", "title", 200)
+    if "status" in fields:
+        _check_choice(fields["status"], TEST_CASE_STATUSES, "用例状态")
+    if "priority" in fields:
+        _check_choice(fields["priority"], PRIORITIES, "优先级")
+    if "precondition" in fields:
+        fields["precondition"] = _clean(fields["precondition"])
+
+
+def _validate_test_plan(fields: Dict[str, object]) -> None:
+    """就地规范化并校验计划字段。"""
+    if "name" in fields:
+        fields["name"] = _clean(fields["name"])
+        if not fields["name"]:
+            raise ValidationError("计划名称不能为空", field="name")
+        _check_length(fields["name"], "计划名称", "name", 100)
+    if "status" in fields:
+        _check_choice(fields["status"], TEST_PLAN_STATUSES, "计划状态")
+    if "description" in fields:
+        fields["description"] = _clean(fields["description"])
+    if "start_at" in fields:
+        _check_date(fields, "start_at", "开始时间")
+    if "end_at" in fields:
+        _check_date(fields, "end_at", "结束时间")
+
+
+def _normalize_file_path(value) -> str:
+    """把本机路径归一成绝对路径；快照语义下不要求这个文件此刻还在磁盘上。"""
+    text = _clean(value)
+    if not text:
+        raise ValidationError("文件路径不能为空", field="path")
+    if len(text) > 1000:
+        raise ValidationError("文件路径过长", field="path")
+    return os.path.abspath(text)
+
+
+def _normalize_vpath(value) -> str:
+    """归一软件内的虚拟相对路径：统一用 / 分隔，拒绝 . / .. / 非法文件名字符。"""
+    text = _clean(value).replace("\\", "/").strip("/")
+    if not text:
+        raise ValidationError("虚拟路径不能为空", field="vpath")
+    if len(text) > 500:
+        raise ValidationError("虚拟路径过长", field="vpath")
+    parts = text.split("/")
+    for part in parts:
+        if part in ("", ".", ".."):
+            raise ValidationError("虚拟路径不能包含 . 或 .. 以及空目录段", field="vpath")
+        if any(char in part for char in _VPATH_UNSAFE):
+            raise ValidationError(f"虚拟路径包含非法字符：{part}", field="vpath")
+    return "/".join(parts)
+
+
+def _validate_project_file(fields: Dict[str, object]) -> None:
+    """就地规范化并校验资料字段。"""
+    if "path" in fields:
+        fields["path"] = _normalize_file_path(fields["path"])
+    if "vpath" in fields:
+        fields["vpath"] = _normalize_vpath(fields["vpath"])
+    if "note" in fields:
+        fields["note"] = _clean(fields["note"])
+    if "size" in fields:
+        size = fields["size"]
+        if isinstance(size, bool) or not isinstance(size, int) or size < 0:
+            raise ValidationError("文件大小必须是非负整数", field="size")
+
+
+def _validate_verification(fields: Dict[str, object]) -> None:
+    """就地规范化验收命令配置；命令留空表示未配置，不允许超长。"""
+    if "command" in fields:
+        fields["command"] = _clean(fields["command"])
+        _check_length(fields["command"], "验收命令", "command", _VERIFICATION_COMMAND_MAX)
+    if "runner" in fields:
+        fields["runner"] = _clean(fields["runner"])
+        _check_length(fields["runner"], "运行器来源", "runner", 200)
+    if "last_result" in fields:
+        fields["last_result"] = _clean(fields["last_result"])
+        if fields["last_result"] not in VERIFICATION_RESULTS:
+            raise ValidationError("无效的验收结果", field="last_result")
+    if "last_run_at" in fields:
+        fields["last_run_at"] = _clean(fields["last_run_at"])
+
+
+def _validate_iteration(fields: Dict[str, object]) -> None:
+    """就地规范化迭代字段。"""
+    if "name" in fields:
+        fields["name"] = _clean(fields["name"])
+        if not fields["name"]:
+            raise ValidationError("迭代名称不能为空", field="name")
+        _check_length(fields["name"], "迭代名称", "name", _ITERATION_NAME_MAX)
+    if "kind" in fields and fields["kind"] not in ITERATION_KINDS:
+        raise ValidationError("无效的时间盒类型", field="kind")
+    for key, label in (("start_at", "开始时间"), ("end_at", "结束时间")):
+        if key in fields:
+            _check_date(fields, key, label)
+
+
+def _validate_link(fields: Dict[str, object]) -> None:
+    """就地规范化关系字段。"""
+    if "relation" in fields:
+        fields["relation"] = _clean(fields["relation"])
+        if fields["relation"] not in LINK_RELATIONS:
+            raise ValidationError("无效的关系类型", field="relation")
+
+
+def _normalize_steps(steps) -> List[Tuple[int, str, str]]:
+    """把前端交上来的一组步骤校验并重新编号，返回 [(position, action, expected), ...]。
+
+    两头都空的行直接丢掉（表格里留了一行没填很常见）；只有“操作”或只有“预期”的也算一步。
+    """
+    if steps is None:
+        return []
+    if not isinstance(steps, (list, tuple)):
+        raise ValidationError("步骤格式不正确", field="steps")
+    prepared: List[Tuple[int, str, str]] = []
+    for entry in steps:
+        if not isinstance(entry, dict):
+            raise ValidationError("步骤格式不正确", field="steps")
+        action, expected = _clean(entry.get("action")), _clean(entry.get("expected"))
+        if not action and not expected:
+            continue
+        action = action or expected  # 只写了预期的行，把预期顶到“操作”里，别丢内容
+        prepared.append((len(prepared) + 1, action, expected))
+    if len(prepared) > 100:
+        raise ValidationError("步骤最多 100 步", field="steps")
+    for position, action, _expected in prepared:
+        _check_length(action, f"第 {position} 步的操作", "steps", 500)
+    return prepared
+
+
+def _type_from(row) -> ItemType:
+    return ItemType(
+        key=row["key"],
+        name=row["name"],
+        prefix=row["prefix"],
+        detail_title=row["detail_title"],
+        extra_title=row["extra_title"],
+        todo_label=row["todo_label"],
+        in_progress_label=row["in_progress_label"],
+        done_label=row["done_label"],
+        cancelled_label=row["cancelled_label"],
+        builtin=bool(row["builtin"]),
+        position=row["position"],
+    )
+
+
+def _item_from(row) -> WorkItem:
+    """把 _ITEM_SELECT 的一行拆成工单 + 它所属的类型。"""
+    data = dict(row)
+    item_type = ItemType(
+        key=data["type"],
+        name=data.pop("type_name"),
+        prefix=data.pop("type_prefix"),
+        detail_title=data.pop("type_detail_title"),
+        extra_title=data.pop("type_extra_title"),
+        todo_label=data.pop("type_todo_label"),
+        in_progress_label=data.pop("type_in_progress_label"),
+        done_label=data.pop("type_done_label"),
+        cancelled_label=data.pop("type_cancelled_label"),
+        builtin=bool(data.pop("type_builtin")),
+        position=data.pop("type_position"),
+    )
+    return WorkItem(**data, item_type=item_type)
+
+
+_RUN_SELECT = (
+    "SELECT r.*, c.number AS case_number, c.title AS case_title, "
+    "c.priority AS case_priority, c.status AS case_status, "
+    "w.number AS bug_number, t.prefix AS bug_prefix "
+    "FROM test_runs r "
+    "JOIN test_cases c ON c.id = r.case_id "
+    "LEFT JOIN work_items w ON w.id = r.bug_item_id "
+    "LEFT JOIN item_types t ON t.key = w.type"
+)
+
+_PLAN_SELECT = (
+    "SELECT p.*, COUNT(r.id) AS total, "
+    "COALESCE(SUM(r.result = 'passed'), 0) AS passed, "
+    "COALESCE(SUM(r.result = 'failed'), 0) AS failed, "
+    "COALESCE(SUM(r.result = 'blocked'), 0) AS blocked, "
+    "COALESCE(SUM(r.result = 'skipped'), 0) AS skipped, "
+    "COALESCE(SUM(r.result = 'untested'), 0) AS untested "
+    "FROM test_plans p LEFT JOIN test_runs r ON r.plan_id = p.id"
+)
+
+
+def _case_from(row, steps: List[TestStep]) -> TestCase:
+    data = dict(row)
+    return TestCase(**data, steps=steps)
+
+
+def _plan_from(row) -> TestPlan:
+    return TestPlan(**dict(row))
+
+
+def _run_from(row) -> TestRun:
+    data = dict(row)
+    bug_number = data.pop("bug_number")
+    bug_prefix = data.pop("bug_prefix")
+    case_number = data.pop("case_number")
+    return TestRun(
+        **data,
+        case_ref=f"TC-{case_number:03d}",
+        bug_ref=f"{bug_prefix}-{bug_number:03d}" if bug_number and bug_prefix else "",
+    )
+
+
+def _file_from(row) -> ProjectFile:
+    data = dict(row)
+    return ProjectFile(**{key: data[key] for key in _FILE_COLUMNS})
+
+
+def _verification_from(row) -> ItemVerification:
+    return ItemVerification(
+        item_id=row["item_id"],
+        command=row["command"],
+        runner=row["runner"],
+        last_result=row["last_result"],
+        last_run_at=row["last_run_at"],
+    )
+
+
+def _run_from_row(row) -> ItemRun:
+    return ItemRun(
+        id=row["id"],
+        item_id=row["item_id"],
+        kind=row["kind"],
+        snapshot=row["snapshot"],
+        result=row["result"],
+        elapsed_ms=row["elapsed_ms"],
+        created_at=row["created_at"],
+    )
+
+def _iteration_from(row) -> Iteration:
+    return Iteration(**dict(row))
+
+
+_LINK_SELECT = (
+    "SELECT l.*, "
+    "f.number AS from_number, ft.prefix AS from_prefix, f.title AS from_title, "
+    "t.number AS to_number, tt.prefix AS to_prefix, t.title AS to_title "
+    "FROM item_links l "
+    "JOIN work_items f ON f.id = l.from_item_id "
+    "JOIN item_types ft ON ft.key = f.type "
+    "JOIN work_items t ON t.id = l.to_item_id "
+    "JOIN item_types tt ON tt.key = t.type"
+)
+
+
+def _link_from(row) -> ItemLink:
+    data = dict(row)
+    return ItemLink(
+        id=data["id"],
+        project_id=data["project_id"],
+        from_item_id=data["from_item_id"],
+        to_item_id=data["to_item_id"],
+        relation=data["relation"],
+        created_at=data["created_at"],
+        from_ref=f'{data["from_prefix"]}-{data["from_number"]:03d}',
+        from_title=data["from_title"],
+        to_ref=f'{data["to_prefix"]}-{data["to_number"]:03d}',
+        to_title=data["to_title"],
+    )
+
+
+def _activity_from(row) -> Activity:
+    return Activity(**dict(row))
+
+
+
+def _synchronized(method):
+    """让 Store 的公开方法整体持有 self._lock（可重入，方法之间可以互相调用）。"""
+    @functools.wraps(method)
+    def wrapper(self, *args, **kwargs):
+        with self._lock:
+            return method(self, *args, **kwargs)
+    return wrapper
+
+
+class Store:
+    """项目、工单、工单类型与设置的持久化存储。"""
+
+    def __init__(self, db_path) -> None:
+        self.db_path = Path(db_path)
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self._lock = threading.RLock()
+        # check_same_thread=False 允许跨线程使用连接，安全性由 _lock 保证
+        self._conn = sqlite3.connect(str(self.db_path), isolation_level=None, check_same_thread=False)
+        try:
+            self._conn.row_factory = sqlite3.Row
+            self._conn.execute("PRAGMA foreign_keys = ON")
+            self._conn.executescript(_SCHEMA)
+            self._migrate_project_archived_at()
+            self._migrate_work_item_planning()
+            self._seed_item_types()
+            self._migrate_requirements()
+        except BaseException:
+            self._conn.close()  # 打开或升级失败时不留下占着数据库文件的连接
+            raise
+
+    @_synchronized
+    def close(self) -> None:
+        self._conn.close()
+
+    def __enter__(self) -> "Store":
+        return self
+
+    def __exit__(self, *exc_info) -> None:
+        self.close()
+
+    # ── 项目 ────────────────────────────────────────────────
+
+    @_synchronized
+    def create_project(self, name, description="", status="active", path="") -> Project:
+        fields: Dict[str, object] = {
+            "name": name,
+            "description": description,
+            "status": status,
+            "path": path,
+        }
+        _validate_project(fields)
+        project_id = uuid.uuid4().hex
+        now = _now()
+        try:
+            self._conn.execute(
+                "INSERT INTO projects (id, name, description, status, path, created_at, updated_at, archived_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    project_id,
+                    fields["name"],
+                    fields["description"],
+                    fields["status"],
+                    fields["path"],
+                    now,
+                    now,
+                    now if fields["status"] == "archived" else "",
+                ),
+            )
+        except sqlite3.IntegrityError as exc:
+            raise DuplicateNameError(f"项目名称已存在：{fields['name']}") from exc
+        return self.get_project(project_id)
+
+    @_synchronized
+    def get_project(self, project_id: str) -> Project:
+        row = self._conn.execute(
+            "SELECT * FROM projects WHERE id = ?", (project_id,)
+        ).fetchone()
+        if row is None:
+            raise NotFoundError("项目不存在或已被删除")
+        return Project(**dict(row))
+
+    @_synchronized
+    def list_projects(self, include_archived: bool = True) -> List[Project]:
+        """按创建顺序返回项目，并附带工单统计（total / done / cancelled，所有类型合计）。"""
+        where = "" if include_archived else "WHERE p.status != 'archived' "
+        rows = self._conn.execute(
+            "SELECT p.*, COUNT(w.id) AS total, "
+            "COALESCE(SUM(w.status = 'done'), 0) AS done, "
+            "COALESCE(SUM(w.status = 'cancelled'), 0) AS cancelled "
+            "FROM projects p LEFT JOIN work_items w ON w.project_id = p.id "
+            f"{where}GROUP BY p.id ORDER BY p.created_at, p.rowid"
+        )
+        return [Project(**dict(row)) for row in rows]
+
+    @_synchronized
+    def update_project(self, project_id: str, **fields) -> Project:
+        """修改项目；只传入要改的字段。内容没有变化时不会更新 updated_at。"""
+        self._check_fields("项目", fields, _PROJECT_FIELDS)
+        _validate_project(fields)
+        current = self.get_project(project_id)
+        changes = {
+            key: value for key, value in fields.items() if value != getattr(current, key)
+        }
+        now = _now()
+        if "status" in changes:
+            changes["archived_at"] = now if changes["status"] == "archived" else ""
+        self._apply("projects", project_id, "项目", changes)
+        return self.get_project(project_id)
+
+    @_synchronized
+    def delete_project(self, project_id: str) -> None:
+        """删除项目；其下的工单随外键级联删除。"""
+        self._delete("projects", project_id, "项目")
+
+    def _migrate_project_archived_at(self) -> None:
+        """给旧库补上 projects.archived_at；已有列就跳过。"""
+        columns = {item["name"] for item in self._conn.execute("PRAGMA table_info(projects)")}
+        if "archived_at" not in columns:
+            self._conn.execute(
+                "ALTER TABLE projects ADD COLUMN archived_at TEXT NOT NULL DEFAULT ''"
+            )
+
+    def _migrate_work_item_planning(self) -> None:
+        """给旧库补上 work_items.iteration_id / parent_id；已有列就跳过。"""
+        columns = {item["name"] for item in self._conn.execute("PRAGMA table_info(work_items)")}
+        for column in ("iteration_id", "parent_id"):
+            if column not in columns:
+                self._conn.execute(
+                    f"ALTER TABLE work_items ADD COLUMN {column} TEXT NOT NULL DEFAULT ''"
+                )
+
+    # ── 工单类型 ────────────────────────────────────────────
+
+    @_synchronized
+    def list_item_types(self) -> List[ItemType]:
+        """全部工单类型，按显示顺序。内置的需求、缺陷排在最前面。"""
+        rows = self._conn.execute("SELECT * FROM item_types ORDER BY position, rowid")
+        return [_type_from(row) for row in rows]
+
+    @_synchronized
+    def get_item_type(self, key: str) -> ItemType:
+        row = self._conn.execute("SELECT * FROM item_types WHERE key = ?", (key,)).fetchone()
+        if row is None:
+            raise NotFoundError("工单类型不存在或已被删除")
+        return _type_from(row)
+
+    @_synchronized
+    def create_item_type(
+        self,
+        name,
+        prefix="",
+        detail_title="",
+        extra_title="",
+        todo_label="",
+        in_progress_label="",
+        done_label="",
+        cancelled_label="",
+    ) -> ItemType:
+        """新建一个工单类型。prefix 留空时按名称自动挑一个没被占用的前缀。"""
+        fields: Dict[str, object] = {
+            "name": name,
+            "prefix": prefix,
+            "detail_title": detail_title,
+            "extra_title": extra_title,
+            "todo_label": todo_label,
+            "in_progress_label": in_progress_label,
+            "done_label": done_label,
+            "cancelled_label": cancelled_label,
+        }
+        _validate_item_type(fields)
+        fields["prefix"] = fields["prefix"] or self._free_prefix(fields["name"])
+        self._check_prefix_free(fields["prefix"])
+        key = "c" + uuid.uuid4().hex[:10]
+        position = self._conn.execute(
+            "SELECT COALESCE(MAX(position), -1) + 1 FROM item_types"
+        ).fetchone()[0]
+        try:
+            self._conn.execute(
+                "INSERT INTO item_types (key, name, prefix, detail_title, extra_title, "
+                "todo_label, in_progress_label, done_label, cancelled_label, builtin, position) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)",
+                (
+                    key,
+                    fields["name"],
+                    fields["prefix"],
+                    fields["detail_title"],
+                    fields["extra_title"],
+                    fields["todo_label"],
+                    fields["in_progress_label"],
+                    fields["done_label"],
+                    fields["cancelled_label"],
+                    position,
+                ),
+            )
+        except sqlite3.IntegrityError as exc:
+            raise DuplicateNameError(f"工单类型「{fields['name']}」已经存在") from exc
+        return self.get_item_type(key)
+
+    @_synchronized
+    def update_item_type(self, key: str, **fields) -> ItemType:
+        """修改工单类型；只传入要改的字段。已经建好的工单会跟着用新名字和新前缀。"""
+        self._check_fields("工单类型", fields, _TYPE_FIELDS)
+        _validate_item_type(fields)
+        current = self.get_item_type(key)
+        if "prefix" in fields:
+            if not fields["prefix"]:
+                raise ValidationError("编号前缀不能为空", field="prefix")
+            self._check_prefix_free(fields["prefix"], ignore=key)
+        changes = {
+            field: value for field, value in fields.items() if value != getattr(current, field)
+        }
+        self._apply("item_types", key, "工单类型", changes, touch=False, key="key")
+        return self.get_item_type(key)
+
+    @_synchronized
+    def delete_item_type(self, key: str) -> None:
+        """删除一个自定义类型。内置类型、还有工单的类型、最后一个类型都不能删。"""
+        item_type = self.get_item_type(key)
+        if item_type.builtin:
+            raise ValidationError(f"「{item_type.name}」是内置类型，不能删除", field="key")
+        count = self._conn.execute(
+            "SELECT COUNT(*) FROM work_items WHERE type = ?", (key,)
+        ).fetchone()[0]
+        if count:
+            raise ValidationError(
+                f"「{item_type.name}」下还有 {count} 条工单，先处理掉它们再删除这个类型", field="key"
+            )
+        if len(self.list_item_types()) <= 1:
+            raise ValidationError("至少要保留一个工单类型", field="key")
+        self._delete("item_types", key, "工单类型", key="key")
+
+    # ── 工单 ────────────────────────────────────────────────
+
+    @_synchronized
+    def create_work_item(
+        self,
+        project_id: str,
+        title,
+        description="",
+        outcome="",
+        status="todo",
+        priority="medium",
+        start_at="",
+        end_at="",
+        type=DEFAULT_TYPE_KEY,
+        iteration_id="",
+        parent_id="",
+    ) -> WorkItem:
+        """新建一条工单：type 是 item_types 里的键（需求 / 缺陷 / 自定义类型）。"""
+        fields: Dict[str, object] = {
+            "title": title,
+            "description": description,
+            "outcome": outcome,
+            "status": status,
+            "priority": priority,
+            "start_at": start_at,
+            "end_at": end_at,
+        }
+        _validate_item(fields)
+        _check_date_order(fields["start_at"], fields["end_at"])
+        type_key = _clean(type) or DEFAULT_TYPE_KEY
+        self._check_type(type_key)
+        if not self._exists("projects", project_id):
+            raise NotFoundError("项目不存在或已被删除")
+        iteration_value = _clean(iteration_id)
+        parent_value = _clean(parent_id)
+        self._check_planning_refs(project_id, iteration_value, parent_value)
+        item_id = uuid.uuid4().hex
+        now = _now()
+        # 编号在“项目 + 类型”内取 MAX(number) + 1，由单条语句完成，天然原子
+        self._conn.execute(
+            "INSERT INTO work_items "
+            "(id, project_id, type, number, title, description, outcome, status, priority, "
+            "start_at, end_at, created_at, updated_at, iteration_id, parent_id) "
+            "VALUES (?, ?, ?, (SELECT COALESCE(MAX(number), 0) + 1 FROM work_items "
+            "WHERE project_id = ? AND type = ?), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                item_id,
+                project_id,
+                type_key,
+                project_id,
+                type_key,
+                fields["title"],
+                fields["description"],
+                fields["outcome"],
+                fields["status"],
+                fields["priority"],
+                fields["start_at"],
+                fields["end_at"],
+                now,
+                now,
+                iteration_value,
+                parent_value,
+            ),
+        )
+        return self.get_work_item(item_id)
+
+    def _check_planning_refs(self, project_id: str, iteration_id: str, parent_id: str, item_id: str = "") -> None:
+        """校验迭代归属与父工单：都必须在同一项目里；父工单不能是自己或自己的后代。"""
+        if iteration_id:
+            row = self._conn.execute(
+                "SELECT project_id FROM iterations WHERE id = ?", (iteration_id,)
+            ).fetchone()
+            if row is None:
+                raise NotFoundError("迭代不存在或已被删除")
+            if row["project_id"] != project_id:
+                raise ValidationError("迭代不在同一个项目里", field="iteration_id")
+        if parent_id:
+            row = self._conn.execute(
+                "SELECT project_id FROM work_items WHERE id = ?", (parent_id,)
+            ).fetchone()
+            if row is None:
+                raise NotFoundError("父工单不存在或已被删除")
+            if row["project_id"] != project_id:
+                raise ValidationError("父工单不在同一个项目里", field="parent_id")
+            if item_id and parent_id == item_id:
+                raise ValidationError("工单不能作为自己的父级", field="parent_id")
+            if item_id:
+                seen = {parent_id}
+                cursor = parent_id
+                while cursor:
+                    nxt = self._conn.execute(
+                        "SELECT parent_id FROM work_items WHERE id = ?", (cursor,)
+                    ).fetchone()
+                    cursor = nxt["parent_id"] if nxt else ""
+                    if cursor and cursor in seen:
+                        break
+                    if cursor:
+                        seen.add(cursor)
+                    if cursor == item_id:
+                        raise ValidationError("父子层级不能形成环", field="parent_id")
+
+    @_synchronized
+    def get_work_item(self, item_id: str) -> WorkItem:
+        row = self._conn.execute(_ITEM_SELECT + " WHERE w.id = ?", (item_id,)).fetchone()
+        if row is None:
+            raise NotFoundError("工单不存在或已被删除")
+        return _item_from(row)
+
+    @_synchronized
+    def list_work_items(
+        self,
+        project_id: str,
+        status: Optional[str] = None,
+        priority: Optional[str] = None,
+        keyword: Optional[str] = None,
+        type: Optional[str] = None,
+        iteration_id: Optional[str] = None,
+    ) -> List[WorkItem]:
+        """按默认顺序（状态 → 优先级 → 编号）列出工单，可按状态、优先级、关键字、类型与迭代过滤。
+
+        status / priority / type 为 None 或 "all" 表示不过滤；keyword 匹配标题 / 描述 / 第二段正文；
+        iteration_id 为 None 表示不过滤，空串表示只要没有归属迭代的工单。
+        """
+        clauses = ["w.project_id = ?"]
+        params: List[object] = [project_id]
+        if iteration_id is not None:
+            if iteration_id == "":
+                clauses.append("w.iteration_id = ''")
+            else:
+                clauses.append("w.iteration_id = ?")
+                params.append(iteration_id)
+        if status and status != "all":
+            _check_choice(status, ITEM_STATUSES, "工单状态")
+            clauses.append("w.status = ?")
+            params.append(status)
+        if priority and priority != "all":
+            _check_choice(priority, PRIORITIES, "优先级")
+            clauses.append("w.priority = ?")
+            params.append(priority)
+        if type and type != "all":
+            self._check_type(type)
+            clauses.append("w.type = ?")
+            params.append(type)
+        text = _clean(keyword)
+        if text:
+            pattern = _like_pattern(text)
+            clauses.append(
+                r"(w.title LIKE ? ESCAPE '\' OR w.description LIKE ? ESCAPE '\' "
+                r"OR w.outcome LIKE ? ESCAPE '\')"
+            )
+            params += [pattern, pattern, pattern]
+        rows = self._conn.execute(
+            _ITEM_SELECT + " WHERE " + " AND ".join(clauses) + " ORDER BY " + _ITEM_ORDER,
+            params,
+        )
+        return [_item_from(row) for row in rows]
+
+    @_synchronized
+    def update_work_item(self, item_id: str, **fields) -> WorkItem:
+        """修改工单；只传入要改的字段（不含 type）。内容没有变化时不会更新 updated_at。
+
+        状态 / 优先级 / 两段正文的变更会追加进活动流（只追加，不提供编辑删除）。
+        """
+        self._check_fields("工单", fields, _ITEM_FIELDS)
+        _validate_item(fields)
+        current = self.get_work_item(item_id)
+        if "iteration_id" in fields or "parent_id" in fields:
+            self._check_planning_refs(
+                current.project_id,
+                _clean(fields.get("iteration_id", current.iteration_id)),
+                _clean(fields.get("parent_id", current.parent_id)),
+                item_id,
+            )
+        changes = {
+            key: value for key, value in fields.items() if value != getattr(current, key)
+        }
+        # 先后关系要按改完之后的两个日期来比：这次可能只改了其中一个
+        _check_date_order(
+            changes.get("start_at", current.start_at), changes.get("end_at", current.end_at)
+        )
+        self._apply("work_items", item_id, "工单", changes)
+        self._record_activities(item_id, changes, current)
+        return self.get_work_item(item_id)
+
+    @_synchronized
+    def delete_work_item(self, item_id: str) -> None:
+        """删除工单；子工单保留，父级引用清空（外键级联会一并清掉关系与运行记录）。"""
+        self._conn.execute(
+            "UPDATE work_items SET parent_id = '' WHERE parent_id = ?", (item_id,)
+        )
+        self._delete("work_items", item_id, "工单")
+
+    @_synchronized
+    def item_stats(self, project_id: str, type: Optional[str] = None) -> Dict[str, int]:
+        """项目里各状态的工单数量（没有的状态计 0）；type 用来只统计某一种类型。"""
+        where = "project_id = ?"
+        params: List[object] = [project_id]
+        if type and type != "all":
+            self._check_type(type)
+            where += " AND type = ?"
+            params.append(type)
+        counts = dict.fromkeys(ITEM_STATUSES, 0)
+        rows = self._conn.execute(
+            f"SELECT status, COUNT(*) AS n FROM work_items WHERE {where} GROUP BY status",
+            params,
+        )
+        for row in rows:
+            counts[row["status"]] = row["n"]
+        return counts
+
+    @_synchronized
+    def type_counts(self, project_id: str) -> Dict[str, int]:
+        """项目里每种类型各有多少条工单（不按状态筛选），没有的类型计 0。"""
+        counts = {item_type.key: 0 for item_type in self.list_item_types()}
+        rows = self._conn.execute(
+            "SELECT type, COUNT(*) AS n FROM work_items WHERE project_id = ? GROUP BY type",
+            (project_id,),
+        )
+        for row in rows:
+            counts[row["type"]] = row["n"]
+        return counts
+
+    # ── 迭代（P1-R01） ──────────────────────────────────────
+
+    @_synchronized
+    def create_iteration(self, project_id, name, kind="iteration", start_at="", end_at="") -> Iteration:
+        """在项目下新建一个时间盒；名称在项目内唯一。"""
+        fields: Dict[str, object] = {"name": name, "kind": kind, "start_at": start_at, "end_at": end_at}
+        _validate_iteration(fields)
+        _check_date_order(fields["start_at"], fields["end_at"])
+        if not self._exists("projects", project_id):
+            raise NotFoundError("项目不存在或已被删除")
+        row = self._conn.execute(
+            "SELECT 1 FROM iterations WHERE project_id = ? AND name = ?", (project_id, fields["name"])
+        ).fetchone()
+        if row is not None:
+            raise DuplicateNameError(f"迭代名称已存在：{fields['name']}")
+        iteration_id = uuid.uuid4().hex
+        now = _now()
+        self._conn.execute(
+            "INSERT INTO iterations (id, project_id, name, kind, start_at, end_at, created_at, updated_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (iteration_id, project_id, fields["name"], fields["kind"], fields["start_at"], fields["end_at"], now, now),
+        )
+        return self.get_iteration(iteration_id)
+
+    @_synchronized
+    def get_iteration(self, iteration_id: str) -> Iteration:
+        row = self._conn.execute("SELECT * FROM iterations WHERE id = ?", (iteration_id,)).fetchone()
+        if row is None:
+            raise NotFoundError("迭代不存在或已被删除")
+        return _iteration_from(row)
+
+    @_synchronized
+    def list_iterations(self, project_id: str) -> List[Iteration]:
+        rows = self._conn.execute(
+            "SELECT * FROM iterations WHERE project_id = ? ORDER BY start_at, name", (project_id,)
+        )
+        return [_iteration_from(row) for row in rows]
+
+    @_synchronized
+    def update_iteration(self, iteration_id: str, **fields) -> Iteration:
+        self._check_fields("迭代", fields, ("name", "kind", "start_at", "end_at"))
+        _validate_iteration(fields)
+        current = self.get_iteration(iteration_id)
+        changes = {key: value for key, value in fields.items() if value != getattr(current, key)}
+        _check_date_order(
+            changes.get("start_at", current.start_at), changes.get("end_at", current.end_at)
+        )
+        if "name" in changes:
+            row = self._conn.execute(
+                "SELECT 1 FROM iterations WHERE project_id = ? AND name = ? AND id != ?",
+                (current.project_id, changes["name"], iteration_id),
+            ).fetchone()
+            if row is not None:
+                raise DuplicateNameError(f"迭代名称已存在：{changes['name']}")
+        self._apply("iterations", iteration_id, "迭代", changes)
+        return self.get_iteration(iteration_id)
+
+    @_synchronized
+    def delete_iteration(self, iteration_id: str) -> None:
+        """删除时间盒；所属工单保留，只把归属清空。"""
+        iteration = self.get_iteration(iteration_id)
+        self._conn.execute(
+            "UPDATE work_items SET iteration_id = '' WHERE iteration_id = ?", (iteration.id,)
+        )
+        self._delete("iterations", iteration_id, "迭代")
+
+    # ── 工单关系（P1-R03） ──────────────────────────────────
+
+    @_synchronized
+    def create_item_link(self, project_id, from_item_id, to_item_id, relation="blocks") -> ItemLink:
+        """在同项目两条工单之间建立关系；写入前做环检测。"""
+        fields: Dict[str, object] = {"relation": relation}
+        _validate_link(fields)
+        for label, item_id in (("起始工单", from_item_id), ("目标工单", to_item_id)):
+            row = self._conn.execute(
+                "SELECT project_id FROM work_items WHERE id = ?", (item_id,)
+            ).fetchone()
+            if row is None:
+                raise NotFoundError(f"{label}不存在或已被删除")
+            if row["project_id"] != project_id:
+                raise ValidationError(f"{label}不在同一个项目里", field="from_item_id")
+        if from_item_id == to_item_id:
+            raise ValidationError("工单不能依赖自己", field="to_item_id")
+        existing = self._conn.execute(
+            "SELECT 1 FROM item_links WHERE project_id = ? AND from_item_id = ? AND to_item_id = ? AND relation = ?",
+            (project_id, from_item_id, to_item_id, fields["relation"]),
+        ).fetchone()
+        if existing is not None:
+            return _link_from(
+                self._conn.execute(
+                    _LINK_SELECT + " WHERE l.from_item_id = ? AND l.to_item_id = ? AND l.relation = ?",
+                    (from_item_id, to_item_id, fields["relation"]),
+                ).fetchone()
+            )
+        cycle = self._find_link_cycle(project_id, from_item_id, to_item_id)
+        if cycle:
+            raise ValidationError(
+                "该依赖会形成环：" + " → ".join(cycle), field="to_item_id"
+            )
+        link_id = uuid.uuid4().hex
+        self._conn.execute(
+            "INSERT INTO item_links (id, project_id, from_item_id, to_item_id, relation, created_at) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            (link_id, project_id, from_item_id, to_item_id, fields["relation"], _now()),
+        )
+        return _link_from(
+            self._conn.execute(_LINK_SELECT + " WHERE l.id = ?", (link_id,)).fetchone()
+        )
+
+    def _find_link_cycle(self, project_id: str, from_item_id: str, to_item_id: str) -> List[str]:
+        """若加上 from→to 后会出现环，返回环上的工单编号列表（含首尾）；否则返回空。
+
+        图是「relation 边」的有向图；只在 blocks / relates / duplicates 全部边上做可达性检查，
+        避免 A 阻塞 B、B 关联 C、C 阻塞 A 这类混合环。
+        """
+        # BFS：从 to 出发沿已有边走，若能回到 from 就成环
+        edges: Dict[str, List[str]] = {}
+        for row in self._conn.execute(
+            "SELECT from_item_id, to_item_id FROM item_links WHERE project_id = ?", (project_id,)
+        ):
+            edges.setdefault(row["from_item_id"], []).append(row["to_item_id"])
+        # 临时把待写入的边也算上
+        edges.setdefault(from_item_id, []).append(to_item_id)
+        # 反向找路径 to → ... → from
+        prev: Dict[str, Optional[str]] = {to_item_id: None}
+        queue = [to_item_id]
+        while queue:
+            node = queue.pop(0)
+            if node == from_item_id:
+                break
+            for nxt in edges.get(node, ()):
+                if nxt not in prev:
+                    prev[nxt] = node
+                    queue.append(nxt)
+        if from_item_id not in prev:
+            return []
+        # 回溯路径 from → ... → to，再接上 from 成环
+        path = [from_item_id]
+        node = from_item_id
+        while node != to_item_id:
+            node = prev[node]
+            path.append(node)
+        path.append(from_item_id)
+        # 转成工单编号
+        refs = []
+        for item_id in path:
+            row = self._conn.execute(
+                "SELECT w.number, t.prefix FROM work_items w JOIN item_types t ON t.key = w.type "
+                "WHERE w.id = ?",
+                (item_id,),
+            ).fetchone()
+            refs.append(f"{row['prefix']}-{row['number']:03d}" if row else item_id)
+        return refs
+
+    @_synchronized
+    def list_item_links(self, item_id: str) -> Dict[str, List[ItemLink]]:
+        """返回工单的出向（outgoing）与入向（incoming）关系。"""
+        out_rows = self._conn.execute(
+            _LINK_SELECT + " WHERE l.from_item_id = ? ORDER BY l.created_at", (item_id,)
+        )
+        in_rows = self._conn.execute(
+            _LINK_SELECT + " WHERE l.to_item_id = ? ORDER BY l.created_at", (item_id,)
+        )
+        return {
+            "outgoing": [_link_from(row) for row in out_rows],
+            "incoming": [_link_from(row) for row in in_rows],
+        }
+
+    @_synchronized
+    def delete_item_link(self, link_id: str) -> None:
+        self._delete("item_links", link_id, "工单关系")
+
+    # ── 活动流（P1-R04） ────────────────────────────────────
+
+    def _record_activities(self, item_id: str, changes: Dict[str, object], current) -> None:
+        """把字段变更写进活动流（只追加）。before/after 取摘要。"""
+        now = _now()
+        for field_name in ACTIVITY_FIELDS:
+            if field_name not in changes:
+                continue
+            before = str(getattr(current, field_name, "") or "")
+            after = str(changes[field_name] or "")
+            self._conn.execute(
+                "INSERT INTO activities (id, item_id, field, before, after, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (uuid.uuid4().hex, item_id, field_name,
+                 before[:_ACTIVITY_SNAPSHOT_MAX], after[:_ACTIVITY_SNAPSHOT_MAX], now),
+            )
+
+    @_synchronized
+    def list_activities(self, item_id: str) -> List[Activity]:
+        rows = self._conn.execute(
+            "SELECT * FROM activities WHERE item_id = ? ORDER BY created_at DESC, rowid DESC",
+            (item_id,),
+        )
+        return [_activity_from(row) for row in rows]
+
+    # ── 测试用例 ────────────────────────────────────────────
+
+    @_synchronized
+    def create_test_case(
+        self,
+        project_id: str,
+        title,
+        precondition="",
+        priority="medium",
+        status="ready",
+        steps=None,
+    ) -> TestCase:
+        """新建一条用例：编号在项目内自增，步骤整组写进去。"""
+        fields: Dict[str, object] = {
+            "title": title,
+            "precondition": precondition,
+            "priority": priority,
+            "status": status,
+        }
+        _validate_test_case(fields)
+        prepared = _normalize_steps(steps)
+        if not self._exists("projects", project_id):
+            raise NotFoundError("项目不存在或已被删除")
+        case_id = uuid.uuid4().hex
+        now = _now()
+        self._conn.execute(
+            "INSERT INTO test_cases (id, project_id, number, title, precondition, priority, status, "
+            "created_at, updated_at) "
+            "VALUES (?, ?, (SELECT COALESCE(MAX(number), 0) + 1 FROM test_cases WHERE project_id = ?), "
+            "?, ?, ?, ?, ?, ?)",
+            (
+                case_id,
+                project_id,
+                project_id,
+                fields["title"],
+                fields["precondition"],
+                fields["priority"],
+                fields["status"],
+                now,
+                now,
+            ),
+        )
+        self._write_steps(case_id, prepared)
+        return self.get_test_case(case_id)
+
+    @_synchronized
+    def get_test_case(self, case_id: str) -> TestCase:
+        row = self._conn.execute("SELECT * FROM test_cases WHERE id = ?", (case_id,)).fetchone()
+        if row is None:
+            raise NotFoundError("测试用例不存在或已被删除")
+        return _case_from(row, self._steps_of(case_id))
+
+    @_synchronized
+    def list_test_cases(
+        self, project_id: str, status: Optional[str] = None, keyword: Optional[str] = None
+    ) -> List[TestCase]:
+        """按编号列出用例，可按状态过滤、按标题 / 前置条件 / 步骤文字搜索。"""
+        clauses = ["c.project_id = ?"]
+        params: List[object] = [project_id]
+        if status and status != "all":
+            _check_choice(status, TEST_CASE_STATUSES, "用例状态")
+            clauses.append("c.status = ?")
+            params.append(status)
+        text = _clean(keyword)
+        if text:
+            pattern = _like_pattern(text)
+            clauses.append(
+                r"(c.title LIKE ? ESCAPE '\' OR c.precondition LIKE ? ESCAPE '\' "
+                r"OR EXISTS (SELECT 1 FROM test_case_steps s WHERE s.case_id = c.id "
+                r"AND (s.action LIKE ? ESCAPE '\' OR s.expected LIKE ? ESCAPE '\')))"
+            )
+            params += [pattern, pattern, pattern, pattern]
+        rows = self._conn.execute(
+            "SELECT c.* FROM test_cases c WHERE " + " AND ".join(clauses) + " ORDER BY c.number",
+            params,
+        ).fetchall()
+        steps = self._steps_for([row["id"] for row in rows])
+        return [_case_from(row, steps.get(row["id"], [])) for row in rows]
+
+    @_synchronized
+    def update_test_case(self, case_id: str, steps=None, **fields) -> TestCase:
+        """修改用例；只传要改的字段。传了 steps（哪怕是空列表）就整组替换步骤。"""
+        self._check_fields("测试用例", fields, _CASE_FIELDS)
+        _validate_test_case(fields)
+        prepared = None if steps is None else _normalize_steps(steps)
+        current = self.get_test_case(case_id)
+        changes = {
+            key: value for key, value in fields.items() if value != getattr(current, key)
+        }
+        self._apply("test_cases", case_id, "测试用例", changes)
+        if prepared is not None:
+            self._write_steps(case_id, prepared)  # 内部会顺手更新 updated_at
+        return self.get_test_case(case_id)
+
+    @_synchronized
+    def delete_test_case(self, case_id: str) -> None:
+        """删除用例；步骤与它在各计划里的执行记录随外键级联删除。"""
+        self._delete("test_cases", case_id, "测试用例")
+
+    @_synchronized
+    def test_case_counts(self, project_id: str) -> Dict[str, int]:
+        """项目里各状态各有多少条用例（没有的状态计 0）。"""
+        counts = dict.fromkeys(TEST_CASE_STATUSES, 0)
+        rows = self._conn.execute(
+            "SELECT status, COUNT(*) AS n FROM test_cases WHERE project_id = ? GROUP BY status",
+            (project_id,),
+        )
+        for row in rows:
+            counts[row["status"]] = row["n"]
+        return counts
+
+    # ── 测试计划与执行 ──────────────────────────────────────
+
+    @_synchronized
+    def create_test_plan(
+        self,
+        project_id: str,
+        name,
+        description="",
+        status="pending",
+        start_at="",
+        end_at="",
+        case_ids=None,
+    ) -> TestPlan:
+        """新建计划；case_ids 是这次要执行的用例（同一个项目里的），顺序即执行顺序。"""
+        fields: Dict[str, object] = {
+            "name": name,
+            "description": description,
+            "status": status,
+            "start_at": start_at,
+            "end_at": end_at,
+        }
+        _validate_test_plan(fields)
+        _check_date_order(fields["start_at"], fields["end_at"])
+        if not self._exists("projects", project_id):
+            raise NotFoundError("项目不存在或已被删除")
+        # 先校验用例，再插计划行：不然校验失败会留下一条没有用例的空计划
+        wanted = self._check_plan_cases(project_id, case_ids)
+        plan_id = uuid.uuid4().hex
+        now = _now()
+        try:
+            self._conn.execute(
+                "INSERT INTO test_plans (id, project_id, name, description, status, start_at, end_at, "
+                "created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    plan_id,
+                    project_id,
+                    fields["name"],
+                    fields["description"],
+                    fields["status"],
+                    fields["start_at"],
+                    fields["end_at"],
+                    now,
+                    now,
+                ),
+            )
+        except sqlite3.IntegrityError as exc:
+            raise DuplicateNameError(f"测试计划「{fields['name']}」已经存在") from exc
+        if wanted:
+            self._sync_plan_cases(plan_id, project_id, wanted)
+        return self.get_test_plan(plan_id)
+
+    @_synchronized
+    def get_test_plan(self, plan_id: str) -> TestPlan:
+        row = self._conn.execute(
+            _PLAN_SELECT + " WHERE p.id = ? GROUP BY p.id", (plan_id,)
+        ).fetchone()
+        if row is None:
+            raise NotFoundError("测试计划不存在或已被删除")
+        return _plan_from(row)
+
+    @_synchronized
+    def list_test_plans(self, project_id: str) -> List[TestPlan]:
+        """项目里的计划，新的排在前面，每条带执行统计。"""
+        rows = self._conn.execute(
+            _PLAN_SELECT + " WHERE p.project_id = ? GROUP BY p.id ORDER BY p.created_at DESC, p.rowid DESC",
+            (project_id,),
+        ).fetchall()
+        return [_plan_from(row) for row in rows]
+
+    @_synchronized
+    def update_test_plan(self, plan_id: str, **fields) -> TestPlan:
+        """修改计划；只传要改的字段。"""
+        self._check_fields("测试计划", fields, _PLAN_FIELDS)
+        _validate_test_plan(fields)
+        current = self.get_test_plan(plan_id)
+        changes = {
+            key: value for key, value in fields.items() if value != getattr(current, key)
+        }
+        _check_date_order(
+            changes.get("start_at", current.start_at), changes.get("end_at", current.end_at)
+        )
+        self._apply("test_plans", plan_id, "测试计划", changes)
+        return self.get_test_plan(plan_id)
+
+    @_synchronized
+    def delete_test_plan(self, plan_id: str) -> None:
+        """删除计划；它的执行记录随外键级联删除，用例本身不动。"""
+        self._delete("test_plans", plan_id, "测试计划")
+
+    @_synchronized
+    def set_plan_cases(self, plan_id: str, case_ids) -> List[TestRun]:
+        """整体替换计划里的用例；留下的用例保留原有执行结果。"""
+        plan = self.get_test_plan(plan_id)
+        self._sync_plan_cases(plan_id, plan.project_id, case_ids)
+        return self.list_test_runs(plan_id)
+
+    @_synchronized
+    def list_test_runs(self, plan_id: str) -> List[TestRun]:
+        """计划里的执行清单，按用例编号排序。"""
+        if not self._exists("test_plans", plan_id):
+            raise NotFoundError("测试计划不存在或已被删除")
+        rows = self._conn.execute(
+            _RUN_SELECT + " WHERE r.plan_id = ? ORDER BY c.number", (plan_id,)
+        ).fetchall()
+        return [_run_from(row) for row in rows]
+
+    @_synchronized
+    def get_test_run(self, plan_id: str, case_id: str) -> TestRun:
+        row = self._conn.execute(
+            _RUN_SELECT + " WHERE r.plan_id = ? AND r.case_id = ?", (plan_id, case_id)
+        ).fetchone()
+        if row is None:
+            raise NotFoundError("这条用例不在当前计划里")
+        return _run_from(row)
+
+    @_synchronized
+    def set_test_run(self, plan_id: str, case_id: str, result: str, note=None) -> TestRun:
+        """记一次执行结果；note 传 None 表示保留原来的备注。"""
+        _check_choice(result, TEST_RESULTS, "执行结果")
+        current = self.get_test_run(plan_id, case_id)
+        text = current.note if note is None else _clean(note)
+        # 退回“未执行”时把执行时间一并清掉，免得界面上出现“未执行、但三分钟前执行的”这种矛盾
+        executed_at = "" if result == "untested" else _now()
+        self._conn.execute(
+            "UPDATE test_runs SET result = ?, note = ?, executed_at = ? WHERE id = ?",
+            (result, text, executed_at, current.id),
+        )
+        # 一有人开始执行，“未开始”的计划就该变成“进行中”；“已完成”交给人自己定
+        if result != "untested":
+            self._conn.execute(
+                "UPDATE test_plans SET status = 'running', updated_at = ? "
+                "WHERE id = ? AND status = 'pending'",
+                (_now(), plan_id),
+            )
+        return self.get_test_run(plan_id, case_id)
+
+    @_synchronized
+    def link_run_bug(self, plan_id: str, case_id: str, item_id: str) -> TestRun:
+        """把执行失败提的缺陷挂到这条执行记录上。"""
+        if not self._exists("work_items", item_id):
+            raise NotFoundError("工单不存在或已被删除")
+        current = self.get_test_run(plan_id, case_id)
+        self._conn.execute(
+            "UPDATE test_runs SET bug_item_id = ? WHERE id = ?", (item_id, current.id)
+        )
+        return self.get_test_run(plan_id, case_id)
+
+    @_synchronized
+    def plan_progress(self, plan_id: str) -> Dict[str, int]:
+        """计划的执行进度：各结果的数量，未执行的也计进去。"""
+        plan = self.get_test_plan(plan_id)
+        return {
+            "total": plan.total,
+            "passed": plan.passed,
+            "failed": plan.failed,
+            "blocked": plan.blocked,
+            "skipped": plan.skipped,
+            "untested": plan.untested,
+            "executed": plan.executed,
+        }
+
+    # ── 项目资料 ────────────────────────────────────────────
+
+    @_synchronized
+    def create_project_file(self, project_id: str, path, vpath, note="", size=0) -> ProjectFile:
+        """登记一份本机资料：一次性快照，只存路径引用，不复制文件内容。"""
+        fields: Dict[str, object] = {
+            "path": path, "vpath": vpath, "note": note, "size": size,
+        }
+        _validate_project_file(fields)
+        if not self._exists("projects", project_id):
+            raise NotFoundError("项目不存在或已被删除")
+        self._check_file_unique(project_id, fields["path"], fields["vpath"])
+        file_id = uuid.uuid4().hex
+        now = _now()
+        try:
+            self._conn.execute(
+                "INSERT INTO project_files (id, project_id, path, vpath, note, size, "
+                "created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    file_id, project_id, fields["path"], fields["vpath"],
+                    fields["note"], fields["size"], now, now,
+                ),
+            )
+        except sqlite3.IntegrityError as exc:
+            raise ValidationError("这份资料已经登记过了", field="path") from exc
+        return self.get_project_file(file_id)
+
+    @_synchronized
+    def get_project_file(self, file_id: str) -> ProjectFile:
+        row = self._conn.execute(
+            "SELECT * FROM project_files WHERE id = ?", (file_id,)
+        ).fetchone()
+        if row is None:
+            raise NotFoundError("项目资料不存在或已被删除")
+        return _file_from(row)
+
+    @_synchronized
+    def list_project_files(
+        self, project_id: str, keyword: Optional[str] = None
+    ) -> List[ProjectFile]:
+        """按虚拟路径排序列出资料，可按虚拟路径或备注筛选。"""
+        clauses = ["project_id = ?"]
+        params: List[object] = [project_id]
+        text = _clean(keyword)
+        if text:
+            pattern = _like_pattern(text)
+            clauses.append(
+                r"(vpath LIKE ? ESCAPE '\' OR note LIKE ? ESCAPE '\')"
+            )
+            params += [pattern, pattern]
+        rows = self._conn.execute(
+            "SELECT * FROM project_files WHERE " + " AND ".join(clauses) + " ORDER BY vpath",
+            params,
+        ).fetchall()
+        return [_file_from(row) for row in rows]
+
+    @_synchronized
+    def update_project_file(self, file_id: str, **fields) -> ProjectFile:
+        """修改资料的虚拟路径或备注；真实 path 不可改（要换文件请删除后重加）。"""
+        self._check_fields("项目资料", fields, _FILE_FIELDS)
+        _validate_project_file(fields)
+        current = self.get_project_file(file_id)
+        if "vpath" in fields:
+            self._check_file_unique(
+                current.project_id, current.path, fields["vpath"], ignore_id=file_id
+            )
+        changes = {
+            key: value for key, value in fields.items() if value != getattr(current, key)
+        }
+        if not changes:
+            return current
+        assignments = ", ".join(f"{key} = ?" for key in changes)
+        params = list(changes.values()) + [_now(), file_id]
+        try:
+            cursor = self._conn.execute(
+                f"UPDATE project_files SET {assignments}, updated_at = ? WHERE id = ?", params
+            )
+        except sqlite3.IntegrityError as exc:
+            raise ValidationError("虚拟路径已被占用，请换个位置或名称", field="vpath") from exc
+        if cursor.rowcount == 0:
+            raise NotFoundError("项目资料不存在或已被删除")
+        return self.get_project_file(file_id)
+
+    @_synchronized
+    def relocate_project_file(self, file_id: str, path) -> ProjectFile:
+        """原文件被移动后重新定位：只改真实 path，虚拟路径和其他信息不动。"""
+        current = self.get_project_file(file_id)
+        fields: Dict[str, object] = {"path": path}
+        _validate_project_file(fields)
+        if os.path.normcase(fields["path"]) != os.path.normcase(current.path):
+            self._check_file_unique(
+                current.project_id, fields["path"], current.vpath, ignore_id=file_id
+            )
+        try:
+            cursor = self._conn.execute(
+                "UPDATE project_files SET path = ?, updated_at = ? WHERE id = ?",
+                (fields["path"], _now(), file_id),
+            )
+        except sqlite3.IntegrityError as exc:
+            raise ValidationError("这份文件已经登记过了", field="path") from exc
+        if cursor.rowcount == 0:
+            raise NotFoundError("项目资料不存在或已被删除")
+        return self.get_project_file(file_id)
+
+    @_synchronized
+    def delete_project_file(self, file_id: str) -> None:
+        """移除一条登记记录，不碰本机原文件。"""
+        self._delete("project_files", file_id, "项目资料")
+
+    @_synchronized
+    def _check_file_unique(
+        self, project_id: str, path: str, vpath: str, ignore_id: str = ""
+    ) -> None:
+        """Windows 路径大小写不敏感，判重在写入层按 normcase / casefold 做一遍。"""
+        rows = self._conn.execute(
+            "SELECT id, path, vpath FROM project_files WHERE project_id = ?", (project_id,)
+        ).fetchall()
+        for row in rows:
+            if row["id"] == ignore_id:
+                continue
+            if os.path.normcase(row["path"]) == os.path.normcase(path):
+                raise ValidationError("这份文件已经登记过了", field="path")
+            if row["vpath"].casefold() == vpath.casefold():
+                raise ValidationError("虚拟路径已被占用，请换个位置或名称", field="vpath")
+
+    # ── 闭环：工单 ↔ 用例关联、验收命令、运行记录 ────────────
+
+    @_synchronized
+    def link_work_item_case(self, item_id: str, case_id: str) -> WorkItemCase:
+        """把一条测试用例挂到工单上（双向可见）；重复关联幂等返回。"""
+        if not case_id:
+            raise ValidationError("请选择要关联的测试用例", field="case_id")
+        item = self.get_work_item(item_id)
+        row = self._conn.execute(
+            "SELECT c.number, c.title, c.status, c.priority, c.project_id "
+            "FROM test_cases c WHERE c.id = ?",
+            (case_id,),
+        ).fetchone()
+        if row is None:
+            raise NotFoundError("测试用例不存在或已被删除")
+        if row["project_id"] != item.project_id:
+            raise ValidationError("不能关联到其他项目的测试用例", field="case_id")
+        self._conn.execute(
+            "INSERT OR IGNORE INTO work_item_cases (item_id, case_id, created_at) VALUES (?, ?, ?)",
+            (item_id, case_id, _now()),
+        )
+        return WorkItemCase(
+            item_id=item_id,
+            case_id=case_id,
+            case_ref=f"TC-{row['number']:03d}",
+            case_title=row["title"],
+            case_status=row["status"],
+            case_priority=row["priority"],
+        )
+
+    @_synchronized
+    def unlink_work_item_case(self, item_id: str, case_id: str) -> None:
+        """解除一条工单 ↔ 用例关联；不存在时静默返回（幂等）。"""
+        self._conn.execute(
+            "DELETE FROM work_item_cases WHERE item_id = ? AND case_id = ?",
+            (item_id, case_id),
+        )
+
+    @_synchronized
+    def list_work_item_cases(self, item_id: str) -> List[WorkItemCase]:
+        """列出工单覆盖的用例摘要，按用例编号排序。"""
+        rows = self._conn.execute(
+            "SELECT l.item_id, l.case_id, l.created_at, "
+            "c.number, c.title, c.status, c.priority "
+            "FROM work_item_cases l JOIN test_cases c ON c.id = l.case_id "
+            "WHERE l.item_id = ? ORDER BY c.number",
+            (item_id,),
+        ).fetchall()
+        return [
+            WorkItemCase(
+                item_id=row["item_id"],
+                case_id=row["case_id"],
+                case_ref=f"TC-{row['number']:03d}",
+                case_title=row["title"],
+                case_status=row["status"],
+                case_priority=row["priority"],
+                created_at=row["created_at"],
+            )
+            for row in rows
+        ]
+
+    @_synchronized
+    def list_case_work_items(self, case_id: str) -> List[WorkItem]:
+        """用例侧反向展示：哪些工单把它当作覆盖用例，按编号排序。"""
+        rows = self._conn.execute(
+            "SELECT l.item_id FROM work_item_cases l WHERE l.case_id = ? "
+            "ORDER BY l.created_at",
+            (case_id,),
+        ).fetchall()
+        return [self.get_work_item(row["item_id"]) for row in rows]
+
+    @_synchronized
+    def latest_case_run(self, case_id: str) -> Optional[TestRun]:
+        """一条用例最近一次的执行结果（跨全部测试计划）；从没跑过返回 None。"""
+        row = self._conn.execute(
+            _RUN_SELECT + " WHERE r.case_id = ? ORDER BY r.executed_at DESC, r.rowid DESC LIMIT 1",
+            (case_id,),
+        ).fetchone()
+        return _run_from(row) if row is not None else None
+
+    @_synchronized
+    def save_item_verification(self, item_id: str, **fields) -> ItemVerification:
+        """保存工单的验收命令配置；命令留空即未配置。last_result / last_run_at 只由执行层回填。"""
+        self._check_fields("验收命令", fields, _VERIFICATION_FIELDS)
+        _validate_verification(fields)
+        self.get_work_item(item_id)  # 不存在会抛 NotFoundError
+        current = self._conn.execute(
+            "SELECT * FROM item_verifications WHERE item_id = ?", (item_id,)
+        ).fetchone()
+        data = {
+            "command": fields.get("command", current["command"] if current else ""),
+            "runner": fields.get("runner", current["runner"] if current else ""),
+            "last_result": fields.get("last_result", current["last_result"] if current else ""),
+            "last_run_at": fields.get("last_run_at", current["last_run_at"] if current else ""),
+        }
+        if current is None:
+            self._conn.execute(
+                "INSERT INTO item_verifications (item_id, command, runner, last_result, last_run_at) "
+                "VALUES (?, ?, ?, ?, ?)",
+                (item_id, data["command"], data["runner"], data["last_result"], data["last_run_at"]),
+            )
+        else:
+            self._conn.execute(
+                "UPDATE item_verifications SET command = ?, runner = ?, last_result = ?, "
+                "last_run_at = ? WHERE item_id = ?",
+                (data["command"], data["runner"], data["last_result"], data["last_run_at"], item_id),
+            )
+        return self.get_item_verification(item_id)
+
+    @_synchronized
+    def get_item_verification(self, item_id: str) -> ItemVerification:
+        """读工单的验收命令配置；没配置过时返回空记录（命令为空）。"""
+        if not self._exists("work_items", item_id):
+            raise NotFoundError("工单不存在或已被删除")
+        row = self._conn.execute(
+            "SELECT * FROM item_verifications WHERE item_id = ?", (item_id,)
+        ).fetchone()
+        if row is None:
+            return ItemVerification(item_id=item_id)
+        return _verification_from(row)
+
+    @_synchronized
+    def append_item_run(
+        self, item_id: str, kind: str, snapshot: str = "", result: str = "", elapsed_ms: int = 0
+    ) -> ItemRun:
+        """追加一条只读运行记录（交接包导出 / 验收执行）；记录只能增加，不能改。"""
+        kind = _clean(kind)
+        if kind not in ITEM_RUN_KINDS:
+            raise ValidationError("未知的运行记录类型", field="kind")
+        if not self._exists("work_items", item_id):
+            raise NotFoundError("工单不存在或已被删除")
+        result = _clean(result)
+        if result not in VERIFICATION_RESULTS:
+            raise ValidationError("未知的验收结果", field="result")
+        if isinstance(elapsed_ms, bool) or not isinstance(elapsed_ms, int) or elapsed_ms < 0:
+            raise ValidationError("耗时必须是非负整数", field="elapsed_ms")
+        text = _clean(snapshot)
+        if len(text) > _RUN_SNAPSHOT_MAX:
+            text = text[:_RUN_SNAPSHOT_MAX]
+        run_id = uuid.uuid4().hex
+        now = _now()
+        self._conn.execute(
+            "INSERT INTO item_runs (id, item_id, kind, snapshot, result, elapsed_ms, created_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (run_id, item_id, kind, text, result, elapsed_ms, now),
+        )
+        return ItemRun(
+            id=run_id,
+            item_id=item_id,
+            kind=kind,
+            snapshot=text,
+            result=result,
+            elapsed_ms=elapsed_ms,
+            created_at=now,
+        )
+
+    @_synchronized
+    def list_item_runs(self, item_id: str, limit: int = 50) -> List[ItemRun]:
+        """按时间倒序列出工单的运行记录，只读，不可编辑。"""
+        if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
+            limit = 50
+        rows = self._conn.execute(
+            "SELECT * FROM item_runs WHERE item_id = ? ORDER BY created_at DESC, rowid DESC LIMIT ?",
+            (item_id, limit),
+        ).fetchall()
+        return [_run_from_row(row) for row in rows]
+
+    # ── Todoist 链接 ────────────────────────────────────────
+
+    @_synchronized
+    def todoist_link(self, item_id: str) -> Optional[Dict[str, str]]:
+        """这条工单推过 Todoist 没有；推过就带回任务 id 和当时的工单状态。"""
+        row = self._conn.execute(
+            "SELECT item_id, task_id, synced_at, synced_status FROM todoist_links WHERE item_id = ?",
+            (item_id,),
+        ).fetchone()
+        return dict(row) if row else None
+
+    @_synchronized
+    def todoist_links(self, project_id: Optional[str] = None) -> Dict[str, Dict[str, str]]:
+        """item_id → 链接信息。给了 project_id 就只取这个项目的（前端按项目显示标记用）。"""
+        if project_id:
+            rows = self._conn.execute(
+                "SELECT l.item_id, l.task_id, l.synced_at, l.synced_status "
+                "FROM todoist_links l JOIN work_items w ON w.id = l.item_id "
+                "WHERE w.project_id = ? ORDER BY l.synced_at DESC",
+                (project_id,),
+            )
+        else:
+            rows = self._conn.execute(
+                "SELECT item_id, task_id, synced_at, synced_status FROM todoist_links "
+                "ORDER BY synced_at DESC"
+            )
+        return {row["item_id"]: dict(row) for row in rows}
+
+    @_synchronized
+    def save_todoist_link(self, item_id: str, task_id: str, status: str) -> None:
+        """记下“这条工单就是那个 Todoist 任务”，顺带记推送时的工单状态。"""
+        self._conn.execute(
+            "INSERT OR REPLACE INTO todoist_links (item_id, task_id, synced_at, synced_status) "
+            "VALUES (?, ?, ?, ?)",
+            (item_id, str(task_id), _now(), status),
+        )
+
+    @_synchronized
+    def drop_todoist_link(self, item_id: str) -> None:
+        """Todoist 那边任务没了（404）时丢掉对应关系，下次推送会重新建。"""
+        self._conn.execute("DELETE FROM todoist_links WHERE item_id = ?", (item_id,))
+
+    # ── 设置 ────────────────────────────────────────────────
+
+    @_synchronized
+    def get_settings(self) -> Dict[str, str]:
+        """全部已保存的设置项。
+
+        机密项（``secrets.SECRET_KEYS``）在库里是密文，这里解密成明文给调用方；
+        解不开（换过密钥、密文被改过）就当作没设过——宁可让用户重填一次 token，
+        也不能让整个应用因为一项设置打不开。原因留在 ``secrets.last_error()``。
+        """
+        result: Dict[str, str] = {}
+        for row in self._conn.execute("SELECT key, value FROM settings"):
+            key, value = row["key"], row["value"]
+            if key in secrets.SECRET_KEYS and secrets.is_sealed(value):
+                try:
+                    value = secrets.open_secret(value, self.db_path)
+                except secrets.SecretError:
+                    continue
+            result[key] = value
+        return result
+
+    @_synchronized
+    def set_setting(self, key: str, value: str) -> None:
+        """保存一项设置；空值表示清除（恢复默认）。"""
+        text = _validate_setting(key, value)
+        if text and key in secrets.SECRET_KEYS:
+            text = secrets.seal(text, self.db_path)
+        if text:
+            self._conn.execute(
+                "INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)", (key, text)
+            )
+        else:
+            self._conn.execute("DELETE FROM settings WHERE key = ?", (key,))
+
+    # ── 内部工具 ────────────────────────────────────────────
+
+    def _seed_item_types(self) -> None:
+        """把内置的需求、缺陷写进 item_types；已经存在（哪怕是改过名的）就不动它。"""
+        for item_type in BUILTIN_TYPES:
+            self._conn.execute(
+                "INSERT OR IGNORE INTO item_types (key, name, prefix, detail_title, extra_title, "
+                "todo_label, in_progress_label, done_label, cancelled_label, builtin, position) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)",
+                (
+                    item_type.key,
+                    item_type.name,
+                    item_type.prefix,
+                    item_type.detail_title,
+                    item_type.extra_title,
+                    item_type.todo_label,
+                    item_type.in_progress_label,
+                    item_type.done_label,
+                    item_type.cancelled_label,
+                    item_type.position,
+                ),
+            )
+
+    def _migrate_requirements(self) -> None:
+        """把旧版本的 requirements 表换成 work_items；没有这张表时什么都不做。
+
+        旧库里“需求 / 缺陷”是 kind 列的取值，现在换成 type 指向 item_types 里的一行；
+        kind 之前的更老的库没有这一列，全部按需求处理。表结构变了（多一个外键、唯一约束
+        从“项目 + 类型”变成带类型），SQLite 改不了约束，只能重建：旧表改名 → 建新表 →
+        搬数据 → 删旧表，整体在一个事务里。
+        """
+        row = self._conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'requirements'"
+        ).fetchone()
+        if row is None:
+            return
+        columns = {item["name"] for item in self._conn.execute("PRAGMA table_info(requirements)")}
+        type_expr = "kind" if "kind" in columns else "'requirement'"
+        start_expr = "start_at" if "start_at" in columns else "''"
+        end_expr = "end_at" if "end_at" in columns else "''"
+        # PRAGMA foreign_keys 在事务里不生效，必须在 BEGIN 之前关掉、COMMIT 之后再打开
+        self._conn.execute("PRAGMA foreign_keys = OFF")
+        try:
+            self._conn.execute("BEGIN")
+            self._conn.execute("ALTER TABLE requirements RENAME TO requirements_legacy")
+            self._conn.execute(
+                "INSERT INTO work_items (id, project_id, type, number, title, description, "
+                "outcome, status, priority, start_at, end_at, created_at, updated_at) "
+                f"SELECT id, project_id, {type_expr}, number, title, description, acceptance, "
+                f"status, priority, {start_expr}, {end_expr}, created_at, updated_at "
+                "FROM requirements_legacy"
+            )
+            self._conn.execute("DROP TABLE requirements_legacy")  # 旧索引随旧表一起删掉
+            self._conn.execute("COMMIT")
+        except BaseException:
+            if self._conn.in_transaction:
+                self._conn.execute("ROLLBACK")
+            raise
+        finally:
+            self._conn.execute("PRAGMA foreign_keys = ON")
+
+    def _steps_of(self, case_id: str) -> List[TestStep]:
+        rows = self._conn.execute(
+            "SELECT position, action, expected FROM test_case_steps WHERE case_id = ? ORDER BY position",
+            (case_id,),
+        )
+        return [TestStep(**dict(row)) for row in rows]
+
+    def _steps_for(self, case_ids: List[str]) -> Dict[str, List[TestStep]]:
+        """一次把多条用例的步骤取回来，避免列表页 N+1 查询。"""
+        grouped: Dict[str, List[TestStep]] = {case_id: [] for case_id in case_ids}
+        if not case_ids:
+            return grouped
+        placeholders = ", ".join("?" for _ in case_ids)
+        rows = self._conn.execute(
+            "SELECT case_id, position, action, expected FROM test_case_steps "
+            f"WHERE case_id IN ({placeholders}) ORDER BY case_id, position",
+            case_ids,
+        )
+        for row in rows:
+            grouped[row["case_id"]].append(
+                TestStep(position=row["position"], action=row["action"], expected=row["expected"])
+            )
+        return grouped
+
+    def _write_steps(self, case_id: str, steps: List[Tuple[int, str, str]]) -> None:
+        """整组替换一个用例的步骤。"""
+        self._conn.execute("DELETE FROM test_case_steps WHERE case_id = ?", (case_id,))
+        for position, action, expected in steps:
+            self._conn.execute(
+                "INSERT INTO test_case_steps (id, case_id, position, action, expected) "
+                "VALUES (?, ?, ?, ?, ?)",
+                (uuid.uuid4().hex, case_id, position, action, expected),
+            )
+        self._conn.execute(
+            "UPDATE test_cases SET updated_at = ? WHERE id = ?", (_now(), case_id)
+        )
+
+    def _check_plan_cases(self, project_id: str, case_ids) -> List[str]:
+        """校验并去重一组用例 id，返回按给定顺序排好的清单（都必须在同一个项目里）。"""
+        if case_ids is None:
+            return []
+        if not isinstance(case_ids, (list, tuple)):
+            raise ValidationError("用例清单格式不正确", field="case_ids")
+        wanted: List[str] = []
+        for case_id in case_ids:
+            value = _clean(case_id)
+            if value and value not in wanted:
+                wanted.append(value)
+        for case_id in wanted:
+            row = self._conn.execute(
+                "SELECT project_id FROM test_cases WHERE id = ?", (case_id,)
+            ).fetchone()
+            if row is None:
+                raise NotFoundError("有用例不存在或已被删除")
+            if row["project_id"] != project_id:
+                raise ValidationError("只能挑同一个项目里的用例", field="case_ids")
+        return wanted
+
+    def _sync_plan_cases(self, plan_id: str, project_id: str, case_ids) -> None:
+        """把计划里的用例对齐到给定的这一组：多的删掉、少的补进来，留下的保留结果。"""
+        wanted = self._check_plan_cases(project_id, case_ids)
+        existing = {
+            row["case_id"]
+            for row in self._conn.execute(
+                "SELECT case_id FROM test_runs WHERE plan_id = ?", (plan_id,)
+            )
+        }
+        keep = set(wanted)
+        for case_id in existing - keep:
+            self._conn.execute(
+                "DELETE FROM test_runs WHERE plan_id = ? AND case_id = ?", (plan_id, case_id)
+            )
+        for case_id in wanted:
+            if case_id in existing:
+                continue
+            self._conn.execute(
+                "INSERT INTO test_runs (id, plan_id, case_id, result, note, executed_at) "
+                "VALUES (?, ?, ?, 'untested', '', '')",
+                (uuid.uuid4().hex, plan_id, case_id),
+            )
+
+    def _check_type(self, key: str) -> None:
+        if not self._exists("item_types", key, key="key"):
+            raise ValidationError(f"未知的工单类型：{key!r}", field="type")
+
+    def _prefix_taken(self, prefix: str, ignore: str = "") -> bool:
+        row = self._conn.execute(
+            "SELECT 1 FROM item_types WHERE prefix = ? AND key != ?", (prefix, ignore)
+        ).fetchone()
+        return row is not None
+
+    def _check_prefix_free(self, prefix: str, ignore: str = "") -> None:
+        if self._prefix_taken(prefix, ignore):
+            raise ValidationError(f"编号前缀 {prefix} 已经被别的类型用了", field="prefix")
+
+    def _free_prefix(self, name: str) -> str:
+        """按名称挑一个没被占用的编号前缀：英文名取前几个字母，中文名用 T1、T2……"""
+        letters = "".join(char for char in name.upper() if char.isascii() and char.isalnum())[:4]
+        candidates = ([letters] if letters else []) + [f"T{n}" for n in range(1, 100)]
+        for candidate in candidates:
+            if not self._prefix_taken(candidate):
+                return candidate
+        raise ValidationError("没有可用的编号前缀了，请自己指定一个", field="prefix")
+
+    @staticmethod
+    def _check_fields(label: str, fields: Dict[str, object], allowed: tuple) -> None:
+        unknown = sorted(set(fields) - set(allowed))
+        if unknown:
+            # 传错字段名是程序 bug，而不是用户输入问题，所以抛普通 ValueError
+            raise ValueError(f"{label}不支持修改的字段：{', '.join(unknown)}")
+
+    def _exists(self, table: str, row_id: str, key: str = "id") -> bool:
+        return (
+            self._conn.execute(
+                f"SELECT 1 FROM {table} WHERE {key} = ?", (row_id,)
+            ).fetchone()
+            is not None
+        )
+
+    def _apply(
+        self,
+        table: str,
+        row_id: str,
+        label: str,
+        changes: Dict[str, object],
+        *,
+        touch: bool = True,
+        key: str = "id",
+    ) -> None:
+        if not changes:
+            return
+        assignments = ", ".join(f"{field} = ?" for field in changes)
+        params = list(changes.values())
+        if touch:  # item_types 没有 updated_at，改它的时候不碰时间戳
+            assignments += ", updated_at = ?"
+            params.append(_now())
+        params.append(row_id)
+        try:
+            cursor = self._conn.execute(
+                f"UPDATE {table} SET {assignments} WHERE {key} = ?", params
+            )
+        except sqlite3.IntegrityError as exc:
+            raise DuplicateNameError(f"名称已存在：{changes.get('name')}") from exc
+        if cursor.rowcount == 0:
+            raise NotFoundError(f"{label}不存在或已被删除")
+
+    def _delete(self, table: str, row_id: str, label: str, key: str = "id") -> None:
+        cursor = self._conn.execute(f"DELETE FROM {table} WHERE {key} = ?", (row_id,))
+        if cursor.rowcount == 0:
+            raise NotFoundError(f"{label}不存在或已被删除")

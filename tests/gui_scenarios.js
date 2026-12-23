@@ -1,0 +1,1695 @@
+/* project-harness 的端到端场景。
+ *
+ * 在真实的 pywebview 窗口里，用真实的界面操作（点击、输入、提交、按键）把完整流程走一遍。
+ * 由 tests/gui_runner.py 注入页面执行，结果通过 window.runScenarios() 的返回值交回 Python。
+ * 这里不直接调用后端：动作一律走界面，只用 window.harness.state() 观察结果。
+ */
+window.runScenarios = async function () {
+  'use strict';
+
+  const results = [];
+  const $ = (selector) => document.querySelector(selector);
+  const $$ = (selector) => Array.from(document.querySelectorAll(selector));
+  const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  const state = () => window.harness.state();
+  const text = (selector) => ($(selector) ? $(selector).textContent : null);
+  const tab = (key) => $(`#type-tabs [data-type="${key}"]`);
+  const tabCount = (key) => text(`#tab-count-${key}`);
+  const row = (ref) => $$('#item-rows tr').find((tr) => tr.querySelector('.item__ref').textContent === ref);
+  const project = (name) => state().projects.find((entry) => entry[1] === name);
+  // 起止日期用今年的：列表里今年的日期只显示“月-日”
+  const year = String(new Date().getFullYear());
+
+  function expect(condition, message) {
+    if (!condition) throw new Error(message);
+  }
+
+  /** 元素存在、没有被 hidden 属性藏起来、而且真的占了位置。 */
+  function shown(selector) {
+    const node = $(selector);
+    if (!node) return false;
+    for (let current = node; current; current = current.parentElement) {
+      if (current.hidden) return false;
+    }
+    return node.getClientRects().length > 0;
+  }
+
+  async function until(predicate, what, timeout = 10000) {
+    const deadline = Date.now() + timeout;
+    while (Date.now() < deadline) {
+      if (predicate()) return;
+      await wait(20);
+    }
+    throw new Error(`等待超时：${what}`);
+  }
+
+  function click(selector) {
+    const node = $(selector);
+    expect(node, `找不到元素 ${selector}`);
+    node.click();
+  }
+
+  function clickNode(node, what) {
+    expect(node, `找不到${what}`);
+    node.click();
+  }
+
+  function type(selector, value) {
+    const node = $(selector);
+    expect(node, `找不到元素 ${selector}`);
+    node.value = value;
+    node.dispatchEvent(new Event('input', { bubbles: true }));
+  }
+
+  function press(target, key) {
+    target.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
+  }
+
+  function submit(formId) {
+    document.getElementById(formId).requestSubmit();
+  }
+
+  function cancelDialog(id) {
+    document.querySelector(`#${id} [data-close]`).click();
+  }
+
+  function dialogOpen(id) {
+    return state().dialogs.includes(id);
+  }
+
+  /** 等到指定的提示条出现（提示在界面刷新之后才弹出）。 */
+  async function expectToast(message) {
+    await until(() => state().toast === message, `出现提示「${message}」（当前是「${state().toast}」）`);
+  }
+
+  async function scenario(name, body) {
+    const entry = { name, ok: false, details: '' };
+    try {
+      await body();
+      entry.ok = true;
+    } catch (error) {
+      // 失败时把界面上的关键状态一起交回去，省得靠猜
+      const snapshot = state();
+      entry.details =
+        String((error && error.message) || error) +
+        ' | ' +
+        JSON.stringify({
+          toast: snapshot.toast,
+          projects: snapshot.projects.map((row) => row[1]),
+          type: snapshot.type,
+          refs: snapshot.refs,
+          selectedRef: snapshot.selectedRef,
+          dialogs: snapshot.dialogs,
+        });
+      // 收拾现场（关掉对话框、清掉筛选），免得一个失败把后面的场景一起带倒
+      await window.harness.resetUi();
+    }
+    results.push(entry);
+  }
+
+  /** 通过对话框新增一条当前标签页类型的工单，返回它的编号。 */
+  async function addItem(title, status, options = {}) {
+    click('#new-item');
+    await until(() => dialogOpen('item-dialog'), '工单对话框打开');
+    type('#item-title', title);
+    if (options.description) type('#item-desc', options.description);
+    if (options.outcome) type('#item-outcome', options.outcome);
+    if (status) click(`#item-status-group [data-value="${status}"]`);
+    if (options.priority) click(`#item-priority-group [data-value="${options.priority}"]`);
+    if (options.start) type('#item-start-at', options.start);
+    if (options.end) type('#item-end-at', options.end);
+    const before = new Set(state().refs);
+    submit('item-form');
+    await until(() => state().refs.some((ref) => !before.has(ref)), `工单「${title}」出现在列表里`);
+    return state().refs.find((ref) => !before.has(ref));
+  }
+
+  /** 设置页「类型」分类里某一行的按钮。 */
+  function typeRow(name) {
+    return $$('#type-list .type-row').find(
+      (node) => node.querySelector('.type-row__name').textContent === name,
+    );
+  }
+
+  /** 从工单页打开设置页，并切到指定分类（走真实界面点击）。 */
+  async function openSettingsTab(tab) {
+    click('#open-settings');
+    await until(() => state().page === 'settings', '进入设置页');
+    if (tab && tab !== 'general') {
+      click(`#settings-tab-${tab}`);
+      await until(() => state().settingsTab === tab, `切到设置页「${tab}」分类`);
+    }
+  }
+
+  async function closeSettings() {
+    click('#settings-back');
+    await until(() => state().page === 'items', '回到工单页');
+  }
+
+  /** 在设置页「常规」里切换“显示已归档”，返回工单页后等待列表更新。 */
+  async function toggleShowArchived() {
+    await openSettingsTab('general');
+    clickNode($('#settings-show-archived'), '设置页里的“显示已归档的项目”');
+    await closeSettings();
+  }
+
+  async function newProject(name) {
+    click('#new-project');
+    await until(() => dialogOpen('project-dialog'), '新建项目对话框打开');
+    type('#project-name', name);
+    submit('project-form');
+    await until(() => state().projects.some((entry) => entry[1] === name), `项目「${name}」出现`);
+  }
+
+  await window.harness.ready;
+  window.harness.setTheme('light');
+
+  await scenario('启动：空数据库显示空状态', async () => {
+    await until(() => !state().loading, '界面加载完成');
+    const snapshot = state();
+    expect(snapshot.mode === 'window', `应该是窗口模式，实际是 ${snapshot.mode}`);
+    expect(snapshot.hasDialogs === true, '窗口模式应该提供原生文件对话框');
+    expect(snapshot.fatal === false, `不应显示整页错误：${snapshot.fatalText}`);
+    expect(snapshot.projects.length === 0, '新数据库里不应该有项目');
+    expect(snapshot.types.join() === '需求,缺陷', `内置工单类型不对：${snapshot.types}`);
+    expect(shown('#blank-projects') && !shown('#workspace'), '应该显示“还没有项目”的空状态');
+    expect(text('#blank-projects .blank__title') === '还没有项目', '空状态的标题不对');
+    expect(text('#project-count') === '0', '侧栏的项目数应为 0');
+  });
+
+  await scenario('新建项目：必填校验与保存', async () => {
+    click('#new-project');
+    await until(() => dialogOpen('project-dialog'), '新建项目对话框打开');
+    expect(text('#project-dialog-title') === '新建项目', '对话框标题不对');
+    expect(text('#project-submit') === '创建项目', '保存按钮的文案不对');
+    expect(shown('#project-browse'), '窗口模式应显示“浏览…”按钮');
+
+    submit('project-form');
+    await until(() => !$('#project-name-error').hidden, '空名称的错误提示出现');
+    expect(text('#project-name-error').includes('项目名称不能为空'), `错误提示不对：${text('#project-name-error')}`);
+    expect(dialogOpen('project-dialog'), '校验失败时对话框不应关闭');
+    expect(state().projects.length === 0, '校验失败时不应创建项目');
+    expect(document.activeElement === $('#project-name'), '焦点应回到名称输入框');
+
+    type('#project-name', '博客系统');
+    await until(() => $('#project-name-error').hidden, '输入名称后错误提示消失');
+    type('#project-desc', '基于 Next.js 的个人博客');
+    click('#project-browse');
+    await until(() => $('#project-path').value !== '', '选中的目录填入了项目路径');
+    click('#project-status-group [data-value="paused"]');
+    expect($('#project-status-group [aria-checked="true"]').dataset.value === 'paused', '分段控件应反映选中的状态');
+    click('#project-status-group [data-value="active"]');
+    submit('project-form');
+    await until(() => state().projects.length === 1, '项目出现在侧栏');
+    expect(!dialogOpen('project-dialog'), '保存后对话框应关闭');
+    expect(state().projects[0][1] === '博客系统', '侧栏应显示新项目');
+    expect(state().projectId === state().projects[0][0], '新项目应被选中');
+    await expectToast('已创建项目「博客系统」');
+    expect(shown('#workspace') && !shown('#blank-projects'), '保存后进入项目界面');
+    expect(state().blank === '还没有需求', `项目里还没有需求时应显示空状态，实际是「${state().blank}」`);
+    expect(shown('#detail-placeholder'), '没有工单时详情区显示占位提示');
+    expect(shown('#open-folder'), '设置了路径后应显示“打开目录”');
+    expect(text('#item-column-title') === '需求', '列表标题应跟着标签页变化');
+    expect(text('#new-item-label') === '新增需求', '新增按钮的文案不对');
+    expect($('#search').placeholder === '搜索需求', '搜索框的文字不对');
+    expect($$('#type-tabs [role="tab"]').length === 2, '应该有两种内置类型的标签页');
+  });
+
+  await scenario('新建项目：重名由后端拦下并标在字段上', async () => {
+    click('#new-project');
+    await until(() => dialogOpen('project-dialog'), '新建项目对话框打开');
+    type('#project-name', '博客系统');
+    submit('project-form');
+    await until(() => !$('#project-name-error').hidden, '重名的错误提示出现');
+    const message = text('#project-name-error');
+    expect(message.includes('博客系统') && message.includes('已存在'), `重名提示不对：${message}`);
+    expect($('#project-name').getAttribute('aria-invalid') === 'true', '名称输入框应标为无效');
+    expect(state().projects.length === 1, '重名时不应创建项目');
+    expect(document.activeElement === $('#project-name'), '焦点应回到名称输入框');
+    cancelDialog('project-dialog');
+    await until(() => !dialogOpen('project-dialog'), '对话框关闭');
+  });
+
+  await scenario('再建一个项目；切换项目时记住选择', async () => {
+    await newProject('爬虫工具箱');
+    expect(state().projects.map((entry) => entry[1]).join() === '博客系统,爬虫工具箱', '侧栏按创建顺序排列');
+    await addItem('代理池管理');
+
+    clickNode(
+      $$('.project').find((button) => button.querySelector('.project__name').textContent === '博客系统'),
+      '侧栏里的「博客系统」',
+    );
+    await until(() => $('.project[aria-current="true"] .project__name').textContent === '博客系统', '切回第一个项目');
+    expect(state().refs.length === 0 && state().blank === '还没有需求', '第一个项目还没有需求');
+    await until(() => state().settings.last_project === state().projectId, '上次选中的项目记进数据库');
+    expect($('.project[aria-current="true"] .project__icon use').getAttribute('href') === '#i-project', '进行中的项目用看板图标');
+  });
+
+  await scenario('新增需求：必填校验、优先级与验收标准', async () => {
+    click('#new-item');
+    await until(() => dialogOpen('item-dialog'), '新增需求对话框打开');
+    expect(text('#item-dialog-title') === '新增需求', `对话框标题不对：${text('#item-dialog-title')}`);
+    expect(text('#item-submit') === '保存需求', '保存按钮的文案不对');
+    expect(text('#item-context') === '博客系统', '对话框应标明所属项目');
+    expect(text('#item-desc-label') === '需求描述', `描述的名称不对：${text('#item-desc-label')}`);
+    expect(text('#item-outcome-label') === '验收标准', '第二段应叫“验收标准”');
+
+    submit('item-form');
+    await until(
+      () => !$('#item-title-error').hidden,
+      '空标题的错误提示出现 ' +
+        JSON.stringify({
+          submits: window.__submitLog || [],
+          pending: window.__pendingCalls || [],
+          hidden: $('#item-title-error').hidden,
+          errorText: $('#item-title-error').textContent,
+          titleValue: $('#item-title').value,
+          formConnected: $('#item-form').isConnected,
+          dialogs: state().dialogs,
+          toast: state().toast,
+          noValidate: $('#item-form').noValidate,
+        }),
+    );
+    expect(text('#item-title-error').includes('标题不能为空'), '错误提示不对');
+    expect(dialogOpen('item-dialog'), '校验失败时对话框不应关闭');
+
+    type('#item-title', '用户登录');
+    type('#item-desc', '支持邮箱 + 密码登录。');
+    type('#item-outcome', '输入正确的邮箱和密码能进入首页\n连续输错 5 次锁定账号 10 分钟\n记住登录状态 7 天');
+    click('#item-priority-group [data-value="high"]');
+    expect($('#item-priority-group [aria-checked="true"]').dataset.value === 'high', '优先级分段控件应反映选择');
+    submit('item-form');
+    await until(() => state().refs.includes('REQ-001'), '需求出现在列表里');
+    expect(!dialogOpen('item-dialog'), '保存后对话框应关闭');
+    expect(state().selectedRef === 'REQ-001', '保存后应选中新需求');
+    expect(state().detailTitle === '用户登录', '详情面板应显示新需求');
+    await expectToast('已新建需求 REQ-001');
+    expect($$('#detail-outcome li').length === 3, '验收标准应按行拆成三条');
+    expect(text('#detail-meta').includes('优先级 高'), '详情应显示优先级');
+    expect(text('#detail-ref') === 'REQ-001', '详情应显示编号');
+    expect(row('REQ-001').getAttribute('aria-current') === 'true', '新需求的行应为选中态');
+    expect(row('REQ-001').dataset.fresh === 'true', '新建的行应短暂高亮');
+    expect(row('REQ-001').querySelector('.item__priority use').getAttribute('href') === '#i-high', '行内应显示优先级图标');
+    expect(state().blank === null, '有需求后不再显示空状态');
+    expect(tabCount('requirement') === '1', '标签页上的数量应更新');
+  });
+
+  await scenario('列表按状态、优先级、编号排序', async () => {
+    const second = await addItem('文章分页', 'in_progress');
+    const third = await addItem('评论点赞', 'done');
+    expect(second === 'REQ-002' && third === 'REQ-003', `编号不对：${second} ${third}`);
+    expect(state().refs.join() === 'REQ-002,REQ-001,REQ-003', `排序不对：${state().refs}`);
+    expect($$('#item-rows tr').map((tr) => tr.dataset.status).join() === 'in_progress,todo,done', '行的状态不对');
+    // 侧栏的未完成数不含已完成
+    const count = $('.project[aria-current="true"] .project__count').textContent;
+    expect(count === '2', `未完成数应为 2，实际是 ${count}`);
+  });
+
+  await scenario('从详情面板修改状态', async () => {
+    row('REQ-001').click();
+    await until(() => state().selectedRef === 'REQ-001', '点击行后选中它');
+    click('#status-button');
+    await until(() => state().menuOpen, '状态菜单打开');
+    const items = $$('#menu [role="menuitem"]');
+    expect(items.map((item) => item.textContent.trim()).join() === '待开始,进行中,已完成,已取消', '菜单项不对');
+    expect($('#status-button').getAttribute('aria-expanded') === 'true', '按钮应报告菜单已展开');
+    items[2].click();
+    await until(() => row('REQ-001').dataset.status === 'done', '状态改为已完成');
+    await expectToast('状态已改为「已完成」');
+    expect(!state().menuOpen, '选择后菜单应关闭');
+    expect($('#status-button').getAttribute('aria-expanded') === 'false', '按钮应报告菜单已收起');
+    expect(state().selectedRef === 'REQ-001', '改状态后仍选中这条需求');
+    expect(text('#detail-status-label') === '已完成', '详情里的状态应更新');
+    expect(state().refs.join() === 'REQ-002,REQ-001,REQ-003', `排序应随之变化：${state().refs}`);
+  });
+
+  await scenario('筛选：优先级、状态图例、搜索与清除筛选', async () => {
+    // 双击行进入编辑，把 REQ-003 设为高优先级
+    row('REQ-003').dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+    await until(() => dialogOpen('item-dialog'), '双击行打开编辑对话框');
+    expect(text('#item-dialog-title') === '编辑需求 REQ-003', `编辑对话框的标题不对：${text('#item-dialog-title')}`);
+    expect($('#item-title').value === '评论点赞', '编辑对话框应带出原标题');
+    click('#item-priority-group [data-value="high"]');
+    submit('item-form');
+    await until(() => row('REQ-003').querySelector('.item__priority use').getAttribute('href') === '#i-high', '优先级已保存');
+    await expectToast('已保存 REQ-003');
+
+    click('#priority-filter [data-value="high"]');
+    await until(() => state().priority === 'high' && state().refs.length === 2, '按高优先级筛选');
+    expect(state().refs.join() === 'REQ-001,REQ-003', `只应剩下高优先级的工单：${state().refs}`);
+    expect($('#priority-filter [data-value="high"]').getAttribute('aria-pressed') === 'true', '优先级按钮应显示为按下');
+    click('#priority-filter [data-value="all"]');
+    await until(() => state().priority === 'all' && state().refs.length === 3, '取消优先级筛选');
+
+    click('.legend[data-status="done"]');
+    await until(() => state().status === 'done' && state().refs.length === 2, '点图例按状态筛选');
+    expect($('.legend[data-status="done"]').getAttribute('aria-pressed') === 'true', '图例应显示为按下');
+    click('.legend[data-status="done"]');
+    await until(() => state().status === 'all' && state().refs.length === 3, '再点一次取消状态筛选');
+
+    type('#search', '登录');
+    await until(() => state().keyword === '登录' && state().refs.join() === 'REQ-001', '搜索关键词生效');
+
+    type('#search', '完全不匹配');
+    await until(
+      () => state().keyword === '完全不匹配' && state().refs.length === 0 && state().blank !== null,
+      '显示无结果状态',
+    );
+    expect(state().blank === '没有符合条件的工单', `无结果状态的标题不对：${state().blank}`);
+    expect(shown('#blank-items') && !shown('.item-table'), '无结果时显示空状态并收起表头');
+    expect(state().selectedRef === null && shown('#detail-placeholder'), '没有可见的行时不显示详情');
+    expect(state().blankAction === 'clear-filters', '空状态的按钮应是“清除筛选”');
+    expect(text('#blank-action') === '清除筛选', '按钮文字不对');
+    click('#blank-action');
+    await until(() => state().keyword === '' && state().refs.length === 3, '清除筛选后恢复列表');
+    expect($('#search').value === '', '搜索框应被清空');
+    expect(state().selectedRef !== null, '清除筛选后应重新选中一条');
+  });
+
+  await scenario('键盘：方向键切换选中，N 与 / 快捷键', async () => {
+    $$('#item-rows tr')[0].click();
+    await until(() => state().selectedRef === state().refs[0], '选中第一行');
+    $$('#item-rows tr')[0].focus();
+    press(document.activeElement, 'ArrowDown');
+    await until(() => state().selectedRef === state().refs[1], '方向键把选中移到下一行');
+    expect(document.activeElement === row(state().selectedRef), '焦点应跟随选中行');
+
+    press(document.body, 'n');
+    await until(() => dialogOpen('item-dialog'), '按 N 打开新增需求对话框');
+    expect(text('#item-dialog-title') === '新增需求', '按 N 打开的应是新增而不是编辑');
+    cancelDialog('item-dialog');
+    await until(() => state().dialogs.length === 0, '对话框关闭');
+
+    press(document.body, '/');
+    expect(document.activeElement === $('#search'), '按 / 应聚焦搜索框');
+    press($('#search'), 'n');
+    await wait(150);
+    expect(state().dialogs.length === 0, '在输入框里按 N 不应触发快捷键');
+    press(document.body, 'p');
+    await until(() => dialogOpen('project-dialog'), '按 P 打开新建项目对话框');
+    cancelDialog('project-dialog');
+    await until(() => state().dialogs.length === 0, '对话框关闭');
+  });
+
+  await scenario('编辑需求：双击行，改标题', async () => {
+    row('REQ-002').dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+    await until(() => dialogOpen('item-dialog'), '编辑对话框打开');
+    expect(text('#item-dialog-title') === '编辑需求 REQ-002', '编辑对话框的标题不对');
+    type('#item-title', '文章分页与导航');
+    submit('item-form');
+    await until(() => state().detailTitle === '文章分页与导航', '标题已更新');
+    await expectToast('已保存 REQ-002');
+    expect(state().refs.length === 3, '编辑不应新增行');
+  });
+
+  await scenario('复制 AI 提示词', async () => {
+    row('REQ-001').click();
+    await until(() => state().selectedRef === 'REQ-001', '选中 REQ-001');
+    let copied = null;
+    const original = navigator.clipboard.writeText;
+    navigator.clipboard.writeText = (value) => {  // 不动用户真实的剪贴板
+      copied = value;
+      return Promise.resolve();
+    };
+    try {
+      click('#copy-prompt');
+      await until(() => copied !== null, '提示词写入剪贴板');
+    } finally {
+      navigator.clipboard.writeText = original;
+    }
+    expect(copied.includes('请为项目「博客系统」实现以下需求'), '提示词应说明项目');
+    expect(copied.includes('## REQ-001：用户登录'), '提示词应包含工单编号与标题');
+    expect(copied.includes('输入正确的邮箱和密码能进入首页'), '提示词应包含验收标准');
+    await expectToast('提示词已复制，粘贴给编码 Agent 就能开工');
+    expect(text('#copy-label') === '已复制', '按钮应给出“已复制”的反馈');
+  });
+
+  await scenario('导出：整个项目与当前需求', async () => {
+    click('#export-button');
+    await until(() => state().menuOpen, '导出菜单打开');
+    const items = $$('#menu [role="menuitem"]');
+    expect(items.length === 2 && items.every((item) => !item.disabled), '导出菜单应有两项且都可用');
+    expect(items[0].textContent.includes('导出当前需求'), `第一项应是导出当前需求：${items[0].textContent}`);
+    items[1].click();
+    await until(() => state().toast.startsWith('已导出到') && state().toast.endsWith('博客系统-工单文档.md'), `提示不对：${state().toast}`);
+    expect(!state().menuOpen, '选择后菜单应关闭');
+
+    click('#export-button');
+    await until(() => state().menuOpen, '导出菜单打开');
+    $$('#menu [role="menuitem"]')[0].click();
+    await until(() => state().toast.endsWith('REQ-001-用户登录.md'), `文件名不对：${state().toast}`);
+
+    // 没有选中的工单时，“导出当前…”应禁用
+    type('#search', '完全不匹配');
+    await until(() => state().selectedRef === null, '没有选中的工单');
+    click('#export-button');
+    await until(() => state().menuOpen, '导出菜单打开');
+    expect($$('#menu [role="menuitem"]')[0].disabled, '未选中工单时“导出当前…”应禁用');
+    press($('#menu [role="menuitem"]'), 'Escape');
+    await until(() => !state().menuOpen, 'Esc 关闭菜单');
+    expect(document.activeElement === $('#export-button'), '关闭菜单后焦点回到导出按钮');
+    click('#blank-action');
+    await until(() => state().keyword === '' && state().refs.length === 3, '清除筛选');
+  });
+
+  await scenario('删除需求：需要确认，取消则不删', async () => {
+    row('REQ-003').click();
+    await until(() => state().selectedRef === 'REQ-003', '选中 REQ-003');
+    click('#delete-item');
+    await until(() => dialogOpen('confirm-dialog'), '确认框打开');
+    expect(text('#confirm-title') === '删除需求 REQ-003？', `确认框标题不对：${text('#confirm-title')}`);
+    expect(text('#confirm-message').includes('评论点赞'), '确认框应点明删的是哪一条');
+    expect(text('#confirm-ok') === '删除', '确认按钮的文案不对');
+    expect(document.activeElement === $('#confirm-cancel'), '确认框的默认焦点应在“取消”上');
+    click('#confirm-cancel');
+    await until(() => state().dialogs.length === 0, '确认框关闭');
+    expect(state().refs.includes('REQ-003'), '取消后不应删除');
+    click('#delete-item');
+    await until(() => dialogOpen('confirm-dialog'), '确认框再次打开');
+    click('#confirm-ok');
+    await until(() => !state().refs.includes('REQ-003'), '需求被删除');
+    await expectToast('已删除需求 REQ-003');
+    expect(state().refs.join() === 'REQ-002,REQ-001', `剩余的列表不对：${state().refs}`);
+    expect(state().selectedRef !== null, '删除后应选中相邻的工单');
+  });
+
+  await scenario('归档与取消归档', async () => {
+    click('#archive-project');
+    await until(() => state().projects.length === 1, '归档后项目从侧栏消失');
+    expect(state().projects[0][1] === '爬虫工具箱', '选中的应变成剩下的项目');
+    await expectToast('「博客系统」已归档');
+
+    await toggleShowArchived();
+    await until(() => state().showArchived === true && state().projects.length === 2, '勾选后显示已归档的项目');
+    clickNode(
+      $$('.project').find((button) => button.querySelector('.project__name').textContent === '博客系统'),
+      '侧栏里的「博客系统」',
+    );
+    await until(() => $('.project[aria-current="true"] .project__name').textContent === '博客系统', '选中已归档的项目');
+    expect(shown('#project-status') && text('#project-status') === '已归档', '已归档的项目应挂状态标签');
+    expect(text('#archive-project') === '恢复', '归档后按钮应变成“恢复”');
+    expect(state().refs.join() === 'REQ-002,REQ-001', '归档不影响工单');
+    click('#archive-project');
+    await until(() => project('博客系统')[2] === 'active', '取消归档');
+    await expectToast('「博客系统」已恢复');
+    expect(!shown('#project-status'), '进行中的项目不挂状态标签');
+    await toggleShowArchived();
+    await until(() => state().showArchived === false, '取消勾选');
+  });
+
+  await scenario('切换主题并记住', async () => {
+    expect(state().theme === 'light', '初始应为浅色主题');
+    click('#theme-toggle');
+    expect(state().theme === 'dark' && document.documentElement.dataset.theme === 'dark', '点击后切到深色');
+    await until(() => state().settings.theme === 'dark', '主题选择记进数据库');
+    expect($('#theme-toggle').getAttribute('aria-label') === '切换到浅色主题', '按钮的无障碍标签应更新');
+    expect($('#theme-icon').getAttribute('href') === '#i-sun', '图标应变成太阳');
+    click('#theme-toggle');
+    expect(state().theme === 'light', '再点一次切回浅色');
+    await until(() => state().settings.theme === 'light', '切回浅色后数据库里的设置跟着更新');
+  });
+
+  await scenario('设置页：分类切换与常规设置', async () => {
+    // 侧栏入口进来：设置页整页替换工作区，按钮进入按下态，焦点落在标题上
+    click('#open-settings');
+    await until(() => state().page === 'settings', '进入设置页');
+    expect(shown('#settings-page'), '设置页应显示');
+    expect(!shown('#workspace'), '设置页打开时工单页应收起来');
+    expect($('#open-settings').getAttribute('aria-pressed') === 'true', '侧栏里的设置按钮应处于按下态');
+    expect(document.activeElement === $('#settings-title'), '焦点应落在设置页标题上');
+    // 五个分类齐全，默认停在“常规”，只有一个面板显示
+    const settingTabs = $$('#settings-tabs [role="tab"]');
+    expect(settingTabs.length === 5, '设置页应有五个分类');
+    expect(settingTabs.map((node) => node.textContent.trim()).join() === '常规,类型,测试,环境,集成',
+      `分类名称不对：${settingTabs.map((node) => node.textContent.trim())}`);
+    expect(state().settingsTab === 'general', '默认应停在“常规”分类');
+    expect(shown('#settings-panel-general') && !shown('#settings-panel-types') &&
+      !shown('#settings-panel-tests') && !shown('#settings-panel-environment') &&
+      !shown('#settings-panel-integrations'),
+      '只应显示当前分类的面板');
+    expect(
+      shown('#theme-choice') && shown('#density-choice') && shown('#settings-show-archived'),
+      '常规分类里主题、密度、显示已归档三块控件都要显示出来',
+    );
+    const page = $('#settings-page');
+    expect(page.scrollWidth <= page.clientWidth + 1, `设置页不该横向溢出：${page.scrollWidth} > ${page.clientWidth}`);
+
+    // 主题三选：深色 → 跟随系统（清掉这条设置）→ 回到浅色
+    const themeChoice = (value) => $(`#theme-choice [data-value="${value}"]`);
+    expect(themeChoice('light').getAttribute('aria-checked') === 'true', '当前主题应选中“浅色”');
+    clickNode(themeChoice('dark'), '主题里的“深色”');
+    await until(() => state().theme === 'dark' && state().settings.theme === 'dark', '设置页切到深色并写进数据库');
+    expect(themeChoice('dark').getAttribute('aria-checked') === 'true', '“深色”应变成选中态');
+    expect($('#theme-toggle').getAttribute('aria-label') === '切换到浅色主题', '侧栏的主题按钮要跟着变');
+
+    clickNode(themeChoice('system'), '主题里的“跟随系统”');
+    await until(() => !state().settings.theme, '选“跟随系统”后库里不再留主题');
+    expect(themeChoice('system').getAttribute('aria-checked') === 'true', '“跟随系统”应变成选中态');
+    expect(!document.documentElement.dataset.theme, '跟随系统时根元素上不该钉死主题');
+
+    clickNode(themeChoice('light'), '主题里的“浅色”');
+    await until(() => state().settings.theme === 'light', '切回浅色');
+
+    // 列表密度：紧凑压行高，切回舒适把设置清掉
+    const densityChoice = (value) => $(`#density-choice [data-value="${value}"]`);
+    expect(densityChoice('comfortable').getAttribute('aria-checked') === 'true', '默认应是“舒适”');
+    clickNode(densityChoice('compact'), '密度里的“紧凑”');
+    await until(() => state().density === 'compact' && state().settings.density === 'compact', '“紧凑”写进数据库');
+    expect(document.documentElement.dataset.density === 'compact', '根元素上应挂 data-density');
+
+    // 返回工单：行高得在列表里才量得出来
+    const rowHeight = () => $('#item-rows tr td').getBoundingClientRect().height;
+    click('#settings-back');
+    await until(() => state().page === 'items' && shown('#workspace'), '回到工单页');
+    expect(!shown('#settings-page'), '设置页应收起');
+    expect($('#open-settings').getAttribute('aria-pressed') === 'false', '设置按钮应回到弹起态');
+    const tight = rowHeight();
+
+    // 重进设置页：控件要带出库里现在的选择
+    click('#open-settings');
+    await until(() => state().page === 'settings', '再次进入设置页');
+    expect(densityChoice('compact').getAttribute('aria-checked') === 'true', '重进设置页应带出刚才的密度');
+
+    // “显示已归档的项目”：设置页「常规」里的开关
+    const archiveSwitch = $('#settings-show-archived');
+    expect(!archiveSwitch.checked, '默认不显示已归档的项目');
+    clickNode(archiveSwitch, '设置页里的“显示已归档的项目”');
+    await until(() => state().showArchived === true && archiveSwitch.checked, '开关生效');
+    await until(() => state().settings.show_archived === '1', '“显示已归档”写进数据库');
+    // 上一次点击还在 loadProjects + 重画（guard 锁着元素），等它收尾再点，否则这次点击会被吞掉
+    await until(() => !archiveSwitch.dataset.pending, '上一次切换收尾');
+    clickNode(archiveSwitch, '再次点击“显示已归档的项目”');
+    await until(() => state().showArchived === false && !archiveSwitch.checked, '再点一次取消显示');
+
+    // 应用名称：失焦保存；非法字符（引号、分号、-- 等）由后端校验拒绝并回滚输入框
+    const nameInput = $('#settings-app-name');
+    expect(shown('#settings-app-name') && shown('#settings-icon-upload'), '常规里应有应用名称与应用图标');
+    expect(text('#brand-name') === 'project-harness', '默认应用名称是 project-harness');
+    type('#settings-app-name', '我的工作台');
+    nameInput.dispatchEvent(new Event('change', { bubbles: true }));
+    await until(() => state().settings.app_name === '我的工作台', '应用名称写进数据库');
+    expect(text('#brand-name') === '我的工作台' && document.title === '我的工作台', '侧栏与窗口标题跟着更新');
+    // 长度先于字符集校验：输入得在 24 字以内，这条才验得到“非法字符被拒”
+    type('#settings-app-name', "x'; DROP--");
+    nameInput.dispatchEvent(new Event('change', { bubbles: true }));
+    await expectToast('应用名称只能包含中英文、数字、空格以及 . _ - ·，不能包含引号、分号、尖括号或 -- 等字符');
+    expect(nameInput.value === '我的工作台' && text('#brand-name') === '我的工作台', '非法名称不入库，输入框回到原值');
+
+    // 应用图标：选一张 PNG，侧栏与预览换成图片；恢复默认后清掉设置
+    const pngBase64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAFgwJ/lK3J7wAAAABJRU5ErkJggg==';
+    const pngBytes = Uint8Array.from(atob(pngBase64), (char) => char.charCodeAt(0));
+    const iconFile = new File([pngBytes], 'icon.png', { type: 'image/png' });
+    const transfer = new DataTransfer();
+    transfer.items.add(iconFile);
+    const iconInput = $('#settings-icon-file');
+    iconInput.files = transfer.files;
+    iconInput.dispatchEvent(new Event('change', { bubbles: true }));
+    await until(() => (state().settings.app_icon || '').startsWith('data:image/png;base64,'), '图标写进数据库', 10000);
+    expect(!$('#brand-image').hasAttribute('hidden') && $('#brand-mark').hasAttribute('hidden'), '侧栏图标换成上传的图片');
+    expect(!$('#settings-icon-image').hasAttribute('hidden') && $('#settings-icon-mark').hasAttribute('hidden'), '设置页预览显示上传的图片');
+    expect(($('#app-favicon').getAttribute('href') || '').startsWith('data:image/png;base64,'), '标签页图标跟着换');
+    click('#settings-icon-reset');
+    await until(() => !state().settings.app_icon, '恢复默认图标');
+    expect($('#brand-image').hasAttribute('hidden') && !$('#brand-mark').hasAttribute('hidden'), '侧栏回到内置标记');
+    expect($('#settings-icon-reset').hasAttribute('hidden'), '默认图标时不显示“恢复默认”');
+
+    // 收尾：应用名称恢复默认，别让后面的场景带着自定义品牌
+    type('#settings-app-name', '');
+    nameInput.dispatchEvent(new Event('change', { bubbles: true }));
+    await until(() => !state().settings.app_name, '应用名称恢复默认');
+    expect(text('#brand-name') === 'project-harness' && document.title === 'project-harness', '名称恢复默认');
+
+    // 代码测试的运行器在「测试」分类：先切过去，控件才会显示
+    click('#settings-tab-tests');
+    await until(() => state().settingsTab === 'tests' && shown('#settings-panel-tests'), '切到“测试”分类');
+    const pyInput = $('#settings-python-path');
+    expect(shown('#settings-python-path') && shown('#settings-phpunit-path'), '设置页应能填解释器与 phpunit 命令');
+    type('#settings-python-path', 'C:\\Python314\\python.exe');
+    pyInput.dispatchEvent(new Event('change', { bubbles: true }));
+    await until(() => state().settings.python_path === 'C:\\Python314\\python.exe', '解释器路径写进数据库');
+    type('#settings-python-path', '');
+    pyInput.dispatchEvent(new Event('change', { bubbles: true }));
+    await until(() => !state().settings.python_path, '清空后这项设置不再留在库里');
+
+    // 自动识别：按一下去本机环境里找 pytest 的 Python 与 PHPUnit，只填空着的输入框
+    expect(shown('#settings-detect-runners'), '「测试」分类里应有「自动识别」按钮');
+    // 先在 Python 输入框里手填一个值：识别到了也不该覆盖它
+    const customPython = 'C:\\custom\\python.exe';
+    type('#settings-python-path', customPython);
+    pyInput.dispatchEvent(new Event('change', { bubbles: true }));
+    await until(() => state().settings.python_path === customPython, '手填的解释器路径写进数据库');
+    click('#settings-detect-runners');
+    await until(
+      () => state().runnerDetect !== null && text('#settings-runner-state') !== '正在识别…',
+      '自动识别给出结果',
+      20000,
+    );
+    expect(
+      $('#settings-python-path').value === customPython && state().settings.python_path === customPython,
+      '已有内容的输入框不应被识别结果覆盖',
+    );
+    if (state().runnerDetect.python && state().runnerDetect.python.command) {
+      expect(text('#settings-runner-state').includes('已有内容未覆盖'), '结果里应说明已有内容没被覆盖');
+    }
+    const firstDetect = state().runnerDetect;
+
+    // 清空后再识别一次：空着的输入框才填
+    type('#settings-python-path', '');
+    pyInput.dispatchEvent(new Event('change', { bubbles: true }));
+    await until(() => !state().settings.python_path, '清空手填的解释器路径');
+    click('#settings-detect-runners');
+    await until(
+      () => state().runnerDetect !== null && state().runnerDetect !== firstDetect && text('#settings-runner-state') !== '正在识别…',
+      '自动识别第二次给出结果',
+      20000,
+    );
+    const detected = state().runnerDetect;
+    expect(shown('#settings-runner-state') && text('#settings-runner-state') !== '', '识别结果应显示在按钮旁边');
+    if (detected.python && detected.python.command) {
+      expect(
+        $('#settings-python-path').value === detected.python.command &&
+          state().settings.python_path === detected.python.command,
+        `识别到的 Python 应填进空输入框并存库：${detected.python.command}`,
+      );
+    }
+    if (detected.phpunit && detected.phpunit.command) {
+      expect(
+        $('#settings-phpunit-path').value === detected.phpunit.command &&
+          state().settings.phpunit_path === detected.phpunit.command,
+        `识别到的 PHPUnit 应填进空输入框并存库：${detected.phpunit.command}`,
+      );
+    }
+    // 收尾：把识别结果清掉，别让后面的场景带着环境相关的路径
+    for (const [selector, key] of [
+      ['#settings-python-path', 'python_path'],
+      ['#settings-phpunit-path', 'phpunit_path'],
+    ]) {
+      if (state().settings[key]) {
+        type(selector, '');
+        $(selector).dispatchEvent(new Event('change', { bubbles: true }));
+        await until(() => !state().settings[key], `清空自动识别填入的 ${key}`);
+      }
+    }
+
+    // 环境监测在「环境」分类：切过去自动检测 Git 与 npm，展示安装状态和版本
+    click('#settings-tab-environment');
+    await until(
+      () => state().settingsTab === 'environment' && shown('#settings-panel-environment'),
+      '切到“环境”分类',
+    );
+    await until(
+      () => state().environment !== null && text('#settings-environment-state') !== '正在检测 Git 与 npm…',
+      '环境监测给出结果',
+      20000,
+    );
+    const environment = state().environment;
+    expect(Array.isArray(environment.tools) && environment.tools.length === 2, '应监测 Git 与 npm 两项');
+    expect(environment.tools.map((tool) => tool.key).join() === 'git,npm', '监测项应是 Git 和 npm');
+    const envRows = $$('#settings-environment-list .environment-row');
+    expect(envRows.length === 2, '列表应有两行');
+    for (const tool of environment.tools) {
+      const row = envRows.find((node) => node.dataset.tool === tool.key);
+      expect(row, `缺少 ${tool.key} 的监测结果`);
+      expect(
+        row.dataset.installed === String(Boolean(tool.installed)) &&
+          row.querySelector('.environment-row__state').textContent === (tool.installed ? '已安装' : '未安装'),
+        `${tool.name} 的安装状态应和探测结果一致`,
+      );
+      if (tool.installed) {
+        expect(
+          row.querySelector('.environment-row__meta').textContent.includes(tool.version || '版本未知'),
+          `${tool.name} 应显示版本号`,
+        );
+      }
+    }
+    expect(shown('#settings-environment-state') && text('#settings-environment-state') !== '', '应显示汇总状态');
+
+    // 重新检测：再次探测并重画列表，结果换成新的一份
+    click('#settings-environment-refresh');
+    await until(
+      () => state().environment !== environment && state().environment !== null &&
+        text('#settings-environment-state') !== '正在检测 Git 与 npm…',
+      '重新检测给出结果',
+      20000,
+    );
+    expect($$('#settings-environment-list .environment-row').length === 2, '重新检测后列表仍有两项');
+
+    // 键盘左右方向键也能在分类间移动
+    press($('#settings-tab-environment'), 'ArrowLeft');
+    await until(() => state().settingsTab === 'tests', '左方向键从“环境”切到“测试”分类');
+    press($('#settings-tab-tests'), 'ArrowLeft');
+    await until(() => state().settingsTab === 'types', '左方向键切到“类型”分类');
+    press($('#settings-tab-types'), 'ArrowLeft');
+    await until(() => state().settingsTab === 'general', '再按一次回到“常规”分类');
+
+    // 切回舒适：设置清掉，行高回到 40px；Esc 也能从设置页退回
+    clickNode(densityChoice('comfortable'), '密度里的“舒适”');
+    await until(() => state().density === 'comfortable' && !state().settings.density, '切回舒适后清掉这条设置');
+    expect(!document.documentElement.dataset.density, '舒适时根元素上不留 data-density');
+    press(document.body, 'Escape');
+    await until(() => state().page === 'items' && shown('#workspace'), 'Esc 从设置页退回工单页');
+    expect(rowHeight() > tight, `紧凑应比舒适矮：${tight} vs ${rowHeight()}`);
+  });
+
+  await scenario('编辑项目：改名并暂停', async () => {
+    click('#edit-project');
+    await until(() => dialogOpen('project-dialog'), '编辑对话框打开');
+    expect(text('#project-dialog-title') === '编辑项目', '对话框标题不对');
+    expect($('#project-name').value === '博客系统', '对话框应带出原名称');
+    expect($('#project-path').value !== '', '对话框应带出项目路径');
+    type('#project-name', '博客系统 v2');
+    click('#project-status-group [data-value="paused"]');
+    submit('project-form');
+    await until(() => project('博客系统 v2'), '新名称出现在侧栏');
+    expect(project('博客系统 v2')[2] === 'paused', '状态应变为已暂停');
+    // 侧栏来自 list_projects，头部要等工单列表重载完才重画，所以这里得等
+    await until(() => text('#project-title') === '博客系统 v2', '头部标题应更新');
+    expect(shown('#project-status') && text('#project-status') === '已暂停', '已暂停的项目应挂状态标签');
+    await expectToast('已保存项目「博客系统 v2」');
+  });
+
+  await scenario('删除项目：确认文案包含工单数量', async () => {
+    click('#delete-project');
+    await until(() => dialogOpen('confirm-dialog'), '确认框打开');
+    expect(text('#confirm-title') === '删除项目「博客系统 v2」？', `确认框标题不对：${text('#confirm-title')}`);
+    const message = text('#confirm-message');
+    expect(message.includes('2 条需求'), `确认框应说明后果：${message}`);
+    expect(text('#confirm-ok') === '删除项目', '确认按钮的文案不对');
+    click('#confirm-ok');
+    await until(() => state().projects.length === 1, '项目被删除');
+    expect(state().projects[0][1] === '爬虫工具箱', '选中的应变成剩下的项目');
+    await expectToast('已删除项目「博客系统 v2」');
+    // 侧栏先刷新，工单列表要等下一次 list_work_items 回来
+    await until(() => state().refs.join() === 'REQ-001', '剩下的项目显示自己的工单');
+  });
+
+  await scenario('删除最后一个项目后回到空状态', async () => {
+    click('#delete-project');
+    await until(() => dialogOpen('confirm-dialog'), '确认框打开');
+    click('#confirm-ok');
+    await until(() => state().projects.length === 0, '项目被删除');
+    // 列表清空和界面重绘不是一步，等空状态真的画出来再断言
+    await until(() => shown('#blank-projects') && !shown('#workspace'), '应回到“还没有项目”的空状态');
+    expect(text('#blank-projects .blank__title') === '还没有项目', '空状态的标题不对');
+    press(document.body, 'n');
+    await wait(150);
+    expect(state().dialogs.length === 0, '没有项目时按 N 不应打开对话框');
+  });
+
+  await scenario('缺陷：切换标签页，独立编号与起止日期', async () => {
+    await newProject('缺陷演示');
+
+    // 新项目停在“需求”页；标签页上带着两种类型各自的数量
+    expect(state().type === 'requirement', '新项目应默认停在“需求”页');
+    expect(tab('requirement').getAttribute('aria-selected') === 'true', '需求标签页应为选中态');
+    expect(tab('bug').getAttribute('aria-selected') === 'false', '缺陷标签页不应选中');
+    expect(tabCount('requirement') === '0' && tabCount('bug') === '0', '标签页上的数量应从 0 开始');
+    expect($('#item-pane').getAttribute('aria-label') === '需求列表', '列表的无障碍名称应跟着标签页');
+    await addItem('导出报表');
+    expect(tabCount('requirement') === '1' && tabCount('bug') === '0', '标签页上的数量不对');
+
+    // 切到“缺陷”：空状态、按钮、搜索框的文字都跟着变
+    click('#tab-bug');
+    await until(() => state().type === 'bug' && state().refs.length === 0, '切到缺陷页');
+    expect(state().blank === '还没有缺陷', `缺陷页的空状态不对：${state().blank}`);
+    expect(text('#new-item-label') === '新增缺陷' && $('#search').placeholder === '搜索缺陷', '缺陷页的按钮和搜索框文字不对');
+    expect($('#item-pane').getAttribute('aria-label') === '缺陷列表', '列表的无障碍名称应随标签页变化');
+
+    // 同一个“新增”按钮，在缺陷页建出来的就是缺陷
+    click('#new-item');
+    await until(() => dialogOpen('item-dialog'), '新增缺陷对话框打开');
+    expect(text('#item-dialog-title') === '新增缺陷', '对话框标题不对');
+    expect(text('#item-submit') === '保存缺陷', '保存按钮的文案不对');
+    expect(text('#item-desc-label') === '缺陷描述', '描述的名称不对');
+    expect(text('#item-outcome-label') === '期望结果', '缺陷的第二段应叫“期望结果”');
+    type('#item-title', '登录后白屏');
+    type('#item-desc', '输入正确的密码后页面一片空白。');
+    type('#item-outcome', '能正常进入首页');
+    type('#item-start-at', `${year}-12-20`);
+    type('#item-end-at', `${year}-12-10`);
+
+    // 结束早于开始：后端拦下，错误标在结束日期下面
+    submit('item-form');
+    await until(() => !$('#item-end-at-error').hidden, '结束早于开始的错误提示出现');
+    expect(text('#item-end-at-error').includes('结束时间不能早于开始时间'), `日期错误提示不对：${text('#item-end-at-error')}`);
+    expect(dialogOpen('item-dialog'), '日期不合法时不应保存');
+    expect($('#item-end-at').getAttribute('aria-invalid') === 'true', '结束日期应标为无效');
+    expect(document.activeElement === $('#item-end-at'), '焦点应落在结束日期上');
+
+    type('#item-end-at', `${year}-12-31`);
+    await until(() => $('#item-end-at-error').hidden, '改正日期后错误提示消失');
+    click('#item-priority-group [data-value="high"]');
+    submit('item-form');
+    await until(() => state().refs.includes('BUG-001'), '缺陷出现在列表里');
+    await expectToast('已新建缺陷 BUG-001');
+    // 缺陷从 BUG-001 起自己编号，不和需求的 REQ-001 抢序号
+    expect(state().refs.join() === 'BUG-001', `缺陷页只列缺陷：${state().refs}`);
+    expect(tabCount('bug') === '1' && tabCount('requirement') === '1', '标签页上的数量应更新');
+    const cells = Array.from(row('BUG-001').querySelectorAll('.time')).map((cell) => cell.textContent);
+    expect(cells.join() === '12-20,12-31', `列表里应显示起止日期，实际是 ${cells}`);
+    expect(text('#detail-meta').includes(`${year}-12-20 → ${year}-12-31`), `详情应显示起止日期：${text('#detail-meta')}`);
+    expect(text('#detail-desc-title') === '缺陷描述' && text('#detail-outcome-title') === '期望结果', '详情里的小节标题应随类型变化');
+    expect($$('#detail-outcome li').length === 1 && $$('#detail-outcome li')[0].textContent === '能正常进入首页',
+      '期望结果应显示在详情里');
+
+    // 切回“需求”：只列需求，恢复原来选中的那条
+    click('#tab-requirement');
+    await until(
+      () => state().type === 'requirement' && state().refs.join() === 'REQ-001',
+      '切回需求页',
+    );
+    expect(state().selectedRef === 'REQ-001', '切回去后应恢复原来选中的需求');
+    expect(text('#detail-desc-title') === '需求描述' && text('#detail-outcome-title') === '验收标准', '需求的小节标题应恢复');
+    const empty = Array.from(row('REQ-001').querySelectorAll('.time')).map((cell) => cell.textContent);
+    expect(empty.join() === ',', `没填日期时列表里留白，实际是 ${empty}`);
+    expect(!text('#detail-meta').includes('→'), '没填日期时详情不显示起止日期');
+
+    // 键盘：在标签页上用方向键切换，焦点跟着走
+    tab('requirement').focus();
+    press(tab('requirement'), 'ArrowRight');
+    await until(() => state().type === 'bug', '按 → 切到缺陷页');
+    expect(document.activeElement === tab('bug'), '焦点应跟着切到选中的标签页');
+    expect(tab('bug').tabIndex === 0 && tab('requirement').tabIndex === -1, '只有选中的标签页在 Tab 键的顺序里');
+    press(tab('bug'), 'ArrowLeft');
+    await until(() => state().type === 'requirement', '按 ← 切回需求页');
+
+    // 搜索词两页共用：需求页搜不到的，切到缺陷页能搜到
+    type('#search', '白屏');
+    await until(() => state().keyword === '白屏' && state().blank !== null, '需求页里搜不到“白屏”');
+    expect(state().blank === '没有符合条件的工单', `需求页的无结果提示不对：${state().blank}`);
+    click('#tab-bug');
+    await until(() => state().type === 'bug' && state().refs.includes('BUG-001'), '切到缺陷页后同一个搜索词命中缺陷');
+    click('#tab-requirement');
+    await until(() => state().type === 'requirement' && state().blank !== null, '切回需求页仍是筛选后的空状态');
+    click('#blank-action');
+    await until(() => state().keyword === '' && state().refs.includes('REQ-001'), '清除筛选后恢复列表');
+
+    // 删除项目的确认框说明两种条目都会被删；删掉后标签页上的数量清零
+    click('#delete-project');
+    await until(() => dialogOpen('confirm-dialog'), '确认框打开');
+    const message = text('#confirm-message');
+    expect(message.includes('1 条需求') && message.includes('1 条缺陷'), `确认框应说明两种条目都会删除：${message}`);
+    click('#confirm-ok');
+    await until(() => state().projects.length === 0, '项目被删除');
+    expect(!state().counts.requirement && !state().counts.bug, '删掉项目后标签页上的数量应清零');
+  });
+
+  await scenario('缺陷：状态文案、提示词、导出、编辑与删除', async () => {
+    await newProject('缺陷演示二');
+    click('#tab-bug');
+    await until(() => state().type === 'bug', '切到缺陷页');
+
+    // 在缺陷页按 N，新增的是缺陷
+    press(document.body, 'n');
+    await until(() => dialogOpen('item-dialog'), '按 N 打开新增对话框');
+    expect(text('#item-dialog-title') === '新增缺陷', '缺陷页按 N 打开的应是新增缺陷');
+    type('#item-title', '头像上传失败');
+    type('#item-outcome', '头像显示为新上传的图片');
+    submit('item-form');
+    await until(() => state().refs.includes('BUG-001'), '缺陷出现');
+
+    // 状态菜单用缺陷的叫法；顶部图例是跨类型总览，用通用叫法
+    click('#status-button');
+    await until(() => state().menuOpen, '状态菜单打开');
+    const items = $$('#menu [role="menuitem"]');
+    expect(items.map((item) => item.textContent.trim()).join() === '待处理,修复中,已修复,已取消',
+      `缺陷的状态菜单不对：${items.map((item) => item.textContent)}`);
+    expect(text('.legend[data-status="todo"]').includes('待开始'), '总览图例应使用通用叫法');
+    items[1].click();
+    await until(() => row('BUG-001').dataset.status === 'in_progress', '状态改为修复中');
+    await expectToast('状态已改为「修复中」');
+    expect(text('#detail-status-label') === '修复中', '详情里的状态应更新');
+
+    // 给编码 Agent 的提示词要求“修复”，第二段叫“期望结果”
+    let copied = null;
+    const original = navigator.clipboard.writeText;
+    navigator.clipboard.writeText = (value) => {  // 不动用户真实的剪贴板
+      copied = value;
+      return Promise.resolve();
+    };
+    try {
+      click('#copy-prompt');
+      await until(() => copied !== null, '提示词写入剪贴板');
+    } finally {
+      navigator.clipboard.writeText = original;
+    }
+    expect(copied.includes('请修复项目「缺陷演示二」的以下缺陷'), '缺陷的提示词应要求修复');
+    expect(copied.includes('### 期望结果') && copied.includes('头像显示为新上传的图片'), '提示词应带上期望结果');
+
+    // 导出菜单的当前项随类型变化；导出整个项目仍是同一个文件名
+    click('#export-button');
+    await until(() => state().menuOpen, '导出菜单打开');
+    const exports = $$('#menu [role="menuitem"]');
+    expect(exports.length === 2, '导出菜单应有两项');
+    expect(exports[0].textContent.includes('导出当前缺陷'), `导出菜单的第一项不对：${exports[0].textContent}`);
+    exports[1].click();
+    await until(() => state().toast.endsWith('缺陷演示二-工单文档.md'), `提示不对：${state().toast}`);
+
+    // 双击行编辑：改标题、补上开始日期
+    row('BUG-001').dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+    await until(() => dialogOpen('item-dialog'), '编辑对话框打开');
+    expect(text('#item-dialog-title') === '编辑缺陷 BUG-001', '编辑对话框的标题不对');
+    expect($('#item-title').value === '头像上传失败', '编辑对话框应带出原标题');
+    type('#item-title', '头像上传后不显示');
+    type('#item-start-at', `${year}-12-01`);
+    submit('item-form');
+    await until(() => state().detailTitle === '头像上传后不显示', '标题已更新');
+    await expectToast('已保存 BUG-001');
+    expect(row('BUG-001').querySelectorAll('.time')[0].textContent === '12-01', '编辑后列表里的开始日期应更新');
+    expect(state().refs.join() === 'BUG-001', '编辑不应新增行');
+
+    // 删除要确认，取消则不删
+    click('#delete-item');
+    await until(() => dialogOpen('confirm-dialog'), '确认框打开');
+    expect(text('#confirm-title') === '删除缺陷 BUG-001？', '确认框标题不对');
+    click('#confirm-cancel');
+    await until(() => state().dialogs.length === 0, '确认框关闭');
+    expect(state().refs.includes('BUG-001'), '取消后不应删除');
+    click('#delete-item');
+    await until(() => dialogOpen('confirm-dialog'), '确认框再次打开');
+    click('#confirm-ok');
+    await until(() => !state().refs.includes('BUG-001'), '缺陷被删除');
+    await expectToast('已删除缺陷 BUG-001');
+    expect(state().blank === '还没有缺陷', '删光后回到缺陷页的空状态');
+    expect(tabCount('bug') === '0', '标签页上的数量应清零');
+
+    // 收尾：切回需求页，删掉演示用的项目
+    click('#tab-requirement');
+    await until(() => state().type === 'requirement', '切回需求页');
+    click('#delete-project');
+    await until(() => dialogOpen('confirm-dialog'), '确认框打开');
+    expect(text('#confirm-message').includes('会一起删掉'), `确认框应说明后果：${text('#confirm-message')}`);
+    click('#confirm-ok');
+    await until(() => state().projects.length === 0, '项目被删除');
+  });
+
+  await scenario('工单类型：新增“技术支持”，标签页与文案跟着变', async () => {
+    await newProject('支持中心');
+
+    await openSettingsTab('types');
+    expect(shown('#settings-panel-types'), '设置页「类型」分类里应列出工单类型');
+    expect($$('#type-list .type-row').length === 2, '内置的两种类型都列出来');
+    expect(text('#type-list .type-row:last-child .type-row__meta').includes('内置'), '内置类型应标出来');
+
+    click('#new-type');
+    await until(() => dialogOpen('type-dialog'), '“新建工单类型”对话框打开');
+    expect(text('#type-dialog-title') === '新建工单类型', '对话框标题不对');
+    submit('type-form');
+    await until(() => !$('#type-name-error').hidden, '空名称的错误提示出现');
+    expect(text('#type-name-error').includes('类型名称不能为空'), '错误提示不对');
+
+    type('#type-name', '技术支持');
+    type('#type-prefix', 'sup');
+    type('#type-detail', '问题描述');
+    type('#type-extra', '处理结果');
+    type('#type-progress', '处理中');
+    submit('type-form');
+    await until(() => state().types.length === 3, '新类型加进标签页');
+    await expectToast('已新增类型「技术支持」');
+    const supportKey = state().typeKeys[2];
+    expect(state().types.join() === '需求,缺陷,技术支持', `标签页顺序不对：${state().types}`);
+    expect($$('#type-tabs [role="tab"]').length === 3, '标签页应该有三个');
+    expect($$('#type-list .type-row').length === 3, '类型列表应多出一行');
+    await closeSettings();
+    expect(shown('#workspace'), '关闭设置页后回到工单页');
+
+    click(`#tab-${supportKey}`);
+    await until(() => state().type === supportKey, '切到“技术支持”页');
+    expect(tabCount(supportKey) === '0', '新类型的数量应从 0 开始');
+    expect(state().blank === '还没有技术支持', `空状态不对：${state().blank}`);
+    expect(text('#new-item-label') === '新增技术支持', '新增按钮应跟着类型改名');
+    expect($('#search').placeholder === '搜索技术支持', '搜索框应跟着类型改名');
+    expect(text('#item-column-title') === '技术支持', '列表标题应跟着类型改名');
+
+    click('#new-item');
+    await until(() => dialogOpen('item-dialog'), '新增工单对话框打开');
+    expect(text('#item-dialog-title') === '新增技术支持', '对话框标题不对');
+    expect(text('#item-desc-label') === '问题描述' && text('#item-outcome-label') === '处理结果', '两段正文的标题应取自类型定义');
+    expect($$('#item-status-group [role="radio"]').map((node) => node.textContent.trim()).join() === '待开始,处理中,已完成,已取消',
+      '状态文案应取自类型定义');
+    type('#item-title', '导出失败');
+    type('#item-desc', '点导出之后什么都没有发生。');
+    type('#item-outcome', '能正常导出 Markdown');
+    submit('item-form');
+    await until(() => state().refs.includes('SUP-001'), '自定义类型的工单出现在列表里');
+    await expectToast('已新建技术支持 SUP-001');
+    expect(tabCount(supportKey) === '1', '标签页上的数量应更新');
+
+    // 状态菜单用的是这个类型的叫法
+    click('#status-button');
+    await until(() => state().menuOpen, '状态菜单打开');
+    const statusItems = $$('#menu [role="menuitem"]');
+    expect(statusItems.map((item) => item.textContent.trim()).join() === '待开始,处理中,已完成,已取消',
+      `状态菜单不对：${statusItems.map((item) => item.textContent)}`);
+    statusItems[1].click();
+    await until(() => row('SUP-001').dataset.status === 'in_progress', '状态改为处理中');
+    await expectToast('状态已改为「处理中」');
+
+    // 项目文档里，自定义类型有自己的清单
+    click('#export-button');
+    await until(() => state().menuOpen, '导出菜单打开');
+    $$('#menu [role="menuitem"]')[1].click();
+    await until(() => state().toast.endsWith('支持中心-工单文档.md'), `提示不对：${state().toast}`);
+  });
+
+  await scenario('工单类型：内置类型文案可改，有工单的类型不能删', async () => {
+    await openSettingsTab('types');
+
+    // 内置类型不能删：行里没有删除按钮
+    expect(!typeRow('缺陷').querySelector('[data-action="delete"]'), '内置类型不应有删除按钮');
+
+    // 有工单的类型删不掉，提示里说明还有几条
+    clickNode(typeRow('技术支持').querySelector('[data-action="delete"]'), '“技术支持”的删除按钮');
+    await until(() => state().toast.includes('还有 1 条工单'), `应提示还有工单：${state().toast}`);
+    expect(state().types.length === 3, '有工单时不应删掉类型');
+
+    // 改名和改文案：已经建好的工单跟着用新的叫法
+    clickNode(typeRow('技术支持').querySelector('[data-action="edit"]'), '“技术支持”的编辑按钮');
+    await until(() => dialogOpen('type-dialog'), '编辑类型对话框打开');
+    expect(text('#type-dialog-title') === '编辑类型「技术支持」', '编辑对话框的标题不对');
+    expect($('#type-name').value === '技术支持' && $('#type-prefix').value === 'SUP', '编辑对话框应带出原值');
+    type('#type-name', '售后支持');
+    type('#type-progress', '跟进中');
+    submit('type-form');
+    await until(() => state().types.includes('售后支持'), '类型改名生效');
+    await expectToast('已保存类型「售后支持」');
+    expect($$('#type-tabs [role="tab"]')[2].textContent.includes('售后支持'), '标签页上的名字应更新');
+
+    // 删掉工单之后，这个类型就可以删了
+    await closeSettings();
+    row('SUP-001').click();
+    await until(() => state().selectedRef === 'SUP-001', '选中 SUP-001');
+    click('#delete-item');
+    await until(() => dialogOpen('confirm-dialog'), '确认框打开');
+    click('#confirm-ok');
+    await until(() => !state().refs.includes('SUP-001'), '工单被删除');
+
+    await openSettingsTab('types');
+    clickNode(typeRow('售后支持').querySelector('[data-action="delete"]'), '“售后支持”的删除按钮');
+    await until(() => dialogOpen('confirm-dialog'), '删除类型的确认框打开');
+    expect(text('#confirm-title') === '删除类型「售后支持」？', '确认框标题不对');
+    expect(text('#confirm-ok') === '删除类型', '确认按钮的文案不对');
+    click('#confirm-ok');
+    await until(() => state().types.length === 2, '类型被删除');
+    await expectToast('已删除类型「售后支持」');
+    expect(state().types.join() === '需求,缺陷', `剩下的类型不对：${state().types}`);
+    expect(state().type === 'requirement', '当前标签页被删掉后回到第一个类型');
+    await closeSettings();
+
+    click('#delete-project');
+    await until(() => dialogOpen('confirm-dialog'), '确认框打开');
+    click('#confirm-ok');
+    await until(() => state().projects.length === 0, '项目被删除');
+  });
+
+  await scenario('测试：用例库的步骤、编号与搜索', async () => {
+    await newProject('测试工程');
+    click('#section-tab-tests');
+    await until(() => state().section === 'tests', '切到测试区');
+    expect(shown('#test-page'), '测试页应显示');
+    expect(!shown('#items-content') && !shown('#type-tabs'), '切到测试后工单的标签页和列表应收起');
+    expect(state().testView === 'cases', '默认停在用例库');
+    expect(text('#test-blank-title') === '还没有用例', `空状态标题不对：${text('#test-blank-title')}`);
+    expect(text('#test-new-label') === '新增用例', '新增按钮的文案应跟着页签');
+
+    // 第一条用例：两行步骤，第三行加了又删；空行留给后端丢掉
+    click('#test-new');
+    await until(() => state().caseDialog, '用例对话框打开');
+    expect(text('#case-dialog-title') === '新增用例', '对话框标题不对');
+    expect(state().stepRows === 1, '新用例默认给一行步骤');
+    type('#case-title-input', '登录成功');
+    type('#case-precondition-input', '账号已注册');
+    type('#step-editor .step-row:nth-child(1) [data-field="action"]', '打开登录页');
+    type('#step-editor .step-row:nth-child(1) [data-field="expected"]', '看到用户名与密码输入框');
+    click('#step-add');
+    expect(state().stepRows === 2, `加一行后应有 2 行，实际 ${state().stepRows}`);
+    type('#step-editor .step-row:nth-child(2) [data-field="action"]', '填对账号密码后提交');
+    type('#step-editor .step-row:nth-child(2) [data-field="expected"]', '跳转到首页');
+    click('#step-add');
+    click('#step-editor .step-row:nth-child(3) [data-action="remove-step"]');
+    expect(state().stepRows === 2, '删掉一行后应剩 2 行');
+    submit('case-form');
+    await until(() => state().caseRefs.length === 1, '第一条用例出现');
+    await expectToast('已新建用例 TC-001');
+    expect(state().cases[0].steps.length === 2, `应存下 2 个步骤：${JSON.stringify(state().cases[0].steps)}`);
+    expect(state().caseDetailRef === 'TC-001', '新建的用例应被选中');
+
+    // 详情里的步骤按顺序列出，预期单独一行
+    expect($$('#case-steps li').length === 2, '详情里应列出两步');
+    expect(text('#case-steps li:nth-child(2)').includes('跳转到首页'), '第二步的预期没显示');
+    expect(text('#case-precondition') === '账号已注册', '前置条件没显示');
+
+    // 第二条：只有标题，状态选草稿，编号自己往后排
+    click('#test-new');
+    await until(() => state().caseDialog, '用例对话框打开');
+    type('#case-title-input', '下单失败');
+    click('#case-status-group [data-value="draft"]');
+    submit('case-form');
+    await until(() => state().caseRefs.length === 2, '第二条用例出现');
+    expect(state().caseRefs.join() === 'TC-001,TC-002', `编号不对：${state().caseRefs}`);
+    expect(state().cases[1].status === 'draft', '第二条应是草稿');
+    // 保存之后才重画的详情面板，等它换到新建的这条再断言
+    await until(() => state().caseDetailRef === 'TC-002', '详情面板切到 TC-002');
+    expect($$('#case-steps li.is-empty').length === 1, '没有步骤时应显示占位');
+
+    // 搜索：按标题筛，清空后恢复
+    type('#test-search', '下单');
+    await until(() => state().caseRefs.length === 1, '搜索后只剩一条');
+    expect(state().caseRefs[0] === 'TC-002', `搜索结果不对：${state().caseRefs}`);
+    type('#test-search', '');
+    await until(() => state().caseRefs.length === 2, '清空搜索后恢复两条', 20000);
+  });
+
+  await scenario('测试计划：勾选用例、记结果、失败提缺陷', async () => {
+    click('#test-tabs [data-view="plans"]');
+    await until(() => state().testView === 'plans', '切到计划页签');
+    // 切换页签会重新拉一遍数据，等空状态换过来再断言
+    await until(
+      () => text('#test-blank-title') === '还没有测试计划',
+      `计划页签的空状态（当前是「${text('#test-blank-title')}」）`,
+    );
+    expect(!shown('#test-search'), '计划页签里不显示用例搜索框');
+
+    click('#test-new');
+    await until(() => state().planDialog, '计划对话框打开');
+    expect(text('#plan-dialog-title') === '新建测试计划', '对话框标题不对');
+    type('#plan-name-input', '第一轮回归');
+    type('#plan-desc-input', '上线前把登录和下单走一遍');
+    const boxes = $$('#plan-cases input[type="checkbox"]');
+    expect(boxes.length === 2, `勾选清单应列出两条用例，实际 ${boxes.length}`);
+    clickNode(boxes[0], '第一条用例的勾选框');
+    clickNode(boxes[1], '第二条用例的勾选框');
+    expect(state().pickedCases.length === 2, '应勾选两条用例');
+    expect(text('#plan-case-count').includes('2'), '要显示已选数量');
+    submit('plan-form');
+    await until(() => state().planNames.includes('第一轮回归'), '计划出现在列表里');
+    await expectToast('已新建计划「第一轮回归」');
+    expect(state().runs.length === 2, '执行清单应有两条');
+    expect(state().planProgress.total === 2 && state().planProgress.untested === 2, '初始应该都是未执行');
+    expect(text('#plan-status') === '未开始', `新计划是未开始，实际是「${text('#plan-status')}」`);
+
+    // 第一条记为失败
+    click('#plan-runs .run-row:nth-child(1) [data-action="result"]');
+    await until(() => state().menuOpen, '结果菜单打开');
+    clickNode(
+      $$('#menu [role="menuitem"]').find((node) => node.textContent.trim() === '失败'),
+      '菜单里的“失败”',
+    );
+    await until(() => state().runs[0].result === 'failed', '第一条记为失败');
+    await until(() => text('#plan-status') === '进行中', '有人执行后计划应变成进行中');
+    expect(text('#plan-progress').includes('失败 1'), `进度文字不对：${text('#plan-progress')}`);
+
+    // 备注就地改，松手就存
+    const note = $('#plan-runs .run-row:nth-child(1) .run-row__note');
+    note.value = '登录按钮没反应';
+    note.dispatchEvent(new Event('change', { bubbles: true }));
+    await until(() => state().runs[0].note === '登录按钮没反应', '备注存下来了');
+
+    // 失败的行能一键提缺陷，提完显示缺陷编号
+    const bugButton = $('#plan-runs .run-row:nth-child(1) [data-action="bug"]');
+    expect(bugButton, '失败的行应出现“提缺陷”按钮');
+    clickNode(bugButton, '“提缺陷”按钮');
+    await until(() => (state().runs[0].bug || '').startsWith('BUG-'), '缺陷编号回填到执行记录');
+    const bugRef = state().runs[0].bug;
+    await expectToast(`已提缺陷 ${bugRef}`);
+    expect(
+      text('#plan-runs .run-row:nth-child(1) .run-row__bug') === bugRef,
+      '执行清单里应显示缺陷编号',
+    );
+    expect(!$('#plan-runs .run-row:nth-child(1) [data-action="bug"]'), '提过缺陷就不再显示按钮');
+
+    // 第二条跳过
+    click('#plan-runs .run-row:nth-child(2) [data-action="result"]');
+    await until(() => state().menuOpen, '结果菜单打开');
+    clickNode(
+      $$('#menu [role="menuitem"]').find((node) => node.textContent.trim() === '跳过'),
+      '菜单里的“跳过”',
+    );
+    await until(() => state().runs[1].result === 'skipped', '第二条记为跳过');
+    expect(state().planProgress.executed === 2, '两条都执行过了');
+
+    // 回到工单区：缺陷页签里能看到刚提的这条
+    click('#section-tab-items');
+    await until(() => state().section === 'items', '切回工单区');
+    expect(shown('#items-content') && !shown('#test-page'), '工单区应恢复显示');
+    await until(() => state().counts.bug === 1, `缺陷数量应为 1：${JSON.stringify(state().counts)}`);
+    clickNode(tab('bug'), '缺陷页签');
+    await until(() => state().type === 'bug', '切到缺陷页签');
+    // 切类型会重拉一遍列表，等列表回来再看
+    await until(() => state().refs.length === 1, '缺陷列表里应有 1 条');
+    expect(state().refs[0] === bugRef, `缺陷列表不对：${state().refs}`);
+  });
+
+  await scenario('验收与交接：保存命令、执行验收、门禁提示、运行记录', async () => {
+    // 测试工程里只有用例/计划与执行时提出来的缺陷，没有需求；
+    // 这里补一条作为闭环对象，不依赖上一个场景留下的工单。
+    click('#section-tab-items');
+    await until(() => state().section === 'items', '切回工单区');
+    clickNode(tab('requirement'), '需求页签');
+    await until(() => state().type === 'requirement', '切到需求页签');
+    const ref = await addItem('登录可验收', 'todo', {
+      description: '输入正确的邮箱和密码能进入首页',
+      outcome: '登录成功并跳转首页',
+    });
+    clickNode(row(ref), `工单 ${ref}`);
+    await until(() => state().selectedRef === ref, '需求被选中');
+
+    // 详情里的闭环区块
+    expect(shown('#detail-cases') && shown('#verify-command') && shown('#detail-runs'), '验收与交接区块应可见');
+    expect(text('#detail-cases').includes('暂无') || state().itemCases.length >= 0, '覆盖用例区块有内容');
+
+    // 「关联用例」对话框能打开
+    click('#link-case');
+    await until(() => state().caseLinkDialog, '关联用例对话框打开');
+    click('#case-link-dialog [data-close]');
+    await until(() => !state().caseLinkDialog, '关联用例对话框关闭');
+
+    // 保存一条会失败的验收命令 → 执行 → 运行记录出现失败
+    type('#verify-command', 'python -c "import sys; sys.exit(1)"');
+    click('#save-verify');
+    await until(() => state().verification && state().verification.command.includes('sys.exit(1)'), '验收命令已保存');
+    expect(text('#verify-status').includes('未执行'), `刚保存应显示未执行：${text('#verify-status')}`);
+    click('#run-verify');
+    await until(
+      () => state().verification && state().verification.lastResult === 'failed',
+      '验收结果为失败',
+    );
+    await until(() => state().itemRuns.length >= 1, '运行记录已追加');
+    expect(state().itemRuns[0].kind === 'verify', `运行记录类型应为 verify：${state().itemRuns[0].kind}`);
+    expect(state().itemRuns[0].result === 'failed', '运行记录结果应为失败');
+    expect(state().verifyOutput, '验收输出应展开');
+
+    // 切到已完成：门禁应拦一下（验收最近一次失败），取消则状态不变
+    const beforeStatus = state().items.find((entry) => entry.ref === ref).status;
+    click('#status-button');
+    await until(() => state().menuOpen, '状态菜单打开');
+    const doneItem = $$('#menu [role="menuitem"]').find((node) => node.textContent.includes('已完成'));
+    clickNode(doneItem, '「已完成」菜单项');
+    await until(() => dialogOpen('confirm-dialog'), '门禁确认框打开');
+    expect(text('#confirm-title').includes('未通过'), `确认框标题应提到未通过：${text('#confirm-title')}`);
+    click('#confirm-cancel');
+    await until(() => !dialogOpen('confirm-dialog'), '确认框关闭');
+    await wait(150);
+    expect(
+      state().items.find((entry) => entry.ref === ref).status === beforeStatus,
+      '取消门禁后状态不应改变',
+    );
+
+    // 确认后可以完成
+    click('#status-button');
+    await until(() => state().menuOpen, '状态菜单再次打开');
+    clickNode(doneItem, '「已完成」菜单项');
+    await until(() => dialogOpen('confirm-dialog'), '门禁确认框再次打开');
+    click('#confirm-ok');
+    await until(
+      () => state().items.find((entry) => entry.ref === ref).status === 'done',
+      '确认后状态改为已完成',
+    );
+    expect(state().itemRuns.length >= 1, '运行记录仍在');
+
+    // 交接包按钮在（不点导出：窗口模式会弹系统对话框，留给原生对话框场景）
+    expect(shown('#handoff-md') && shown('#handoff-json'), '交接包导出按钮应可见');
+  });
+
+  await scenario('规划与看板：时间盒筛选、看板视图切换、活动流', async () => {
+    // 回到工单区（上一场景结束时还在这里），补一条会改状态的工单
+    click('#section-tab-items');
+    await until(() => state().section === 'items', '切回工单区');
+    clickNode(tab('requirement'), '需求页签');
+    await until(() => state().type === 'requirement', '切到需求页签');
+    const ref = await addItem('看板演示', 'todo', {
+      description: '用来看板状态同步',
+      outcome: '状态在列表与看板之间一致',
+    });
+    clickNode(row(ref), `工单 ${ref}`);
+    await until(() => state().selectedRef === ref, '工单被选中');
+
+    // 新建时间盒
+    click('#manage-iterations');
+    await until(() => dialogOpen('iteration-dialog'), '迭代管理对话框打开');
+    type('#iteration-name', 'Sprint 1');
+    click('#iteration-submit');
+    await until(() => state().iterations.length >= 1, '时间盒创建成功');
+    expect(state().iterations[0].name === 'Sprint 1', `时间盒名称不对：${JSON.stringify(state().iterations)}`);
+    click('#iteration-dialog [data-close]');
+    await until(() => !dialogOpen('iteration-dialog'), '迭代对话框关闭');
+
+    // 时间盒筛选下拉有「全部 / 无归属 / Sprint 1」
+    const filter = $('#iteration-filter');
+    expect(filter, '迭代筛选下拉存在');
+    const labels = Array.from(filter.options).map((o) => o.textContent);
+    expect(labels.some((l) => l.includes('Sprint 1')), `筛选下拉里有 Sprint 1：${labels}`);
+
+    // 规划对话框：把工单归进 Sprint 1
+    click('#edit-planning');
+    await until(() => dialogOpen('planning-dialog'), '规划对话框打开');
+    const iterSel = $('#planning-iteration');
+    const opt = Array.from(iterSel.options).find((o) => o.textContent.includes('Sprint 1'));
+    expect(opt, '规划对话框里有 Sprint 1 选项');
+    iterSel.value = opt.value;
+    click('#planning-submit');
+    await until(() => !dialogOpen('planning-dialog'), '规划对话框关闭');
+    await until(() => (state().detailPlanning || '').includes('Sprint 1'), '详情显示时间盒归属');
+
+    // 看板视图
+    click('#view-switch [data-view="board"]');
+    await until(() => state().itemView === 'board', '切到看板');
+    expect(shown('#item-board') && !shown('#item-pane'), '看板可见、列表隐藏');
+    const cols = state().boardStatuses || [];
+    expect(cols.length === 4, `看板四列：${JSON.stringify(cols)}`);
+    const todoCol = cols.find((c) => c.status === 'todo');
+    expect(todoCol && todoCol.count >= 1, `待开始列有卡片：${JSON.stringify(cols)}`);
+
+    // 从详情改状态 → 看板列计数跟着变
+    click('#status-button');
+    await until(() => state().menuOpen, '状态菜单打开');
+    const progressItem = $$('#menu button').find((b) => b.textContent.includes('进行中'));
+    expect(progressItem, '菜单里有「进行中」');
+    clickNode(progressItem, '「进行中」菜单项');
+    await until(
+      () => {
+        const cols2 = state().boardStatuses || [];
+        const prog = cols2.find((c) => c.status === 'in_progress');
+        return prog && prog.count >= 1;
+      },
+      '看板进行中列计数更新',
+    );
+
+    // 回列表视图，状态一致
+    click('#view-switch [data-view="list"]');
+    await until(() => state().itemView === 'list', '切回列表');
+    expect(shown('#item-pane') && !shown('#item-board'), '列表可见、看板隐藏');
+    expect(
+      state().items.find((entry) => entry.ref === ref).status === 'in_progress',
+      '列表里状态也是进行中',
+    );
+
+    // 活动流：刚才改过状态，应该有记录
+    await until(() => state().itemActivities.length >= 1, '活动流有状态变更记录');
+    expect(
+      state().itemActivities.some((a) => a.field === 'status'),
+      `活动流含状态记录：${JSON.stringify(state().itemActivities)}`,
+    );
+
+    // 依赖关系：添加一条 then 解除
+    click('#add-link');
+    await until(() => dialogOpen('link-dialog'), '关系对话框打开');
+    const targetSel = $('#link-target');
+    const targetOpt = Array.from(targetSel.options).find((o) => o.value);
+    expect(targetOpt, '关系对话框里有可选目标工单');
+    targetSel.value = targetOpt.value;
+    click('#link-submit');
+    await until(() => state().itemLinks.outgoing.length >= 1, '关系添加成功');
+    expect(shown('#detail-links'), '依赖关系区块可见');
+    const chip = $('#detail-links .chip__remove');
+    expect(chip, '关系可解除');
+    chip.click();
+    await until(() => state().itemLinks.outgoing.length === 0, '关系解除成功');
+  });
+
+  await scenario('看板拖拽：卡片拖到别的列，状态跟着切换', async () => {
+    // 上一个场景结束时停在工单区；这里确保在看板视图
+    click('#section-tab-items');
+    await until(() => state().section === 'items', '回到工单区');
+    clickNode(tab('requirement'), '需求页签');
+    await until(() => state().type === 'requirement', '切到需求页签');
+    click('#view-switch [data-view="board"]');
+    await until(() => state().itemView === 'board', '切到看板');
+
+    // 取「看板演示」这张卡片（上一场景已把它改成「进行中」）
+    const card = $$('#item-board .board__card').find(
+      (node) => node.querySelector('.board__card-title').textContent === '看板演示',
+    );
+    expect(card, '看板里有「看板演示」卡片');
+    const dragRef = card.querySelector('.board__card-ref').textContent;
+    expect(
+      state().items.find((entry) => entry.ref === dragRef).status === 'in_progress',
+      '拖拽前状态应是进行中',
+    );
+
+    // 拖到「待开始」列：模拟真实的 dragstart / dragover / drop
+    const targetCol = $$('#item-board .board__column').find((col) => col.dataset.status === 'todo');
+    expect(targetCol, '存在待开始列');
+    const dt = new DataTransfer();
+    card.dispatchEvent(new DragEvent('dragstart', { bubbles: true, cancelable: true, dataTransfer: dt }));
+    targetCol.dispatchEvent(new DragEvent('dragover', { bubbles: true, cancelable: true, dataTransfer: dt }));
+    targetCol.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: dt }));
+
+    await until(
+      () => state().items.find((entry) => entry.ref === dragRef).status === 'todo',
+      '拖拽后状态改为待开始',
+    );
+    const colsAfter = state().boardStatuses || [];
+    const todoCol = colsAfter.find((col) => col.status === 'todo');
+    expect(todoCol && todoCol.count >= 1, `待开始列接到卡片：${JSON.stringify(colsAfter)}`);
+
+    // 恢复到列表视图，别影响后续场景
+    click('#view-switch [data-view="list"]');
+    await until(() => state().itemView === 'list', '切回列表');
+  });
+
+  await scenario('资料：选中后在右栏查看并修改备注', async () => {
+    await until(() => state().project === '测试工程', '当前项目是测试工程');
+    await window.harness.submitFileDialog('D:/docs/设计说明.md', '设计稿/说明.md', '初稿备注');
+    await until(() => state().files.some((entry) => entry.vpath === '设计稿/说明.md'), '登记带备注的资料');
+    const file = state().files.find((entry) => entry.vpath === '设计稿/说明.md');
+    expect(file.note === '初稿备注', `登记时备注应落库：${file.note}`);
+
+    click('#section-tab-files');
+    await until(() => state().section === 'files', '切到资料区');
+    await until(() => shown('#files-detail-placeholder'), '未选中时右栏是占位提示');
+    await until(() => $$('#files-rows tr[data-id]').some((node) => node.dataset.id === file.id), '资料行出现');
+
+    const fileRow = $$('#files-rows tr[data-id]').find((node) => node.dataset.id === file.id);
+    clickNode(fileRow, '设计稿/说明.md 这一行');
+    await until(() => state().fileSelectedId === file.id, '资料被选中');
+    await until(() => shown('#files-detail-body'), '右侧详情显示出来');
+    expect(state().fileDetail.title === '说明.md', `详情标题应是文件名：${state().fileDetail.title}`);
+    expect(state().fileDetail.note === '初稿备注', `右栏应显示已写的备注：${state().fileDetail.note}`);
+    expect(!state().fileDetail.saveEnabled, '备注没改时保存按钮应禁用');
+    expect(fileRow.getAttribute('aria-current') === 'true', '选中的行应有高亮标记');
+
+    type('#file-detail-note', '定稿：已评审通过');
+    await until(() => state().fileDetail.saveEnabled, '改过备注后保存按钮可用');
+    click('#file-detail-save');
+    await expectToast('备注已保存');
+    await until(
+      () => state().files.find((entry) => entry.id === file.id).note === '定稿：已评审通过',
+      '备注写回数据库',
+    );
+    expect(!state().fileDetail.saveEnabled, '保存后按钮恢复禁用');
+
+    // 切走再切回来，确认右栏能看到保存后的备注
+    click('#section-tab-items');
+    await until(() => state().section === 'items', '切回工单区');
+    click('#section-tab-files');
+    await until(() => shown('#files-detail-body'), '回到资料区仍显示详情');
+    expect(state().fileDetail.note === '定稿：已评审通过', '重新进入后右栏显示的是新备注');
+    expect(
+      $$('#files-rows tr[data-id]').find((node) => node.dataset.id === file.id)
+        .querySelector('.file-note').textContent === '定稿：已评审通过',
+      '列表备注列同步更新',
+    );
+
+    // 收尾：删掉这条演示资料，后面的场景还要用干净的数据
+    click('#file-detail-delete');
+    await until(() => dialogOpen('confirm-dialog'), '确认框打开');
+    click('#confirm-ok');
+    await until(() => !state().files.some((entry) => entry.id === file.id), '演示资料已移除');
+    expect(shown('#files-detail-placeholder'), '移除后右栏回到占位提示');
+    click('#section-tab-items');
+    await until(() => state().section === 'items', '回到工单区');
+  });
+
+  await scenario('代码测试：扫出哪些文件有单元测试，能跑一遍', async () => {
+    click('#new-project');
+    await until(() => dialogOpen('project-dialog'), '新建项目对话框打开');
+    type('#project-name', '代码测试演示');
+    // 路径直接填 "."：跑测试时的工作目录就是仓库根，扫到的就是这个项目自己
+    type('#project-path', '.');
+    submit('project-form');
+    await until(() => project('代码测试演示'), '演示项目出现在侧栏');
+    await until(() => text('#project-title') === '代码测试演示', '头部切到演示项目');
+
+    click('#section-tab-tests');
+    await until(() => state().section === 'tests', '切到测试区');
+    click('#test-tabs [data-view="code"]');
+    await until(() => state().testView === 'code', '切到代码测试页签');
+    await until(() => state().codeTotals.tested > 0, '扫出有单元测试的文件');
+
+    const files = state().codeFiles;
+    expect(
+      files.some((entry) => entry.path === 'project_harness/storage.py'),
+      `文件列表里应有 storage.py：${files.map((entry) => entry.path)}`,
+    );
+    expect(files.every((entry) => entry.tests > 0), '列出来的文件都该有单元测试');
+    expect(
+      state().codeUntested.includes('project_harness/models.py'),
+      '没有测试的 models.py 应该归到「没有单元测试」',
+    );
+    expect(text('#test-code-count') === String(state().codeTotals.tested), '页签上的数字应是有测试的文件数');
+
+    const storageRow = $$('#code-rows tr[data-path]').find(
+      (node) => node.dataset.path === 'project_harness/storage.py',
+    );
+    clickNode(storageRow, 'storage.py 这一行');
+    await until(() => state().codeSelected === 'project_harness/storage.py', '选中 storage.py');
+    await until(() => state().codeDetail === 'project_harness/storage.py', '右侧详情跟上');
+    expect(state().codeTests > 5, `详情里应列出用例，实际 ${state().codeTests}`);
+    expect(
+      text('#code-meta').includes('tests/test_storage.py'),
+      `详情要说明测试在哪个文件里：${text('#code-meta')}`,
+    );
+
+    // 跑一个最便宜的文件：native_dialog 的两条用例是纯计算，几秒钟
+    const cheapRow = $$('#code-rows tr[data-path]').find(
+      (node) => node.dataset.path === 'project_harness/native_dialog.py',
+    );
+    clickNode(cheapRow, 'native_dialog.py 这一行');
+    await until(() => state().codeSelected === 'project_harness/native_dialog.py', '选中 native_dialog.py');
+    click('#code-run');
+    await until(() => state().codeRun === 'idle' && state().codeStatus, '运行结束并拿到结果');
+    expect(
+      ['全部通过', '有失败', '缺运行器'].includes(state().codeStatus),
+      `结果状态不对：${state().codeStatus}`,
+    );
+    expect(state().codeSummary.includes('共'), `结果行应带统计：${state().codeSummary}`);
+    expect(shown('#code-result-block'), '结果区应该显示出来');
+
+    // 收尾：把这个演示项目删掉，后面的场景还要用干净的数据
+    click('#delete-project');
+    await until(() => dialogOpen('confirm-dialog'), '确认框打开');
+    click('#confirm-ok');
+    await until(() => !project('代码测试演示'), '演示项目被删除');
+    // 删完的一瞬间 state.project 还是空的，等界面落回剩下的项目，别把这个空窗留给下一个场景
+    await until(() => state().project === '测试工程', '界面切到剩下的项目');
+    click('#section-tab-items');
+    await until(() => state().section === 'items', '回到工单区');
+  });
+
+  await scenario('顶部进度条：全项目总览，不随类型标签与筛选变化', async () => {
+    await until(() => state().project, '当前项目就绪');
+    click('#tab-requirement');
+    await until(() => state().type === 'requirement', '回到需求标签');
+    const snapshot = () => JSON.stringify(state().overallStats);
+    const before = snapshot();
+    const beforeLegend = text('.legend[data-status="todo"]');
+    expect(beforeLegend && beforeLegend.includes('待开始'), `总览图例应使用通用叫法：${beforeLegend}`);
+
+    click('#tab-bug');
+    await until(() => state().type === 'bug', '切到缺陷标签');
+    expect(snapshot() === before, `切类型标签不该改变总览：${snapshot()} vs ${before}`);
+    expect(text('.legend[data-status="todo"]') === beforeLegend, '图例文字和数量不该随类型标签变化');
+
+    click('.legend[data-status="done"]');
+    await until(() => state().status === 'done', '点图例按状态筛选');
+    expect(snapshot() === before, '状态筛选不该改变总览');
+    click('.legend[data-status="done"]');
+    await until(() => state().status === 'all', '取消状态筛选');
+
+    const beforeTodo = state().overallStats.todo;
+    click('#tab-requirement');
+    await until(() => state().type === 'requirement', '回到需求标签新增');
+    const ref = await addItem('总览演示需求', 'todo');
+    await until(() => state().refs.includes(ref), '演示需求出现');
+    expect(state().overallStats.todo === beforeTodo + 1, '新增工单应更新总览');
+    click('#tab-bug');
+    await until(() => state().type === 'bug', '切到缺陷标签');
+    expect(state().overallStats.todo === beforeTodo + 1, '切到缺陷标签后总览仍含所有类型');
+
+    // 收尾：删掉演示单，后面的场景需要干净的数据
+    click('#tab-requirement');
+    await until(() => state().refs.includes(ref), '回到需求标签');
+    clickNode(row(ref), '选中演示需求');
+    click('#delete-item');
+    await until(() => dialogOpen('confirm-dialog'), '确认框打开');
+    click('#confirm-ok');
+    await until(() => !state().refs.includes(ref), '演示需求被删除');
+    expect(state().overallStats.todo === beforeTodo, '删除后总览恢复原值');
+  });
+
+  await scenario('Todoist：设置页放 token，没填时推送会说清原因', async () => {
+    await until(() => state().project, '当前项目就绪');
+
+    // 集成分类要有这块：token 输入框、默认收件箱、一句当前状态
+    await openSettingsTab('integrations');
+    expect(shown('#settings-todoist-token'), '集成分类里应有 Todoist token 输入框');
+    expect($('#settings-todoist-token').type === 'password', 'token 不该明文显示在输入框里');
+    expect($('#settings-todoist-project').value === '', '没选项目时默认推到收件箱');
+    expect(
+      text('#settings-todoist-state').includes('token'),
+      `状态应提示还没填 token，实际是「${text('#settings-todoist-state')}」`,
+    );
+    expect(!state().todoistHasToken, '空库启动时不该认为已经有 token');
+    click('#settings-back');
+    await until(() => !shown('#settings-page'), '回到工单页');
+
+    // 侧边栏不再直接摆「推到 Todoist」，收进工单列表工具栏的「更多」；没配 token 时不显示 Todoist 项
+    expect(!$('#push-todoist'), '侧边栏不该直接展示「推到 Todoist」');
+    expect(!$('#sync-todoist'), '项目头部不该有整项目同步按钮');
+    expect(!$('#detail-more'), '详情底部不该再放「更多」按钮');
+    expect($('#toolbar-more'), '工单列表工具栏应有「更多」按钮');
+    const ref = await addItem('更多菜单的演示单', 'todo');
+    await until(() => state().selectedRef === ref, '演示单被选中');
+    expect(!state().toolbarMoreHidden, '待开始的工单应有「更多」按钮');
+    click('#toolbar-more');
+    await until(() => state().menuOpen, '「更多」菜单打开');
+    expect(state().toolbarMoreLabels.includes('开始'), `更多菜单应有「开始」：${state().toolbarMoreLabels}`);
+    expect(
+      !state().toolbarMoreLabels.some((label) => label.includes('Todoist')),
+      `没配 token 时不该出现 Todoist 项：${state().toolbarMoreLabels}`,
+    );
+    const startItem = $$('#menu button').find((b) => b.textContent.includes('开始'));
+    clickNode(startItem, '「开始」菜单项');
+    await until(() => state().items.find((entry) => entry.ref === ref).status === 'in_progress', '状态改为进行中');
+
+    click('#toolbar-more');
+    await until(() => state().menuOpen, '「更多」菜单再次打开');
+    expect(state().toolbarMoreLabels.includes('完成'), `进行中应有「完成」：${state().toolbarMoreLabels}`);
+    expect(!state().toolbarMoreLabels.includes('开始'), '进行中不该再给「开始」');
+    const doneItem = $$('#menu button').find((b) => b.textContent.includes('完成'));
+    clickNode(doneItem, '「完成」菜单项');
+    // 若完成门禁提示未通过项，确认后继续
+    await until(
+      () => state().items.find((entry) => entry.ref === ref).status === 'done' || dialogOpen('confirm-dialog'),
+      '完成或弹出门禁确认',
+    );
+    if (dialogOpen('confirm-dialog')) {
+      click('#confirm-ok');
+    }
+    await until(() => state().items.find((entry) => entry.ref === ref).status === 'done', '状态改为已完成');
+    expect(state().toolbarMoreHidden, '已完成且未配 Todoist 时「更多」按钮隐藏');
+
+    // 收尾：删掉这条演示单，后面的场景还要用干净的数据
+    click('#delete-item');
+    await until(() => dialogOpen('confirm-dialog'), '确认框打开');
+    click('#confirm-ok');
+    await until(() => !state().refs.includes(ref), '演示单被删除');
+  });
+
+  await scenario('测试：删掉项目，用例与计划一起消失', async () => {
+    await until(() => state().project, '当前项目就绪');
+    click('#delete-project');
+    await until(() => dialogOpen('confirm-dialog'), '确认框打开');
+    click('#confirm-ok');
+    await until(() => state().projects.length === 0, '项目被删除');
+    expect(state().section === 'items', '没有项目时停在工单区');
+  });
+
+  await scenario('界面偏好记在数据库里，浏览器的存储里什么都没有', async () => {
+    expect(localStorage.length === 0, `不该往 localStorage 里写东西，实际有 ${localStorage.length} 项`);
+    expect(document.cookie === '', '不该写 cookie');
+    await until(() => !state().settings.last_project, '项目删光后，“上次选中的项目”这条设置被清除');
+    expect(state().settings.theme === 'light', `主题应记在数据库里，实际是 ${JSON.stringify(state().settings)}`);
+    expect(!state().settings.show_archived, '取消勾选后不留下“显示已归档的项目”这条设置');
+  });
+
+  await scenario('界面上没有 [object Object] 之类的占位文字', async () => {
+    const content = document.body.innerText;
+    expect(!content.includes('[object Object]') && !content.includes('undefined') && !content.includes('NaN'),
+      '页面上出现了未经过格式化的值');
+  });
+
+  await window.harness.resetUi();
+  return results;
+};

@@ -1,0 +1,1280 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="__theme__" data-density="__density__">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <meta name="harness-token" content="">
+  <title>__app_name__</title>
+  <!-- 内联的 data: 图标：省掉浏览器对 /favicon.ico 的一次 404 请求 -->
+  <link rel="icon" id="app-favicon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20' fill='none' stroke='%23282a30' stroke-width='2' stroke-linecap='round'%3E%3Cpath d='M5.5 3.5v9.5a4.5 4.5 0 0 0 9 0V3.5'/%3E%3Cpath d='M3.5 7.5h13'/%3E%3C/svg%3E">
+  <script src="theme.js"></script>
+  <link rel="stylesheet" href="app.css">
+  <script src="app.js" defer></script>
+</head>
+<body>
+
+<svg xmlns="http://www.w3.org/2000/svg" class="sprite" aria-hidden="true" focusable="false">
+  <symbol id="i-mark" viewBox="0 0 20 20"><path d="M5.5 3.5v9.5a4.5 4.5 0 0 0 9 0V3.5"/><path d="M3.5 7.5h13"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 16 16"><path d="M8 3.2v9.6M3.2 8h9.6"/></symbol>
+  <symbol id="i-search" viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.6"/><path d="M10.4 10.4 14 14"/></symbol>
+  <symbol id="i-check" viewBox="0 0 16 16"><path d="m3.2 8.4 3.1 3.1 6.5-6.9"/></symbol>
+  <symbol id="i-close" viewBox="0 0 16 16"><path d="m4 4 8 8M12 4l-8 8"/></symbol>
+  <symbol id="i-todo" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.4"/></symbol>
+  <symbol id="i-progress" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.4"/><path d="M8 3.9a4.1 4.1 0 0 1 0 8.2z" fill="currentColor" stroke="none"/></symbol>
+  <symbol id="i-done" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.4"/><path d="m5.5 8.2 1.8 1.8 3.4-3.9"/></symbol>
+  <symbol id="i-cancelled" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.4"/><path d="M4.6 11.4 11.4 4.6"/></symbol>
+  <symbol id="i-high" viewBox="0 0 16 16"><path d="m4 8.6 4-4 4 4M4 12.6l4-4 4 4"/></symbol>
+  <symbol id="i-medium" viewBox="0 0 16 16"><path d="m4 10.6 4-4 4 4"/></symbol>
+  <symbol id="i-low" viewBox="0 0 16 16"><path d="m4 5.4 4 4 4-4"/></symbol>
+  <symbol id="i-project" viewBox="0 0 16 16"><rect x="2.5" y="2.5" width="11" height="11" rx="2.2"/><path d="M5.5 10V7.6M8 10V5.4M10.5 10V6.6"/></symbol>
+  <symbol id="i-paused" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.4"/><path d="M6.7 5.8v4.4M9.3 5.8v4.4"/></symbol>
+  <symbol id="i-archived" viewBox="0 0 16 16"><path d="M2.8 3.6h10.4v3H2.8zM4 7.6v4.8h8V7.6M6.6 9.6h2.8"/></symbol>
+  <symbol id="i-restore" viewBox="0 0 16 16"><path d="M2.8 3.6h10.4v3H2.8zM4 7.6v4.8h8V7.6M8 13.6V9.2M6.2 11l1.8-1.8L9.8 11"/></symbol>
+  <symbol id="i-edit" viewBox="0 0 16 16"><path d="M9.7 3.2a1.4 1.4 0 0 1 2 0l1.1 1.1a1.4 1.4 0 0 1 0 2l-7.1 7.1-3.2.9.9-3.2z"/><path d="m8.7 4.2 3.1 3.1"/></symbol>
+  <symbol id="i-folder" viewBox="0 0 16 16"><path d="M2 5.4a1 1 0 0 1 1-1h3.3l1.4 1.5H13a1 1 0 0 1 1 1v5.1a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1z"/></symbol>
+  <symbol id="i-file" viewBox="0 0 16 16"><path d="M4 2.2h5l3 3v8.6H4z"/><path d="M9 2.2v3h3"/></symbol>
+  <symbol id="i-copy" viewBox="0 0 16 16"><rect x="5.4" y="5.4" width="8.2" height="8.2" rx="1.4"/><path d="M10.6 5.4V3.9a1.5 1.5 0 0 0-1.5-1.5H3.9a1.5 1.5 0 0 0-1.5 1.5v5.2a1.5 1.5 0 0 0 1.5 1.5h1.5"/></symbol>
+  <symbol id="i-download" viewBox="0 0 16 16"><path d="M8 2.8v7.6M4.8 7.4 8 10.6l3.2-3.2M2.8 12.8h10.4"/></symbol>
+  <symbol id="i-spark" viewBox="0 0 16 16"><path d="M8 1.9 9.5 6.5 14.1 8 9.5 9.5 8 14.1 6.5 9.5 1.9 8l4.6-1.5z"/></symbol>
+  <symbol id="i-trash" viewBox="0 0 16 16"><path d="M2.8 4.4h10.4M6.4 4.4V3a.6.6 0 0 1 .6-.6h2a.6.6 0 0 1 .6.6v1.4M4.4 4.4l.6 8.8h6l.6-8.8"/></symbol>
+  <symbol id="i-warning" viewBox="0 0 16 16"><path d="M8 2.4 14.4 13.4H1.6z"/><path d="M8 6.6v3.2M8 11.7v.1"/></symbol>
+  <symbol id="i-chevron-down" viewBox="0 0 16 16"><path d="m4 6.4 4 4 4-4"/></symbol>
+  <symbol id="i-sun" viewBox="0 0 16 16"><circle cx="8" cy="8" r="3"/><path d="M8 1.6v1.6M8 12.8v1.6M1.6 8h1.6M12.8 8h1.6M3.5 3.5l1.1 1.1M11.4 11.4l1.1 1.1M3.5 12.5l1.1-1.1M11.4 4.6l1.1-1.1"/></symbol>
+  <symbol id="i-moon" viewBox="0 0 16 16"><path d="M13.6 9.6A6 6 0 0 1 6.4 2.4a6 6 0 1 0 7.2 7.2z"/></symbol>
+  <symbol id="i-select" viewBox="0 0 24 24"><path d="m9 6.5 6 5.5-6 5.5z"/></symbol>
+  <symbol id="i-arrow-up-right" viewBox="0 0 16 16"><path d="M5 11 11 5M6.2 5H11v4.8"/></symbol>
+  <symbol id="i-grid" viewBox="0 0 16 16"><rect x="2.4" y="2.4" width="4.8" height="4.8" rx="1.1"/><rect x="8.8" y="2.4" width="4.8" height="4.8" rx="1.1"/><rect x="2.4" y="8.8" width="4.8" height="4.8" rx="1.1"/><rect x="8.8" y="8.8" width="4.8" height="4.8" rx="1.1"/></symbol>
+  <symbol id="i-list" viewBox="0 0 16 16"><path d="M5.4 4h8.2M5.4 8h8.2M5.4 12h8.2"/><circle cx="2.9" cy="4" r="1" fill="currentColor" stroke="none"/><circle cx="2.9" cy="8" r="1" fill="currentColor" stroke="none"/><circle cx="2.9" cy="12" r="1" fill="currentColor" stroke="none"/></symbol>
+  <symbol id="i-layers" viewBox="0 0 16 16"><path d="m8 2.4 5.6 2.8L8 8 2.4 5.2z"/><path d="m2.4 8 5.6 2.8L13.6 8"/><path d="m2.4 10.8 5.6 2.8 5.6-2.8"/></symbol>
+  <symbol id="i-sliders" viewBox="0 0 16 16"><path d="M2.4 5.4h11.2M2.4 10.6h11.2"/><circle cx="5.8" cy="5.4" r="1.9" fill="currentColor" stroke="none"/><circle cx="10.2" cy="10.6" r="1.9" fill="currentColor" stroke="none"/></symbol>
+</svg>
+
+<div class="app" data-od-id="app">
+  <aside class="sidebar" data-od-id="sidebar" aria-label="项目">
+    <div class="sidebar__brand">
+      <span class="brand"><svg class="brand__mark" id="brand-mark" aria-hidden="true"><use href="#i-mark"></use></svg><img class="brand__mark brand__img" id="brand-image" alt="" hidden><span class="brand__name" id="brand-name">__app_name__</span></span>
+      <button type="button" class="icon-button" id="theme-toggle" aria-label="切换到深色主题">
+        <svg class="icon" aria-hidden="true"><use id="theme-icon" href="#i-moon"></use></svg>
+      </button>
+    </div>
+
+    <button type="button" class="button button--new" id="new-project">
+      <svg class="icon" aria-hidden="true"><use href="#i-plus"></use></svg>新建项目<kbd class="kbd">P</kbd>
+    </button>
+
+    <button type="button" class="button button--ghost sidebar__overview" id="open-overview" aria-haspopup="dialog">
+      <svg class="icon" aria-hidden="true"><use href="#i-layers"></use></svg>总览
+    </button>
+
+    <div class="sidebar__heading"><span class="eyebrow">项目</span><span class="sidebar__count" id="project-count">0</span></div>
+    <nav class="projects" id="project-list" aria-label="项目列表"></nav>
+
+    <div class="sidebar__footer">
+      <button type="button" class="button button--ghost sidebar__manage" id="open-settings" aria-pressed="false">
+        <svg class="icon" aria-hidden="true"><use href="#i-sliders"></use></svg>设置
+      </button>
+    </div>
+  </aside>
+
+  <main class="main">
+    <p class="loading" id="loading" role="status">正在加载…</p>
+
+    <div class="fatal" id="fatal" hidden role="alert" tabindex="-1">
+      <h1 class="fatal__title">界面没能加载出来</h1>
+      <p class="fatal__text" id="fatal-text"></p>
+      <button type="button" class="button button--primary" id="fatal-retry">重试</button>
+    </div>
+
+    <section class="blank" id="blank-projects" hidden data-od-id="blank-projects">
+      <svg class="blank__art" viewBox="0 0 220 132" aria-hidden="true">
+        <g class="art-line">
+          <rect x="16" y="24" width="96" height="84" rx="10"/>
+          <path d="M28 62h58M28 76h40M28 90h50"/>
+        </g>
+        <rect class="art-tag" x="28" y="36" width="46" height="14" rx="4"/>
+        <path class="art-flow" d="M114 72c6 0 5-18 11-18m-5-5 5 5-5 5"/>
+        <g class="art-line">
+          <rect x="128" y="36" width="76" height="58" rx="10"/>
+          <path d="m140 54 6 5-6 5M153 59h16M140 78h24"/>
+        </g>
+      </svg>
+      <h1 class="blank__title">还没有项目</h1>
+      <p class="blank__text">新建一个项目，把需求、缺陷或者别的工单写清楚，再连同完成标准一起交给编码 Agent。</p>
+      <button type="button" class="button button--primary" id="blank-new-project">
+        <svg class="icon" aria-hidden="true"><use href="#i-plus"></use></svg>新建第一个项目
+      </button>
+    </section>
+
+
+    <section class="settings-page" id="settings-page" hidden aria-labelledby="settings-title">
+      <header class="settings-page__head">
+        <button type="button" class="button button--ghost" id="settings-back">← 返回工单</button>
+        <h1 class="settings-page__title" id="settings-title" tabindex="-1">设置</h1>
+        <p class="settings-page__text">界面偏好存在本机数据库里，关掉窗口再打开也还在；换浏览器打开同一个库，看到的也是这份设置。</p>
+      </header>
+
+      <div class="settings-tabs" id="settings-tabs" role="tablist" aria-label="设置分类">
+        <button type="button" class="tab" role="tab" id="settings-tab-general" data-settings-tab="general" aria-controls="settings-panel-general">常规</button>
+        <button type="button" class="tab" role="tab" id="settings-tab-types" data-settings-tab="types" aria-controls="settings-panel-types">类型</button>
+        <button type="button" class="tab" role="tab" id="settings-tab-tests" data-settings-tab="tests" aria-controls="settings-panel-tests">测试</button>
+        <button type="button" class="tab" role="tab" id="settings-tab-environment" data-settings-tab="environment" aria-controls="settings-panel-environment">环境</button>
+        <button type="button" class="tab" role="tab" id="settings-tab-archive" data-settings-tab="archive" aria-controls="settings-panel-archive">归档</button>
+        <button type="button" class="tab" role="tab" id="settings-tab-integrations" data-settings-tab="integrations" aria-controls="settings-panel-integrations">集成</button>
+      </div>
+
+      <div class="settings-page__body">
+        <!-- 常规：界面偏好与归档 -->
+        <section class="settings-panel" id="settings-panel-general" role="tabpanel" aria-labelledby="settings-tab-general">
+          <section class="setting">
+            <div class="setting__main">
+              <h2 class="setting__title">主题</h2>
+              <p class="setting__hint">选“跟随系统”时，由操作系统的深色模式决定，库里也不留这一项。</p>
+            </div>
+            <div class="segmented setting__control" id="theme-choice" role="group" aria-label="主题"></div>
+          </section>
+
+          <section class="setting">
+            <div class="setting__main">
+              <h2 class="setting__title">列表密度</h2>
+              <p class="setting__hint">紧凑只压工单列表的行高，屏幕小的时候一屏能多看几条。</p>
+            </div>
+            <div class="segmented setting__control" id="density-choice" role="group" aria-label="列表密度"></div>
+          </section>
+
+          <section class="setting">
+            <div class="setting__main">
+              <h2 class="setting__title">归档</h2>
+              <p class="setting__hint">已归档的项目默认不占侧栏；勾上这一项就能看到它们。</p>
+            </div>
+            <label class="check setting__control">
+              <input type="checkbox" id="settings-show-archived">
+              <span class="check__box" aria-hidden="true"><svg class="icon"><use href="#i-check"></use></svg></span>
+              显示已归档的项目
+            </label>
+          </section>
+
+          <section class="setting setting--stack">
+            <div class="setting__main">
+              <h2 class="setting__title">应用图标</h2>
+              <p class="setting__hint">显示在侧栏左上角和浏览器标签页。支持 PNG、JPEG、WebP、GIF、SVG，单个文件不超过 512 KB，建议用正方形图片。</p>
+            </div>
+            <div class="setting__control setting__control--stack">
+              <div class="setting__row">
+                <span class="icon-preview" aria-hidden="true">
+                  <svg class="icon-preview__mark" id="settings-icon-mark"><use href="#i-mark"></use></svg>
+                  <img class="icon-preview__image" id="settings-icon-image" alt="" hidden>
+                </span>
+                <button type="button" class="button button--ghost" id="settings-icon-upload">
+                  <svg class="icon" aria-hidden="true"><use href="#i-folder"></use></svg>上传图片
+                </button>
+                <button type="button" class="button button--ghost" id="settings-icon-reset" hidden>恢复默认</button>
+                <p class="setting__status" id="settings-icon-state" role="status"></p>
+                <input type="file" id="settings-icon-file"
+                       accept="image/png,image/jpeg,image/webp,image/gif,image/svg+xml,.png,.jpg,.jpeg,.webp,.gif,.svg" hidden>
+              </div>
+            </div>
+          </section>
+
+          <section class="setting setting--stack">
+            <div class="setting__main">
+              <h2 class="setting__title">应用名称</h2>
+              <p class="setting__hint">显示在侧栏左上角和窗口标题。留空恢复默认的 project-harness；最多 24 个字，只能用中英文、数字、空格以及 . _ - ·，不能包含引号、分号、尖括号等字符。</p>
+            </div>
+            <div class="setting__control setting__control--stack">
+              <label class="setting__field">
+                <span class="setting__field-label">显示名称</span>
+                <input type="text" class="field__input setting__text-input" id="settings-app-name"
+                       maxlength="24" spellcheck="false" autocomplete="off" placeholder="project-harness">
+              </label>
+            </div>
+          </section>
+        </section>
+
+        <!-- 类型：工单类型管理，列表内嵌；新建/编辑仍弹对话框 -->
+        <section class="settings-panel" id="settings-panel-types" role="tabpanel" aria-labelledby="settings-tab-types" hidden>
+          <div class="setting setting--stack">
+            <div class="setting__main">
+              <h2 class="setting__title">工单类型</h2>
+              <p class="setting__hint">需求、缺陷是内置类型。还需要别的就在下面加一个（比如“技术支持”）：它们共用同一套工单列表，只是编号前缀、两段正文的标题和状态文案不同。</p>
+            </div>
+            <div class="setting__control setting__control--stack">
+              <ul class="type-list" id="type-list"></ul>
+              <div class="field__row">
+                <button type="button" class="button button--ghost" id="new-type">
+                  <svg class="icon" aria-hidden="true"><use href="#i-plus"></use></svg>新建类型
+                </button>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- 测试：代码测试的运行器 -->
+        <section class="settings-panel" id="settings-panel-tests" role="tabpanel" aria-labelledby="settings-tab-tests" hidden>
+          <section class="setting setting--stack">
+            <div class="setting__main">
+              <h2 class="setting__title">代码测试的运行器</h2>
+              <p class="setting__hint">留空就自己找：先看项目里的 .venv / venv，再看 PATH。装了 pytest 但不在 PATH 上时，在这里指一下解释器；PHPUnit 同理。拿不准就点「自动识别」，去本机找一遍（只填空着的输入框，已有内容不覆盖）。</p>
+            </div>
+            <div class="setting__control setting__control--stack">
+              <label class="setting__field">
+                <span class="setting__field-label">Python 解释器</span>
+                <input type="text" class="field__input" id="settings-python-path" spellcheck="false"
+                       placeholder="例如 C:\code\demo\.venv\Scripts\python.exe，也可以写 py -3.12">
+              </label>
+              <label class="setting__field">
+                <span class="setting__field-label">PHPUnit 命令</span>
+                <input type="text" class="field__input" id="settings-phpunit-path" spellcheck="false"
+                       placeholder="例如 vendor/bin/phpunit 或 phpunit.phar">
+              </label>
+              <div class="setting__row">
+                <button type="button" class="button button--ghost" id="settings-detect-runners">
+                  <svg class="icon" aria-hidden="true"><use href="#i-search"></use></svg><span class="button__label">自动识别</span>
+                </button>
+                <p class="setting__status" id="settings-runner-state" role="status"></p>
+              </div>
+            </div>
+          </section>
+        </section>
+
+        <!-- 环境：本机开发工具监测（Git、npm） -->
+        <section class="settings-panel" id="settings-panel-environment" role="tabpanel" aria-labelledby="settings-tab-environment" hidden>
+          <section class="setting setting--stack">
+            <div class="setting__main">
+              <h2 class="setting__title">环境监测</h2>
+              <p class="setting__hint">检查本机的 Git 与 npm 能不能直接运行：看 PATH 里有没有对应命令，再跑一次版本命令确认。切到这个分类会自动检测，装了新工具后可以点「重新检测」刷新。</p>
+            </div>
+            <div class="setting__control setting__control--stack">
+              <ul class="environment-list" id="settings-environment-list" aria-live="polite"></ul>
+              <div class="setting__row">
+                <button type="button" class="button button--ghost" id="settings-environment-refresh">
+                  <svg class="icon" aria-hidden="true"><use href="#i-search"></use></svg><span class="button__label">重新检测</span>
+                </button>
+                <p class="setting__status" id="settings-environment-state" role="status"></p>
+              </div>
+            </div>
+          </section>
+        </section>
+
+        <!-- 归档：已归档项目与恢复入口 -->
+        <section class="settings-panel" id="settings-panel-archive" role="tabpanel" aria-labelledby="settings-tab-archive" hidden>
+          <section class="setting setting--stack">
+            <div class="setting__main">
+              <h2 class="setting__title">已归档项目</h2>
+              <p class="setting__hint">这里只列出已归档项目；点「恢复」会把项目重新放回侧栏。</p>
+            </div>
+            <div class="setting__control setting__control--stack">
+              <ul class="archive-list" id="archive-list" aria-live="polite"></ul>
+              <p class="setting__status" id="archive-empty" role="status" hidden>当前没有已归档的项目。</p>
+            </div>
+          </section>
+        </section>
+
+        <!-- 集成：Todoist -->
+        <section class="settings-panel" id="settings-panel-integrations" role="tabpanel" aria-labelledby="settings-tab-integrations" hidden>
+          <section class="setting setting--stack">
+            <div class="setting__main">
+              <h2 class="setting__title">Todoist</h2>
+              <p class="setting__hint">填上个人 API token，工单就能推到 Todoist，手机上打勾看进度。这个是单向的：本应用是源头，Todoist 跟着走；工单完成会关掉对应任务，重新打开会再恢复。</p>
+            </div>
+            <div class="setting__control setting__control--stack">
+              <label class="setting__field">
+                <span class="setting__field-label">API token</span>
+                <input type="password" class="field__input" id="settings-todoist-token" spellcheck="false" autocomplete="off"
+                       placeholder="Todoist 设置 → 集成 → 开发者 里复制；留空＝不改动已存的">
+              </label>
+              <div class="setting__row">
+                <button type="button" class="button button--ghost" id="settings-todoist-test">
+                  <svg class="icon" aria-hidden="true"><use href="#i-layers"></use></svg><span class="button__label">保存并连接</span>
+                </button>
+                <button type="button" class="button button--ghost button--danger-text" id="settings-todoist-clear" hidden>
+                  <svg class="icon" aria-hidden="true"><use href="#i-trash"></use></svg><span class="button__label">忘记 token</span>
+                </button>
+                <p class="setting__status" id="settings-todoist-state" role="status"></p>
+              </div>
+              <p class="setting__status" id="settings-todoist-crypto"></p>
+              <label class="setting__field">
+                <span class="setting__field-label">推到哪个项目</span>
+                <select class="field__input" id="settings-todoist-project">
+                  <option value="">收件箱</option>
+                </select>
+              </label>
+            </div>
+          </section>
+        </section>
+      </div>
+    </section>
+
+    <section class="workspace" id="workspace" hidden aria-labelledby="project-title">
+      <header class="project-header" data-od-id="project-header">
+        <div class="project-header__row">
+          <h1 class="project-header__title" id="project-title"></h1>
+          <span class="pill" id="project-status"></span>
+          <div class="project-header__actions">
+            <button type="button" class="button button--ghost" id="open-folder" hidden>
+              <svg class="icon" aria-hidden="true"><use href="#i-folder"></use></svg><span class="button__label">打开目录</span>
+            </button>
+            <button type="button" class="button button--ghost" id="edit-project" aria-label="编辑项目" title="编辑项目">
+              <svg class="icon" aria-hidden="true"><use href="#i-edit"></use></svg><span class="button__label">编辑</span>
+            </button>
+            <button type="button" class="button button--ghost" id="archive-project"></button>
+            <button type="button" class="button button--ghost button--danger-text" id="delete-project" aria-label="删除项目" title="删除项目">
+              <svg class="icon" aria-hidden="true"><use href="#i-trash"></use></svg><span class="button__label">删除</span>
+            </button>
+          </div>
+        </div>
+        <p class="project-header__desc" id="project-overview" hidden></p>
+        <div class="distribution" aria-label="全部工单状态分布">
+          <div class="distribution__track" id="distribution-track"></div>
+          <div class="distribution__legend" id="distribution-legend"></div>
+        </div>
+      </header>
+
+      <!-- 工单 / 测试 / 资料：项目里三块不同的东西，各自一套列表和详情 -->
+      <div class="tabs" id="section-tabs" role="tablist" aria-label="工作区">
+        <button type="button" class="tab" role="tab" id="section-tab-items" data-section="items" aria-controls="items-content">工单</button>
+        <button type="button" class="tab" role="tab" id="section-tab-tests" data-section="tests" aria-controls="test-page">测试</button>
+        <button type="button" class="tab" role="tab" id="section-tab-files" data-section="files" aria-controls="files-page">资料<span class="tab__count" id="files-count">0</span></button>
+      </div>
+
+      <!-- 工单类型切换（需求 / 缺陷 / 自定义类型），按钮由 app.js 按数据库里的类型生成 -->
+      <div class="tabs" id="type-tabs" role="tablist" aria-label="工单类型"></div>
+
+      <div class="toolbar" id="items-toolbar" data-od-id="toolbar">
+        <label class="search">
+          <svg class="icon" aria-hidden="true"><use href="#i-search"></use></svg>
+          <input type="search" class="search__input" id="search" placeholder="搜索工单" aria-label="搜索工单" autocomplete="off">
+          <kbd class="kbd kbd--static" aria-hidden="true">/</kbd>
+        </label>
+        <div class="segmented" id="priority-filter" role="group" aria-label="按优先级筛选"><span class="segmented__label">优先级</span></div>
+        <div class="toolbar__select">
+          <label class="segmented__label" for="iteration-filter">迭代</label>
+          <select class="field__input field__input--sm" id="iteration-filter" aria-label="按迭代筛选"></select>
+          <button type="button" class="button button--tiny button--ghost" id="manage-iterations">管理</button>
+        </div>
+        <div class="segmented" id="view-switch" role="group" aria-label="切换列表或看板">
+          <button type="button" data-view="list" aria-pressed="true">列表</button>
+          <button type="button" data-view="board" aria-pressed="false">看板</button>
+        </div>
+        <div class="toolbar__end">
+          <button type="button" class="button button--ghost" id="toolbar-more" aria-haspopup="menu" aria-expanded="false" hidden>
+            <span class="button__label">更多</span>
+            <svg class="icon icon--end" aria-hidden="true"><use href="#i-chevron-down"></use></svg>
+          </button>
+          <button type="button" class="button button--ghost" id="export-button" aria-haspopup="menu" aria-expanded="false">
+            <svg class="icon" aria-hidden="true"><use href="#i-download"></use></svg>导出<svg class="icon icon--end" aria-hidden="true"><use href="#i-chevron-down"></use></svg>
+          </button>
+          <button type="button" class="button button--primary" id="new-item">
+            <svg class="icon" aria-hidden="true"><use href="#i-plus"></use></svg><span class="button__label" id="new-item-label">新增工单</span><kbd class="kbd kbd--on-accent">N</kbd>
+          </button>
+        </div>
+      </div>
+
+      <div class="content" id="items-content">
+        <section class="board" id="item-board" hidden aria-label="工单看板"></section>
+        <section class="list" id="item-pane" role="tabpanel" aria-label="工单列表">
+          <table class="item-table">
+            <thead>
+              <tr>
+                <th scope="col" class="col-ref">编号</th>
+                <th scope="col" id="item-column-title">工单</th>
+                <th scope="col" class="col-status">状态</th>
+                <th scope="col" class="col-date">开始时间</th>
+                <th scope="col" class="col-date">结束时间</th>
+              </tr>
+            </thead>
+            <tbody id="item-rows"></tbody>
+          </table>
+
+          <div class="blank blank--inline" id="blank-items" hidden>
+            <svg class="blank__art blank__art--small" viewBox="0 0 220 132" aria-hidden="true">
+              <g class="art-line">
+                <rect x="62" y="22" width="96" height="84" rx="10"/>
+                <path d="M76 60h56M76 74h40M76 88h50"/>
+              </g>
+              <rect class="art-tag" x="76" y="34" width="46" height="14" rx="4"/>
+              <path class="art-flow" d="M176 96v20M166 106h20"/>
+            </svg>
+            <h2 class="blank__title" id="blank-title"></h2>
+            <p class="blank__text" id="blank-text"></p>
+            <button type="button" class="button button--primary" id="blank-action"></button>
+          </div>
+        </section>
+
+        <aside class="detail" id="detail-pane" aria-label="工单详情">
+          <div class="detail__placeholder" id="detail-placeholder">
+            <svg class="icon icon--large" aria-hidden="true"><use href="#i-select"></use></svg>
+            <p>在左侧选择一条工单，<br>查看描述和详情</p>
+          </div>
+
+          <article class="detail__body" id="detail-body" hidden>
+            <header class="detail__head">
+              <div class="detail__ref-row">
+                <span class="ref" id="detail-ref"></span>
+                <div class="dropdown" id="status-dropdown">
+                  <button type="button" class="pill pill--button" id="status-button" aria-haspopup="menu" aria-expanded="false">
+                    <svg class="icon" aria-hidden="true"><use id="detail-status-icon" href="#i-todo"></use></svg>
+                    <span id="detail-status-label"></span>
+                    <svg class="icon icon--end" aria-hidden="true"><use href="#i-chevron-down"></use></svg>
+                  </button>
+                </div>
+              </div>
+              <h2 class="detail__title" id="detail-title"></h2>
+              <p class="detail__meta" id="detail-meta"></p>
+            </header>
+
+            <div class="detail__scroll">
+              <section class="spec" aria-labelledby="detail-desc-title">
+                <h3 class="spec__title" id="detail-desc-title">描述</h3>
+                <p class="spec__text" id="detail-desc"></p>
+              </section>
+              <section class="spec" aria-labelledby="detail-outcome-title">
+                <h3 class="spec__title" id="detail-outcome-title">完成标准</h3>
+                <ul class="checklist" id="detail-outcome"></ul>
+              </section>
+
+              <section class="spec" aria-labelledby="detail-plan-title">
+                <h3 class="spec__title" id="detail-plan-title">归属与关系</h3>
+                <div class="closure">
+                  <div class="closure__head">
+                    <h4 class="closure__title">时间盒 / 父级</h4>
+                    <button type="button" class="button button--tiny button--ghost" id="edit-planning">设置</button>
+                  </div>
+                  <p class="closure__meta" id="detail-planning">（未设置）</p>
+                </div>
+                <div class="closure">
+                  <div class="closure__head">
+                    <h4 class="closure__title">依赖关系</h4>
+                    <button type="button" class="button button--tiny button--ghost" id="add-link">添加关系</button>
+                  </div>
+                  <ul class="chip-list" id="detail-links"></ul>
+                </div>
+              </section>
+
+              <section class="spec spec--closure" aria-labelledby="detail-closure-title">
+                <h3 class="spec__title" id="detail-closure-title">验收与交接</h3>
+
+                <div class="closure">
+                  <div class="closure__head">
+                    <h4 class="closure__title">覆盖用例</h4>
+                    <button type="button" class="button button--tiny button--ghost" id="link-case">关联用例</button>
+                  </div>
+                  <ul class="chip-list" id="detail-cases"></ul>
+                </div>
+
+                <div class="closure">
+                  <div class="closure__head">
+                    <h4 class="closure__title">验收命令</h4>
+                    <button type="button" class="button button--tiny button--ghost" id="run-verify">执行验收</button>
+                  </div>
+                  <div class="closure__row">
+                    <input class="field__input" id="verify-command" type="text" maxlength="500"
+                           autocomplete="off" spellcheck="false" placeholder="如 python -m pytest">
+                    <button type="button" class="button button--tiny button--ghost" id="save-verify">保存</button>
+                  </div>
+                  <p class="closure__meta" id="verify-status"></p>
+                  <pre class="closure__output" id="verify-output" hidden></pre>
+                </div>
+
+                <div class="closure">
+                  <div class="closure__head">
+                    <h4 class="closure__title">交接包</h4>
+                    <div class="closure__actions">
+                      <button type="button" class="button button--tiny button--ghost" id="handoff-md">导出 Markdown</button>
+                      <button type="button" class="button button--tiny button--ghost" id="handoff-json">导出 JSON</button>
+                    </div>
+                  </div>
+                  <p class="closure__meta">打包正文、用例、资料与验收命令，交给编码 Agent。</p>
+                </div>
+
+                <div class="closure">
+                  <h4 class="closure__title">运行记录</h4>
+                  <ul class="run-list" id="detail-runs"></ul>
+                </div>
+              </section>
+
+              <section class="spec spec--collapsible" aria-labelledby="detail-activity-title">
+                <h3 class="spec__title">
+                  <button type="button" class="spec__toggle" id="detail-activity-toggle"
+                          aria-expanded="false" aria-controls="detail-activities">
+                    <span id="detail-activity-title">活动流</span>
+                    <span class="spec__count" aria-hidden="true">0</span>
+                    <span class="sr-only" id="detail-activity-count-sr"></span>
+                    <svg class="icon spec__chevron" aria-hidden="true"><use href="#i-chevron-down"/></svg>
+                  </button>
+                </h3>
+                <ul class="run-list" id="detail-activities" hidden></ul>
+              </section>
+            </div>
+
+            <footer class="detail__actions">
+              <button type="button" class="button button--inverse" id="copy-prompt">
+                <svg class="icon" aria-hidden="true"><use id="copy-icon" href="#i-spark"></use></svg><span id="copy-label">复制 AI 提示词</span>
+              </button>
+              <button type="button" class="button button--ghost" id="edit-item">编辑</button>
+              <button type="button" class="icon-button button--danger-text" id="delete-item" aria-label="删除这条工单">
+                <svg class="icon" aria-hidden="true"><use href="#i-trash"></use></svg>
+              </button>
+            </footer>
+          </article>
+        </aside>
+      </div>
+
+      <!-- 测试：用例库（长期资产）+ 测试计划（一次执行），见 app.js 的 refreshTests -->
+      <section class="test-page" id="test-page" hidden aria-label="测试">
+        <div class="tabs" id="test-tabs" role="tablist" aria-label="测试">
+          <button type="button" class="tab" role="tab" data-view="cases" aria-selected="true" aria-controls="test-content">
+            用例库<span class="tab__count" id="test-case-count">0</span>
+          </button>
+          <button type="button" class="tab" role="tab" data-view="plans" aria-selected="false" aria-controls="test-content">
+            测试计划<span class="tab__count" id="test-plan-count">0</span>
+          </button>
+          <button type="button" class="tab" role="tab" data-view="code" aria-selected="false" aria-controls="test-content">
+            代码测试<span class="tab__count" id="test-code-count">0</span>
+          </button>
+        </div>
+
+        <div class="toolbar" id="test-toolbar">
+          <label class="search">
+            <svg class="icon" aria-hidden="true"><use href="#i-search"></use></svg>
+            <input type="search" class="search__input" id="test-search" placeholder="搜索用例" aria-label="搜索用例" autocomplete="off">
+          </label>
+          <div class="toolbar__end">
+            <button type="button" class="button button--ghost" id="code-rescan" hidden>
+              <svg class="icon" aria-hidden="true"><use href="#i-search"></use></svg>重新扫描
+            </button>
+            <button type="button" class="button button--ghost" id="code-run-all" hidden>
+              <svg class="icon" aria-hidden="true"><use href="#i-spark"></use></svg>全部运行
+            </button>
+            <button type="button" class="button button--ghost" id="test-export">
+              <svg class="icon" aria-hidden="true"><use href="#i-download"></use></svg>导出
+            </button>
+            <button type="button" class="button button--primary" id="test-new">
+              <svg class="icon" aria-hidden="true"><use href="#i-plus"></use></svg><span id="test-new-label">新增用例</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="content" id="test-content">
+          <section class="list" id="test-pane" role="tabpanel" aria-label="用例列表">
+            <table class="item-table" id="case-table" hidden>
+              <thead>
+                <tr>
+                  <th scope="col" class="col-ref">编号</th>
+                  <th scope="col" id="test-column-title">用例</th>
+                  <th scope="col" class="col-status">状态</th>
+                  <th scope="col" class="col-date">步骤</th>
+                  <th scope="col" class="col-date">更新</th>
+                </tr>
+              </thead>
+              <tbody id="case-rows"></tbody>
+            </table>
+
+            <table class="item-table" id="plan-table" hidden>
+              <thead>
+                <tr>
+                  <th scope="col">计划</th>
+                  <th scope="col" class="col-status">状态</th>
+                  <th scope="col" class="col-date">进度</th>
+                  <th scope="col" class="col-date">起止</th>
+                </tr>
+              </thead>
+              <tbody id="plan-rows"></tbody>
+            </table>
+
+            <table class="item-table" id="code-table" hidden>
+              <thead>
+                <tr>
+                  <th scope="col">文件</th>
+                  <th scope="col" class="col-status">语言</th>
+                  <th scope="col" class="col-date">单测</th>
+                </tr>
+              </thead>
+              <tbody id="code-rows"></tbody>
+            </table>
+
+            <div class="blank blank--inline" id="test-blank" hidden>
+              <svg class="blank__art blank__art--small" viewBox="0 0 220 132" aria-hidden="true">
+                <g class="art-line">
+                  <rect x="62" y="22" width="96" height="84" rx="10"/>
+                  <path d="M76 58h56M76 72h40M76 86h50"/>
+                </g>
+                <path class="art-flow" d="m78 42 6 5-6 5M90 47h22"/>
+              </svg>
+              <h2 class="blank__title" id="test-blank-title"></h2>
+              <p class="blank__text" id="test-blank-text"></p>
+              <button type="button" class="button button--primary" id="test-blank-action"></button>
+            </div>
+          </section>
+
+          <aside class="detail" id="test-detail" aria-label="测试详情">
+            <div class="detail__placeholder" id="test-placeholder">
+              <svg class="icon icon--large" aria-hidden="true"><use href="#i-select"></use></svg>
+              <p>在左侧选择一条用例或计划，<br>查看步骤与执行情况</p>
+            </div>
+
+            <article class="detail__body" id="case-body" hidden>
+              <header class="detail__head">
+                <div class="detail__ref-row">
+                  <span class="ref" id="case-ref"></span>
+                  <span class="pill" id="case-status"></span>
+                </div>
+                <h2 class="detail__title" id="case-title"></h2>
+                <p class="detail__meta" id="case-meta"></p>
+              </header>
+              <div class="detail__scroll">
+                <section class="spec">
+                  <h3 class="spec__title">前置条件</h3>
+                  <p class="spec__text" id="case-precondition"></p>
+                </section>
+                <section class="spec">
+                  <h3 class="spec__title">步骤</h3>
+                  <ol class="steps" id="case-steps"></ol>
+                </section>
+              </div>
+              <footer class="detail__actions">
+                <button type="button" class="button button--ghost" id="case-edit">编辑</button>
+                <button type="button" class="button button--ghost" id="case-plan">加入计划</button>
+                <button type="button" class="icon-button button--danger-text" id="case-delete" aria-label="删除这条用例">
+                  <svg class="icon" aria-hidden="true"><use href="#i-trash"></use></svg>
+                </button>
+              </footer>
+            </article>
+
+            <article class="detail__body" id="plan-body" hidden>
+              <header class="detail__head">
+                <div class="detail__ref-row">
+                  <span class="pill" id="plan-status"></span>
+                  <span class="detail__hint" id="plan-hint"></span>
+                </div>
+                <h2 class="detail__title" id="plan-title"></h2>
+                <p class="detail__meta" id="plan-meta"></p>
+              </header>
+              <div class="detail__scroll">
+                <section class="spec">
+                  <h3 class="spec__title">说明</h3>
+                  <p class="spec__text" id="plan-desc"></p>
+                </section>
+                <section class="spec">
+                  <h3 class="spec__title">进度</h3>
+                  <p class="progress-line" id="plan-progress"></p>
+                </section>
+                <section class="spec">
+                  <h3 class="spec__title">执行清单</h3>
+                  <div class="run-list" id="plan-runs"></div>
+                </section>
+              </div>
+              <footer class="detail__actions">
+                <button type="button" class="button button--ghost" id="plan-export">
+                  <svg class="icon" aria-hidden="true"><use href="#i-download"></use></svg>导出报告
+                </button>
+                <button type="button" class="button button--ghost" id="plan-edit">编辑</button>
+                <button type="button" class="icon-button button--danger-text" id="plan-delete" aria-label="删除这个计划">
+                  <svg class="icon" aria-hidden="true"><use href="#i-trash"></use></svg>
+                </button>
+              </footer>
+            </article>
+
+            <article class="detail__body" id="code-body" hidden>
+              <header class="detail__head">
+                <div class="detail__ref-row">
+                  <span class="ref" id="code-lang"></span>
+                  <span class="pill" id="code-status" data-result="untested" hidden></span>
+                  <span class="detail__hint" id="code-hint"></span>
+                </div>
+                <h2 class="detail__title" id="code-title"></h2>
+                <p class="detail__meta" id="code-meta"></p>
+              </header>
+              <div class="detail__scroll">
+                <section class="spec">
+                  <h3 class="spec__title">单元测试</h3>
+                  <ul class="code-tests" id="code-tests"></ul>
+                </section>
+                <section class="spec" id="code-result-block" hidden>
+                  <h3 class="spec__title">运行结果</h3>
+                  <p class="progress-line" id="code-result-line"></p>
+                  <div class="run-list" id="code-cases"></div>
+                  <details class="code-output" id="code-output-box" hidden>
+                    <summary>命令与输出</summary>
+                    <pre class="code-output__pre" id="code-output"></pre>
+                  </details>
+                </section>
+              </div>
+              <footer class="detail__actions">
+                <button type="button" class="button button--primary" id="code-run">运行这个文件</button>
+              </footer>
+            </article>
+          </aside>
+        </div>
+      </section>
+
+      <!-- 资料：本机路径引用 + 软件内虚拟相对路径（文件夹只是路径前缀，不单独落库） -->
+      <section class="files-page" id="files-page" hidden aria-label="项目资料">
+        <div class="toolbar" id="files-toolbar">
+          <label class="search">
+            <svg class="icon" aria-hidden="true"><use href="#i-search"></use></svg>
+            <input type="search" class="search__input" id="files-search" placeholder="搜索虚拟路径或备注" aria-label="搜索资料" autocomplete="off">
+          </label>
+          <div class="toolbar__end">
+            <button type="button" class="button button--ghost" id="files-add-manual" hidden>手工登记</button>
+            <button type="button" class="button button--ghost" id="files-add-folder">
+              <svg class="icon" aria-hidden="true"><use href="#i-folder"></use></svg><span class="button__label">添加文件夹</span>
+            </button>
+            <button type="button" class="button button--primary" id="files-add">
+              <svg class="icon" aria-hidden="true"><use href="#i-plus"></use></svg><span class="button__label">添加文件</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="content" id="files-content">
+          <section class="list" id="files-pane" role="tabpanel" aria-label="资料列表">
+            <table class="item-table" id="files-table">
+              <thead>
+                <tr>
+                  <th scope="col" id="files-column-name">虚拟路径</th>
+                  <th scope="col" class="col-date">大小</th>
+                  <th scope="col" class="col-status">状态</th>
+                  <th scope="col">备注</th>
+                  <th scope="col" class="col-files-actions">操作</th>
+                </tr>
+              </thead>
+              <tbody id="files-rows"></tbody>
+            </table>
+            <div class="blank blank--inline" id="files-blank" hidden>
+              <svg class="blank__art blank__art--small" viewBox="0 0 220 132" aria-hidden="true">
+                <g class="art-line">
+                  <rect x="62" y="22" width="96" height="84" rx="10"/>
+                  <path d="M76 60h56M76 74h40M76 88h50"/>
+                </g>
+                <rect class="art-tag" x="76" y="34" width="46" height="14" rx="4"/>
+              </svg>
+              <h2 class="blank__title">还没有关联资料</h2>
+              <p class="blank__text">添加电脑本地的文件或文件夹，只记录路径引用，不复制文件内容；文件夹用虚拟相对路径表示。</p>
+              <button type="button" class="button button--primary" id="files-blank-action">添加文件</button>
+            </div>
+          </section>
+
+          <aside class="detail" id="files-detail" aria-label="资料详情">
+            <div class="detail__placeholder" id="files-detail-placeholder">
+              <svg class="icon icon--large" aria-hidden="true"><use href="#i-select"></use></svg>
+              <p>在左侧选择一份资料，<br>查看与修改备注</p>
+            </div>
+
+            <article class="detail__body" id="files-detail-body" hidden>
+              <header class="detail__head">
+                <div class="detail__ref-row">
+                  <span class="pill" id="file-detail-status"></span>
+                  <span class="detail__hint" id="file-detail-size"></span>
+                </div>
+                <h2 class="detail__title" id="file-detail-title"></h2>
+                <p class="detail__meta" id="file-detail-path"></p>
+              </header>
+              <div class="detail__scroll">
+                <section class="spec" aria-labelledby="file-detail-note-title">
+                  <h3 class="spec__title" id="file-detail-note-title">备注</h3>
+                  <textarea class="field__input field__input--area file-detail__note" id="file-detail-note" rows="8" maxlength="2000" placeholder="给这份资料写点备注…"></textarea>
+                  <p class="field__error" id="file-detail-note-error" role="alert" hidden></p>
+                </section>
+              </div>
+              <footer class="detail__actions">
+                <button type="button" class="button button--primary" id="file-detail-save">保存备注</button>
+                <button type="button" class="button button--ghost" id="file-detail-open">打开</button>
+                <button type="button" class="button button--ghost" id="file-detail-edit">编辑资料</button>
+                <button type="button" class="icon-button button--danger-text" id="file-detail-delete" aria-label="移除这条资料记录">
+                  <svg class="icon" aria-hidden="true"><use href="#i-trash"></use></svg>
+                </button>
+              </footer>
+            </article>
+          </aside>
+        </div>
+      </section>
+    </section>
+  </main>
+</div>
+
+<div class="menu" id="menu" role="menu" hidden></div>
+
+<dialog class="dialog" id="project-dialog" aria-labelledby="project-dialog-title">
+  <form class="form" id="project-form" novalidate>
+    <header class="dialog__head">
+      <h2 class="dialog__title" id="project-dialog-title">新建项目</h2>
+      <button type="button" class="icon-button" data-close aria-label="关闭"><svg class="icon" aria-hidden="true"><use href="#i-close"></use></svg></button>
+    </header>
+
+    <div class="form__summary" id="project-summary" tabindex="-1" role="alert" hidden></div>
+
+    <div class="field">
+      <label class="field__label" for="project-name">名称</label>
+      <input class="field__input" id="project-name" name="name" type="text" required maxlength="80" autocomplete="off" spellcheck="false" aria-describedby="project-name-error">
+      <p class="field__error" id="project-name-error" role="alert" hidden></p>
+    </div>
+
+    <fieldset class="field">
+      <legend class="field__label">状态</legend>
+      <div class="segmented" id="project-status-group"></div>
+    </fieldset>
+
+    <div class="field">
+      <label class="field__label" for="project-path">项目路径<span class="field__optional">选填</span></label>
+      <div class="field__row">
+        <input class="field__input" id="project-path" name="path" type="text" placeholder="D:\code\my-project" autocomplete="off" spellcheck="false" aria-describedby="project-path-hint">
+        <button type="button" class="button button--ghost" id="project-browse" hidden>浏览…</button>
+      </div>
+      <p class="field__hint" id="project-path-hint">代码所在的目录，之后可以在这里直接打开它。</p>
+    </div>
+
+    <div class="field">
+      <label class="field__label" for="project-desc">描述<span class="field__optional">选填</span></label>
+      <textarea class="field__input field__input--area" id="project-desc" name="description" rows="4" maxlength="2000"></textarea>
+    </div>
+
+    <footer class="dialog__foot">
+      <button type="button" class="button button--ghost" data-close>取消</button>
+      <button type="submit" class="button button--primary" id="project-submit">保存项目</button>
+    </footer>
+  </form>
+</dialog>
+
+<dialog class="dialog" id="item-dialog" aria-labelledby="item-dialog-title">
+  <form class="form" id="item-form" novalidate>
+    <header class="dialog__head">
+      <h2 class="dialog__title" id="item-dialog-title">新增工单</h2>
+      <button type="button" class="icon-button" data-close aria-label="关闭"><svg class="icon" aria-hidden="true"><use href="#i-close"></use></svg></button>
+    </header>
+
+    <div class="form__summary" id="item-summary" tabindex="-1" role="alert" hidden></div>
+
+    <div class="field">
+      <label class="field__label" for="item-title">标题</label>
+      <input class="field__input" id="item-title" name="title" type="text" required maxlength="200" autocomplete="off" aria-describedby="item-title-error">
+      <p class="field__error" id="item-title-error" role="alert" hidden></p>
+    </div>
+
+    <div class="field field--pair">
+      <fieldset class="field__group">
+        <legend class="field__label">状态</legend>
+        <div class="segmented" id="item-status-group"></div>
+      </fieldset>
+      <fieldset class="field__group">
+        <legend class="field__label">优先级</legend>
+        <div class="segmented" id="item-priority-group"></div>
+      </fieldset>
+    </div>
+
+    <div class="field field--pair">
+      <div class="field__group field__group--fill">
+        <label class="field__label" for="item-start-at">开始时间<span class="field__optional">选填</span></label>
+        <input class="field__input" id="item-start-at" name="start_at" type="date">
+      </div>
+      <div class="field__group field__group--fill">
+        <label class="field__label" for="item-end-at">结束时间<span class="field__optional">选填</span></label>
+        <input class="field__input" id="item-end-at" name="end_at" type="date" aria-describedby="item-end-at-error">
+        <p class="field__error" id="item-end-at-error" role="alert" hidden></p>
+      </div>
+    </div>
+
+    <div class="field">
+      <label class="field__label" for="item-desc" id="item-desc-label">描述</label>
+      <textarea class="field__input field__input--area" id="item-desc" name="description" rows="6" maxlength="20000" aria-describedby="item-desc-hint"></textarea>
+      <p class="field__hint" id="item-desc-hint">写清楚要做什么、给谁用、有哪些边界情况。</p>
+    </div>
+
+    <div class="field">
+      <label class="field__label" for="item-outcome" id="item-outcome-label">完成标准</label>
+      <textarea class="field__input field__input--area" id="item-outcome" name="outcome" rows="4" maxlength="20000" aria-describedby="item-outcome-hint"></textarea>
+      <p class="field__hint" id="item-outcome-hint">每行一条。实现完成后，编码 Agent 会逐条核对。</p>
+    </div>
+
+    <footer class="dialog__foot">
+      <span class="dialog__context" id="item-context"></span>
+      <button type="button" class="button button--ghost" data-close>取消</button>
+      <button type="submit" class="button button--primary" id="item-submit">保存工单</button>
+    </footer>
+  </form>
+</dialog>
+
+<dialog class="dialog" id="type-dialog" aria-labelledby="type-dialog-title">
+  <form class="form" id="type-form" novalidate>
+    <header class="dialog__head">
+      <h2 class="dialog__title" id="type-dialog-title">新建工单类型</h2>
+      <button type="button" class="icon-button" data-close aria-label="关闭"><svg class="icon" aria-hidden="true"><use href="#i-close"></use></svg></button>
+    </header>
+
+    <div class="form__summary" id="type-summary" tabindex="-1" role="alert" hidden></div>
+
+    <div class="field field--pair">
+      <div class="field__group field__group--fill">
+        <label class="field__label" for="type-name">名称</label>
+        <input class="field__input" id="type-name" type="text" required maxlength="20" autocomplete="off" placeholder="技术支持" aria-describedby="type-name-error">
+        <p class="field__error" id="type-name-error" role="alert" hidden></p>
+      </div>
+      <div class="field__group field__group--fill">
+        <label class="field__label" for="type-prefix">编号前缀</label>
+        <input class="field__input" id="type-prefix" type="text" maxlength="6" autocomplete="off" placeholder="SUP" aria-describedby="type-prefix-hint">
+        <p class="field__hint" id="type-prefix-hint">编号形如 SUP-001；留空会自动挑一个。</p>
+        <p class="field__error" id="type-prefix-error" role="alert" hidden></p>
+      </div>
+    </div>
+
+    <div class="field field--pair">
+      <div class="field__group field__group--fill">
+        <label class="field__label" for="type-detail">第一段的标题<span class="field__optional">选填</span></label>
+        <input class="field__input" id="type-detail" type="text" maxlength="20" placeholder="问题描述">
+      </div>
+      <div class="field__group field__group--fill">
+        <label class="field__label" for="type-extra">第二段的标题<span class="field__optional">选填</span></label>
+        <input class="field__input" id="type-extra" type="text" maxlength="20" placeholder="处理结果">
+      </div>
+    </div>
+
+    <fieldset class="field">
+      <legend class="field__label">状态文案<span class="field__optional">留空就用通用文案</span></legend>
+      <div class="status-labels">
+        <div class="status-labels__cell">
+          <label class="field__label" for="type-todo">待开始</label>
+          <input class="field__input" id="type-todo" type="text" maxlength="8" placeholder="待开始">
+        </div>
+        <div class="status-labels__cell">
+          <label class="field__label" for="type-progress">进行中</label>
+          <input class="field__input" id="type-progress" type="text" maxlength="8" placeholder="进行中">
+        </div>
+        <div class="status-labels__cell">
+          <label class="field__label" for="type-done">已完成</label>
+          <input class="field__input" id="type-done" type="text" maxlength="8" placeholder="已完成">
+        </div>
+        <div class="status-labels__cell">
+          <label class="field__label" for="type-cancelled">已取消</label>
+          <input class="field__input" id="type-cancelled" type="text" maxlength="8" placeholder="已取消">
+        </div>
+      </div>
+    </fieldset>
+
+    <footer class="dialog__foot">
+      <button type="button" class="button button--ghost" data-close>取消</button>
+      <button type="submit" class="button button--primary" id="type-submit">保存类型</button>
+    </footer>
+  </form>
+</dialog>
+
+<dialog class="dialog dialog--wide" id="case-dialog" aria-labelledby="case-dialog-title">
+  <form class="form" id="case-form" novalidate>
+    <header class="dialog__head">
+      <h2 class="dialog__title" id="case-dialog-title">新增用例</h2>
+      <button type="button" class="icon-button" data-close aria-label="关闭"><svg class="icon" aria-hidden="true"><use href="#i-close"></use></svg></button>
+    </header>
+
+    <div class="form__summary" id="case-summary" tabindex="-1" role="alert" hidden></div>
+
+    <div class="field">
+      <label class="field__label" for="case-title-input">标题</label>
+      <input class="field__input" id="case-title-input" type="text" required maxlength="200" autocomplete="off" placeholder="登录成功后跳转到首页" aria-describedby="case-title-error">
+      <p class="field__error" id="case-title-error" role="alert" hidden></p>
+    </div>
+
+    <div class="field field--pair">
+      <fieldset class="field__group">
+        <legend class="field__label">优先级</legend>
+        <div class="segmented" id="case-priority-group"></div>
+      </fieldset>
+      <fieldset class="field__group">
+        <legend class="field__label">状态</legend>
+        <div class="segmented" id="case-status-group"></div>
+      </fieldset>
+    </div>
+
+    <div class="field">
+      <label class="field__label" for="case-precondition-input">前置条件<span class="field__optional">选填</span></label>
+      <textarea class="field__input field__input--area" id="case-precondition-input" rows="2" maxlength="2000" placeholder="账号已注册、处于未登录状态"></textarea>
+    </div>
+
+    <div class="field">
+      <span class="field__label">步骤</span>
+      <div class="step-head" aria-hidden="true">
+        <span>#</span><span>操作</span><span>预期结果</span><span></span>
+      </div>
+      <div class="step-editor" id="step-editor"></div>
+      <div class="field__row">
+        <button type="button" class="button button--ghost" id="step-add">
+          <svg class="icon" aria-hidden="true"><use href="#i-plus"></use></svg>添加步骤
+        </button>
+      </div>
+      <p class="field__hint">一行一小步。执行时逐步走，失败能定位到具体哪一步。</p>
+    </div>
+
+    <footer class="dialog__foot">
+      <span class="dialog__context" id="case-context"></span>
+      <button type="button" class="button button--ghost" data-close>取消</button>
+      <button type="submit" class="button button--primary" id="case-submit">保存用例</button>
+    </footer>
+  </form>
+</dialog>
+
+<dialog class="dialog dialog--wide" id="plan-dialog" aria-labelledby="plan-dialog-title">
+  <form class="form" id="plan-form" novalidate>
+    <header class="dialog__head">
+      <h2 class="dialog__title" id="plan-dialog-title">新建测试计划</h2>
+      <button type="button" class="icon-button" data-close aria-label="关闭"><svg class="icon" aria-hidden="true"><use href="#i-close"></use></svg></button>
+    </header>
+
+    <div class="form__summary" id="plan-summary" tabindex="-1" role="alert" hidden></div>
+
+    <div class="field">
+      <label class="field__label" for="plan-name-input">名称</label>
+      <input class="field__input" id="plan-name-input" type="text" required maxlength="100" autocomplete="off" placeholder="v1.2 回归" aria-describedby="plan-name-error">
+      <p class="field__error" id="plan-name-error" role="alert" hidden></p>
+    </div>
+
+    <fieldset class="field">
+      <legend class="field__label">状态</legend>
+      <div class="segmented" id="plan-status-group"></div>
+    </fieldset>
+
+    <div class="field field--pair">
+      <div class="field__group field__group--fill">
+        <label class="field__label" for="plan-start">开始时间<span class="field__optional">选填</span></label>
+        <input class="field__input" id="plan-start" type="date">
+      </div>
+      <div class="field__group field__group--fill">
+        <label class="field__label" for="plan-end">结束时间<span class="field__optional">选填</span></label>
+        <input class="field__input" id="plan-end" type="date" aria-describedby="plan-end-error">
+        <p class="field__error" id="plan-end-error" role="alert" hidden></p>
+      </div>
+    </div>
+
+    <div class="field">
+      <label class="field__label" for="plan-desc-input">说明<span class="field__optional">选填</span></label>
+      <textarea class="field__input field__input--area" id="plan-desc-input" rows="3" maxlength="2000" placeholder="这一轮想验证什么"></textarea>
+    </div>
+
+    <div class="field">
+      <span class="field__label">执行的用例<span class="field__optional" id="plan-case-count"></span></span>
+      <div class="case-picker" id="plan-cases"></div>
+    </div>
+
+    <footer class="dialog__foot">
+      <span class="dialog__context" id="plan-context"></span>
+      <button type="button" class="button button--ghost" data-close>取消</button>
+      <button type="submit" class="button button--primary" id="plan-submit">保存计划</button>
+    </footer>
+  </form>
+</dialog>
+
+<dialog class="dialog" id="case-link-dialog" aria-labelledby="case-link-dialog-title">
+  <form method="dialog" class="dialog__form" id="case-link-form">
+    <header class="dialog__head">
+      <h2 class="dialog__title" id="case-link-dialog-title">关联测试用例</h2>
+      <button type="button" class="icon-button" data-close aria-label="关闭对话框">
+        <svg class="icon" aria-hidden="true"><use href="#i-close"></use></svg>
+      </button>
+    </header>
+    <p class="dialog__hint">勾选覆盖这条工单的用例；关联只做引用，不复制用例内容。</p>
+    <ul class="pick-list" id="case-link-rows"></ul>
+    <footer class="dialog__actions">
+      <button type="button" class="button button--ghost" data-close>取消</button>
+      <button type="submit" class="button button--primary" id="case-link-submit">保存关联</button>
+    </footer>
+  </form>
+</dialog>
+
+<dialog class="dialog" id="iteration-dialog" aria-labelledby="iteration-dialog-title">
+  <form method="dialog" class="dialog__form" id="iteration-form">
+    <header class="dialog__head">
+      <h2 class="dialog__title" id="iteration-dialog-title">管理迭代 / 里程碑</h2>
+      <button type="button" class="icon-button" data-close aria-label="关闭对话框">
+        <svg class="icon" aria-hidden="true"><use href="#i-close"></use></svg>
+      </button>
+    </header>
+    <p class="dialog__hint">时间盒用来给工单分批；删除时间盒不会删掉里面的工单，只是解除归属。</p>
+    <ul class="pick-list" id="iteration-rows"></ul>
+    <div class="field field--pair">
+      <div class="field__group field__group--fill">
+        <label class="field__label" for="iteration-name">名称</label>
+        <input class="field__input" id="iteration-name" type="text" maxlength="100" autocomplete="off" placeholder="如 Sprint 3">
+      </div>
+      <div class="field__group">
+        <label class="field__label" for="iteration-kind">类型</label>
+        <select class="field__input" id="iteration-kind">
+          <option value="iteration">迭代</option>
+          <option value="milestone">里程碑</option>
+        </select>
+      </div>
+    </div>
+    <div class="field field--pair">
+      <div class="field__group field__group--fill">
+        <label class="field__label" for="iteration-start">开始时间</label>
+        <input class="field__input" id="iteration-start" type="date">
+      </div>
+      <div class="field__group field__group--fill">
+        <label class="field__label" for="iteration-end">结束时间</label>
+        <input class="field__input" id="iteration-end" type="date">
+      </div>
+    </div>
+    <footer class="dialog__actions">
+      <button type="button" class="button button--ghost" data-close>关闭</button>
+      <button type="submit" class="button button--primary" id="iteration-submit">新建时间盒</button>
+    </footer>
+  </form>
+</dialog>
+
+<dialog class="dialog" id="planning-dialog" aria-labelledby="planning-dialog-title">
+  <form method="dialog" class="dialog__form" id="planning-form">
+    <header class="dialog__head">
+      <h2 class="dialog__title" id="planning-dialog-title">设置时间盒 / 父级</h2>
+      <button type="button" class="icon-button" data-close aria-label="关闭对话框">
+        <svg class="icon" aria-hidden="true"><use href="#i-close"></use></svg>
+      </button>
+    </header>
+    <div class="field">
+      <label class="field__label" for="planning-iteration">时间盒</label>
+      <select class="field__input" id="planning-iteration"></select>
+    </div>
+    <div class="field">
+      <label class="field__label" for="planning-parent">父级工单</label>
+      <select class="field__input" id="planning-parent"></select>
+      <p class="field__hint">父级留空表示顶级工单；删除父级时子工单会保留。</p>
+    </div>
+    <footer class="dialog__actions">
+      <button type="button" class="button button--ghost" data-close>取消</button>
+      <button type="submit" class="button button--primary" id="planning-submit">保存</button>
+    </footer>
+  </form>
+</dialog>
+
+<dialog class="dialog" id="link-dialog" aria-labelledby="link-dialog-title">
+  <form method="dialog" class="dialog__form" id="link-form">
+    <header class="dialog__head">
+      <h2 class="dialog__title" id="link-dialog-title">添加依赖关系</h2>
+      <button type="button" class="icon-button" data-close aria-label="关闭对话框">
+        <svg class="icon" aria-hidden="true"><use href="#i-close"></use></svg>
+      </button>
+    </header>
+    <div class="field">
+      <label class="field__label" for="link-relation">关系</label>
+      <select class="field__input" id="link-relation">
+        <option value="blocks">阻塞（目标工单要等这条完成）</option>
+        <option value="relates">关联</option>
+        <option value="duplicates">重复</option>
+      </select>
+    </div>
+    <div class="field">
+      <label class="field__label" for="link-target">目标工单</label>
+      <select class="field__input" id="link-target"></select>
+      <p class="field__hint" id="link-hint">会形成环的阻塞链会被拒绝。</p>
+    </div>
+    <footer class="dialog__actions">
+      <button type="button" class="button button--ghost" data-close>取消</button>
+      <button type="submit" class="button button--primary" id="link-submit">添加</button>
+    </footer>
+  </form>
+</dialog>
+
+<dialog class="dialog" id="file-add-dialog" aria-labelledby="file-add-dialog-title">
+  <form class="form" id="file-add-form" novalidate>
+    <header class="dialog__head">
+      <h2 class="dialog__title" id="file-add-dialog-title">登记资料</h2>
+      <button type="button" class="icon-button" data-close aria-label="关闭"><svg class="icon" aria-hidden="true"><use href="#i-close"></use></svg></button>
+    </header>
+
+    <div class="form__summary" id="file-add-summary" tabindex="-1" role="alert" hidden></div>
+
+    <div class="field">
+      <label class="field__label" for="file-add-prefix">放到虚拟目录<span class="field__optional">选填</span></label>
+      <input class="field__input" id="file-add-prefix" name="vprefix" type="text" maxlength="300" autocomplete="off" spellcheck="false" placeholder="如 产品资料/设计稿" aria-describedby="file-add-prefix-hint">
+      <p class="field__hint" id="file-add-prefix-hint">资料以「虚拟目录/文件名」展示；添加文件夹时会自动带一层文件夹名。留空放在根目录。</p>
+      <p class="field__error" id="file-add-prefix-error" role="alert" hidden></p>
+    </div>
+
+    <footer class="dialog__foot">
+      <span class="dialog__context" id="file-add-context"></span>
+      <button type="button" class="button button--ghost" data-close>取消</button>
+      <button type="submit" class="button button--primary" id="file-add-submit">登记</button>
+    </footer>
+  </form>
+</dialog>
+
+<dialog class="dialog" id="file-dialog" aria-labelledby="file-dialog-title">
+  <form class="form" id="file-form" novalidate>
+    <header class="dialog__head">
+      <h2 class="dialog__title" id="file-dialog-title">登记资料</h2>
+      <button type="button" class="icon-button" data-close aria-label="关闭"><svg class="icon" aria-hidden="true"><use href="#i-close"></use></svg></button>
+    </header>
+
+    <div class="form__summary" id="file-summary" tabindex="-1" role="alert" hidden></div>
+
+    <div class="field">
+      <label class="field__label" for="file-path">本机路径</label>
+      <div class="field__row">
+        <input class="field__input" id="file-path" name="path" type="text" required maxlength="1000" autocomplete="off" spellcheck="false" placeholder="D:\docs\需求文档.md" aria-describedby="file-path-error">
+        <button type="button" class="button button--ghost" id="file-browse" hidden>浏览…</button>
+      </div>
+      <p class="field__hint">只保存路径引用，不复制文件内容；文件移动后可以用「浏览…」重新定位。</p>
+      <p class="field__error" id="file-path-error" role="alert" hidden></p>
+    </div>
+
+    <div class="field">
+      <label class="field__label" for="file-vpath">虚拟路径</label>
+      <input class="field__input" id="file-vpath" name="vpath" type="text" required maxlength="500" autocomplete="off" spellcheck="false" placeholder="需求文档/说明.md" aria-describedby="file-vpath-hint">
+      <p class="field__hint" id="file-vpath-hint">用 / 分隔虚拟文件夹；最后一段是显示名，与本机目录无关。</p>
+      <p class="field__error" id="file-vpath-error" role="alert" hidden></p>
+    </div>
+
+    <div class="field">
+      <label class="field__label" for="file-note">备注<span class="field__optional">选填</span></label>
+      <textarea class="field__input field__input--area" id="file-note" rows="3" maxlength="2000"></textarea>
+    </div>
+
+    <footer class="dialog__foot">
+      <span class="dialog__context" id="file-context"></span>
+      <button type="button" class="button button--ghost" data-close>取消</button>
+      <button type="submit" class="button button--primary" id="file-submit">保存</button>
+    </footer>
+  </form>
+</dialog>
+
+<dialog class="dialog dialog--overview" id="overview-dialog" aria-labelledby="overview-title">
+  <header class="overview__head">
+    <div class="overview__head-left">
+      <h2 class="dialog__title" id="overview-title">多项目总览</h2>
+      <div class="segmented overview__views" id="overview-views" role="group" aria-label="总览视图">
+        <button type="button" data-overview-view="grid" aria-pressed="true" aria-label="并排看" title="并排看">
+          <svg class="icon" aria-hidden="true"><use href="#i-grid"></use></svg>
+        </button>
+        <button type="button" data-overview-view="list" aria-pressed="false" aria-label="列表看" title="列表看">
+          <svg class="icon" aria-hidden="true"><use href="#i-list"></use></svg>
+        </button>
+      </div>
+    </div>
+    <div class="overview__head-right">
+      <span class="overview__count" id="overview-count"></span>
+      <select class="overview__filter" id="overview-status" aria-label="按状态筛选项目">
+        <option value="all">全部</option>
+        <option value="active">进行中</option>
+        <option value="paused">已暂停</option>
+        <option value="archived">已归档</option>
+      </select>
+      <button type="button" class="icon-button" id="overview-close" aria-label="关闭总览">
+        <svg class="icon" aria-hidden="true"><use href="#i-close"></use></svg>
+      </button>
+    </div>
+  </header>
+  <div class="overview__body" id="overview-body"></div>
+</dialog>
+
+<dialog class="dialog dialog--confirm" id="confirm-dialog" role="alertdialog" aria-modal="true" aria-labelledby="confirm-title" aria-describedby="confirm-message">
+  <div class="confirm">
+    <span class="confirm__icon" aria-hidden="true"><svg class="icon"><use href="#i-warning"></use></svg></span>
+    <div class="confirm__text">
+      <h2 class="dialog__title" id="confirm-title"></h2>
+      <p class="confirm__message" id="confirm-message"></p>
+    </div>
+  </div>
+  <footer class="dialog__foot">
+    <button type="button" class="button button--ghost" id="confirm-cancel">取消</button>
+    <button type="button" class="button button--danger" id="confirm-ok"></button>
+  </footer>
+</dialog>
+
+<div class="toasts" id="toasts" role="status" aria-live="polite"></div>
+
+</body>
+</html>
