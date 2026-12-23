@@ -459,6 +459,23 @@ class ItemLink:
 
 
 @dataclass
+class ZentaoLink:
+    """一条本地工单的禅道来源（同步创建时才有这一行）。
+
+    item_id 是本地工单 id，也是本表主键；一条工单最多一条来源，随工单级联删除。
+    object_type 取 story / test；zt_project_* 与 object_* 记录来源禅道项目与对象，用于追溯。
+    """
+    item_id: str
+    project_id: str
+    zt_project_id: str = ""
+    zt_project_name: str = ""
+    object_type: str = ""
+    object_id: str = ""
+    object_title: str = ""
+    created_at: str = ""
+
+
+@dataclass
 class Activity:
     """工单变更记录：只追加，不提供编辑或删除。"""
     id: str

@@ -3454,3 +3454,63 @@ tr[data-tested='false'] .time {
     transition: none;
   }
 }
+/* ── 禅道：设置区与「从禅道同步」向导 ─────────────────────── */
+
+.dialog__head-action {
+  margin-left: auto;
+  margin-right: var(--space-8);
+}
+
+.dialog--zen-sync {
+  width: min(640px, calc(100vw - 48px));
+}
+
+.zentao-object-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  min-height: 80px;
+  max-height: 260px;
+  overflow-y: auto;
+  padding: var(--space-4);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+}
+
+.zentao-object {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-10);
+  width: 100%;
+  padding: var(--space-8) var(--space-12);
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--fg);
+  text-align: left;
+  cursor: pointer;
+  font: var(--w-regular) var(--text-base) / 1.4 var(--font-sans);
+}
+
+.zentao-object:hover {
+  background: var(--surface-hover);
+}
+
+.zentao-object[aria-selected="true"] {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.zentao-object__ref {
+  flex: none;
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  color: var(--fg-3);
+}
+
+.zentao-object__title {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

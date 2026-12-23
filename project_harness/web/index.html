@@ -301,6 +301,41 @@
               </label>
             </div>
           </section>
+
+          <!-- 集成：禅道 -->
+          <section class="setting setting--stack">
+            <div class="setting__main">
+              <h2 class="setting__title">禅道</h2>
+              <p class="setting__hint">填上禅道服务器地址与账号密码，保存即验证连接。连接成功后，在项目里点「新增工单」时可从禅道同步需求或测试来创建工单（单向：只读取禅道，不回写）。</p>
+            </div>
+            <div class="setting__control setting__control--stack">
+              <label class="setting__field">
+                <span class="setting__field-label">服务器地址</span>
+                <input type="text" class="field__input" id="settings-zentao-url" spellcheck="false" autocomplete="off"
+                       placeholder="http://zentao.example.com；留空则用环境变量 ZENTAO_URL">
+              </label>
+              <label class="setting__field">
+                <span class="setting__field-label">账号</span>
+                <input type="text" class="field__input" id="settings-zentao-account" spellcheck="false" autocomplete="off"
+                       placeholder="禅道登录账号">
+              </label>
+              <label class="setting__field">
+                <span class="setting__field-label">密码</span>
+                <input type="password" class="field__input" id="settings-zentao-password" spellcheck="false" autocomplete="off"
+                       placeholder="留空＝不改动已存的密码">
+              </label>
+              <div class="setting__row">
+                <button type="button" class="button button--ghost" id="settings-zentao-save">
+                  <svg class="icon" aria-hidden="true"><use href="#i-layers"></use></svg><span class="button__label">保存并连接</span>
+                </button>
+                <button type="button" class="button button--ghost button--danger-text" id="settings-zentao-clear" hidden>
+                  <svg class="icon" aria-hidden="true"><use href="#i-trash"></use></svg><span class="button__label">清除配置</span>
+                </button>
+                <p class="setting__status" id="settings-zentao-state" role="status"></p>
+              </div>
+              <p class="setting__status" id="settings-zentao-crypto"></p>
+            </div>
+          </section>
         </section>
       </div>
     </section>
@@ -839,6 +874,9 @@
   <form class="form" id="item-form" novalidate>
     <header class="dialog__head">
       <h2 class="dialog__title" id="item-dialog-title">新增工单</h2>
+      <button type="button" class="button button--ghost dialog__head-action" id="item-zentao-sync" hidden>
+        <svg class="icon" aria-hidden="true"><use href="#i-layers"></use></svg><span class="button__label">从禅道同步</span>
+      </button>
       <button type="button" class="icon-button" data-close aria-label="关闭"><svg class="icon" aria-hidden="true"><use href="#i-close"></use></svg></button>
     </header>
 
@@ -891,6 +929,53 @@
       <button type="submit" class="button button--primary" id="item-submit">保存工单</button>
     </footer>
   </form>
+</dialog>
+
+<dialog class="dialog dialog--zen-sync" id="zentao-sync-dialog" aria-labelledby="zentao-sync-title">
+  <div class="form">
+    <header class="dialog__head">
+      <h2 class="dialog__title" id="zentao-sync-title">从禅道同步</h2>
+      <button type="button" class="icon-button" data-close aria-label="关闭"><svg class="icon" aria-hidden="true"><use href="#i-close"></use></svg></button>
+    </header>
+
+    <div class="form__summary" id="zentao-sync-summary" tabindex="-1" role="alert" hidden></div>
+
+    <div class="field">
+      <label class="field__label" for="zentao-project-select">禅道项目</label>
+      <select class="field__input" id="zentao-project-select">
+        <option value="">请选择一个禅道项目</option>
+      </select>
+    </div>
+
+    <div class="tabs" id="zentao-kind-tabs" role="tablist" aria-label="禅道对象分类">
+      <button type="button" class="tab" role="tab" data-zentao-kind="story" aria-selected="true">需求</button>
+      <button type="button" class="tab" role="tab" data-zentao-kind="test" aria-selected="false">测试</button>
+    </div>
+
+    <div class="zentao-object-list" id="zentao-object-list" role="listbox" aria-label="禅道条目"></div>
+    <p class="setting__status" id="zentao-object-empty" hidden></p>
+
+    <div class="field field--pair">
+      <div class="field__group field__group--fill">
+        <label class="field__label" for="zentao-local-type">创建为本地类型</label>
+        <select class="field__input" id="zentao-local-type"></select>
+      </div>
+      <div class="field__group field__group--fill">
+        <label class="field__label" for="zentao-local-priority">优先级</label>
+        <select class="field__input" id="zentao-local-priority">
+          <option value="medium">中</option>
+          <option value="high">高</option>
+          <option value="low">低</option>
+        </select>
+      </div>
+    </div>
+
+    <footer class="dialog__foot">
+      <span class="dialog__context" id="zentao-sync-context"></span>
+      <button type="button" class="button button--ghost" data-close>取消</button>
+      <button type="button" class="button button--primary" id="zentao-sync-create" disabled>创建工单</button>
+    </footer>
+  </div>
 </dialog>
 
 <dialog class="dialog" id="type-dialog" aria-labelledby="type-dialog-title">

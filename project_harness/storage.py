@@ -171,6 +171,18 @@ _TODOIST_LINKS_TABLE = """CREATE TABLE IF NOT EXISTS todoist_links (
     synced_status TEXT NOT NULL DEFAULT ''
 )"""
 
+# 工单的禅道来源：从禅道同步创建的工单才有这一行；工单删了跟着删（外键级联）
+_ZENTAO_LINKS_TABLE = """CREATE TABLE IF NOT EXISTS zentao_links (
+    item_id         TEXT PRIMARY KEY REFERENCES work_items(id) ON DELETE CASCADE,
+    project_id      TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    zt_project_id   TEXT NOT NULL DEFAULT '',
+    zt_project_name TEXT NOT NULL DEFAULT '',
+    object_type     TEXT NOT NULL DEFAULT '',
+    object_id       TEXT NOT NULL DEFAULT '',
+    object_title    TEXT NOT NULL DEFAULT '',
+    created_at      TEXT NOT NULL
+)"""
+
 # 项目资料：只存本机路径引用，不复制文件内容。path 是绝对路径，vpath 是软件内的虚拟相对
 # 路径（父目录段即“虚拟文件夹”，不单独落库）；两者在项目内各自唯一。
 _PROJECT_FILES_TABLE = """CREATE TABLE IF NOT EXISTS project_files (
@@ -279,6 +291,7 @@ _SCHEMA = "\n".join(
         _TEST_CASES_TABLE, _TEST_STEPS_TABLE, _TEST_PLANS_TABLE, _TEST_RUNS_TABLE,
         *_TEST_INDEXES,
         _TODOIST_LINKS_TABLE,
+        _ZENTAO_LINKS_TABLE,
         _PROJECT_FILES_TABLE,
         *_PROJECT_FILES_INDEXES,
         _WORK_ITEM_CASES_TABLE,
@@ -348,6 +361,10 @@ SETTINGS = {
     "phpunit_path": None,  # 代码测试用的 phpunit 命令（空＝自己找 vendor/bin / PATH）
     "todoist_token": None,  # Todoist 个人 API token；空＝没接
     "todoist_project": None,  # 推到 Todoist 的哪个项目；空＝收件箱
+    "zentao_url": None,  # 禅道服务器地址；空＝本地未配置（回退环境变量 ZENTAO_URL）
+    "zentao_account": None,  # 禅道账号
+    "zentao_password": None,  # 禅道密码（密文落库）；空＝没填或已清除
+    "zentao_connected": ("0", "1"),  # 最近一次禅道连接验证结果；空＝未连接
     "app_name": None,  # 侧栏与窗口标题显示的名称（空＝project-harness）
     "app_icon": None,  # 应用图标，data URL（空＝内置标记）
 }
@@ -554,6 +571,19 @@ def _validate_item(fields: Dict[str, object]) -> None:
         _check_date(fields, "start_at", "开始时间")
     if "end_at" in fields:
         _check_date(fields, "end_at", "结束时间")
+
+
+def _zentao_link_fields(source: Dict[str, object]) -> Dict[str, str]:
+    """把 bridge 传来的 source dict 规范成 zentao_links 的字段（只取需要的键，缺失补空串）。"""
+    if not isinstance(source, dict):
+        raise ValidationError("禅道来源信息格式不正确", field="source")
+    return {
+        "zt_project_id": _clean(source.get("zt_project_id")),
+        "zt_project_name": _clean(source.get("zt_project_name")),
+        "object_type": _clean(source.get("object_type")),
+        "object_id": _clean(source.get("object_id")),
+        "object_title": _clean(source.get("object_title")),
+    }
 
 
 def _validate_item_type(fields: Dict[str, object]) -> None:
@@ -1100,8 +1130,13 @@ class Store:
         type=DEFAULT_TYPE_KEY,
         iteration_id="",
         parent_id="",
+        source: Optional[dict] = None,
     ) -> WorkItem:
-        """新建一条工单：type 是 item_types 里的键（需求 / 缺陷 / 自定义类型）。"""
+        """新建一条工单：type 是 item_types 里的键（需求 / 缺陷 / 自定义类型）。
+
+        传入 source（来自 bridge 的禅道来源信息）时，工单与来源记录在同一个显式事务里
+        写入，任一失败整体回滚，保证不会留下没有来源的半成品同步工单。
+        """
         fields: Dict[str, object] = {
             "title": title,
             "description": description,
@@ -1123,31 +1158,59 @@ class Store:
         item_id = uuid.uuid4().hex
         now = _now()
         # 编号在“项目 + 类型”内取 MAX(number) + 1，由单条语句完成，天然原子
-        self._conn.execute(
+        insert_item = (
             "INSERT INTO work_items "
             "(id, project_id, type, number, title, description, outcome, status, priority, "
             "start_at, end_at, created_at, updated_at, iteration_id, parent_id) "
             "VALUES (?, ?, ?, (SELECT COALESCE(MAX(number), 0) + 1 FROM work_items "
-            "WHERE project_id = ? AND type = ?), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (
-                item_id,
-                project_id,
-                type_key,
-                project_id,
-                type_key,
-                fields["title"],
-                fields["description"],
-                fields["outcome"],
-                fields["status"],
-                fields["priority"],
-                fields["start_at"],
-                fields["end_at"],
-                now,
-                now,
-                iteration_value,
-                parent_value,
-            ),
+            "WHERE project_id = ? AND type = ?), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
         )
+        item_params = (
+            item_id,
+            project_id,
+            type_key,
+            project_id,
+            type_key,
+            fields["title"],
+            fields["description"],
+            fields["outcome"],
+            fields["status"],
+            fields["priority"],
+            fields["start_at"],
+            fields["end_at"],
+            now,
+            now,
+            iteration_value,
+            parent_value,
+        )
+        if source is None:
+            self._conn.execute(insert_item, item_params)
+            return self.get_work_item(item_id)
+
+        # 带禅道来源：插工单 + 插来源放进同一个显式事务，任一失败整体回滚
+        link = _zentao_link_fields(source)
+        try:
+            self._conn.execute("BEGIN IMMEDIATE")
+            self._conn.execute(insert_item, item_params)
+            self._conn.execute(
+                "INSERT OR REPLACE INTO zentao_links "
+                "(item_id, project_id, zt_project_id, zt_project_name, object_type, "
+                "object_id, object_title, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    item_id,
+                    project_id,
+                    link["zt_project_id"],
+                    link["zt_project_name"],
+                    link["object_type"],
+                    link["object_id"],
+                    link["object_title"],
+                    now,
+                ),
+            )
+            self._conn.execute("COMMIT")
+        except BaseException:
+            self._conn.execute("ROLLBACK")
+            raise
         return self.get_work_item(item_id)
 
     def _check_planning_refs(self, project_id: str, iteration_id: str, parent_id: str, item_id: str = "") -> None:
@@ -2108,6 +2171,65 @@ class Store:
     def drop_todoist_link(self, item_id: str) -> None:
         """Todoist 那边任务没了（404）时丢掉对应关系，下次推送会重新建。"""
         self._conn.execute("DELETE FROM todoist_links WHERE item_id = ?", (item_id,))
+
+    # ── 禅道来源 ────────────────────────────────────────────
+
+    @_synchronized
+    def save_zentao_link(
+        self,
+        item_id: str,
+        project_id: str,
+        zt_project_id: str = "",
+        zt_project_name: str = "",
+        object_type: str = "",
+        object_id: str = "",
+        object_title: str = "",
+    ) -> None:
+        """记下“这条工单来自哪条禅道对象”；同一工单重复写覆盖旧值。"""
+        self._conn.execute(
+            "INSERT OR REPLACE INTO zentao_links "
+            "(item_id, project_id, zt_project_id, zt_project_name, object_type, "
+            "object_id, object_title, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                item_id,
+                project_id,
+                _clean(zt_project_id),
+                _clean(zt_project_name),
+                _clean(object_type),
+                _clean(object_id),
+                _clean(object_title),
+                _now(),
+            ),
+        )
+
+    @_synchronized
+    def zentao_link(self, item_id: str) -> Optional[Dict[str, str]]:
+        """这条工单的禅道来源；不是同步工单就返回 None。"""
+        row = self._conn.execute(
+            "SELECT item_id, project_id, zt_project_id, zt_project_name, object_type, "
+            "object_id, object_title, created_at FROM zentao_links WHERE item_id = ?",
+            (item_id,),
+        ).fetchone()
+        return dict(row) if row else None
+
+    @_synchronized
+    def zentao_links(self, project_id: Optional[str] = None) -> Dict[str, Dict[str, str]]:
+        """item_id → 来源信息；给了 project_id 就只取这个项目的。"""
+        if project_id:
+            rows = self._conn.execute(
+                "SELECT l.item_id, l.project_id, l.zt_project_id, l.zt_project_name, "
+                "l.object_type, l.object_id, l.object_title, l.created_at "
+                "FROM zentao_links l JOIN work_items w ON w.id = l.item_id "
+                "WHERE w.project_id = ? ORDER BY l.created_at DESC",
+                (project_id,),
+            )
+        else:
+            rows = self._conn.execute(
+                "SELECT item_id, project_id, zt_project_id, zt_project_name, object_type, "
+                "object_id, object_title, created_at FROM zentao_links "
+                "ORDER BY created_at DESC"
+            )
+        return {row["item_id"]: dict(row) for row in rows}
 
     # ── 设置 ────────────────────────────────────────────────
 

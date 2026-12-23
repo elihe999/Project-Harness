@@ -26,8 +26,9 @@ from dataclasses import asdict
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Dict, Optional
+from urllib.parse import urlparse
 
-from . import __version__, codetests, environment, export, secrets, todoist
+from . import __version__, codetests, environment, export, secrets, todoist, zentao
 from .models import (
     ITERATION_KIND_LABELS,
     LINK_RELATION_LABELS,
@@ -87,6 +88,15 @@ def _fail(message: str, kind: str = "error", field: Optional[str] = None) -> Dic
     if field:
         result["field"] = field
     return result
+
+
+def _is_http_url(value: str) -> bool:
+    """是不是合法的 http/https 地址（有 scheme 且 netloc 非空）。"""
+    try:
+        parsed = urlparse((value or "").strip())
+    except ValueError:
+        return False
+    return parsed.scheme in ("http", "https") and bool(parsed.netloc)
 
 
 def _endpoint(func: Optional[Callable] = None, *, validation_field: Optional[str] = None):
@@ -1265,6 +1275,230 @@ class Api:
                 action = "closed"
         self._store.save_todoist_link(item.id, task_id, item.status)
         return action, task_id
+
+    # ── 禅道（单向：从禅道读取项目/需求/测试，创建本地工单） ──────────
+
+    def _zentao_status_data(self) -> Dict[str, Any]:
+        """禅道连接状态（纯本地，不发请求，不含明文密码）。"""
+        settings = self._store.get_settings()
+        local_url = (settings.get("zentao_url") or "").strip()
+        account = (settings.get("zentao_account") or "").strip()
+        env_url = (os.environ.get("ZENTAO_URL") or "").strip()
+        if local_url:
+            effective, source = local_url, "local"
+        elif env_url:
+            effective, source = env_url, "env"
+        else:
+            effective, source = "", ""
+        return {
+            "has_url": bool(effective),
+            "url": local_url,
+            "env_url": env_url,
+            "effective_url": effective,
+            "url_source": source,
+            "account": account,
+            "has_password": bool(settings.get("zentao_password")),
+            "connected": settings.get("zentao_connected") == "1",
+            "encryption": secrets.method(),
+            "encryption_error": secrets.last_error(),
+        }
+
+    def _zentao_config(self) -> Dict[str, str]:
+        """解析生效的禅道地址与凭据：本地 SQLite 优先，空则回退环境变量 ZENTAO_URL。
+
+        地址缺失 / 非法 / 缺账号密码时抛 ``ZentaoError``。这个方法是所有发请求入口的
+        唯一取址处，前端无法在任何浏览 / 创建方法里塞入自定义地址。
+        """
+        settings = self._store.get_settings()
+        local_url = (settings.get("zentao_url") or "").strip()
+        account = (settings.get("zentao_account") or "").strip()
+        password = settings.get("zentao_password") or ""
+        env_url = (os.environ.get("ZENTAO_URL") or "").strip()
+        if local_url:
+            effective, source = local_url, "local"
+        elif env_url:
+            effective, source = env_url, "env"
+        else:
+            effective, source = "", ""
+        if not effective:
+            raise zentao.ZentaoError(
+                "尚未配置禅道服务器地址，请在设置页填写或设置环境变量 ZENTAO_URL",
+                kind="config",
+            )
+        if not _is_http_url(effective):
+            if source == "env":
+                raise zentao.ZentaoError(
+                    "环境变量 ZENTAO_URL 中的地址格式不正确，请检查", kind="invalid_url"
+                )
+            raise zentao.ZentaoError(
+                "禅道服务器地址格式不正确，请填写 http/https 地址", kind="config"
+            )
+        if not account or not password:
+            raise zentao.ZentaoError(
+                "缺少禅道账号或密码，请在设置页重新填写", kind="config"
+            )
+        return {
+            "effective": effective, "source": source,
+            "account": account, "password": password, "env_url": env_url,
+        }
+
+    def _zentao_error(self, exc: "zentao.ZentaoError") -> Dict[str, Any]:
+        """把 ZentaoError 转成 {ok: False, kind} 返回值；凭据失效时顺带把连接状态置为未连接。"""
+        if exc.kind == "auth":
+            try:
+                self._store.set_setting("zentao_connected", "0")
+            except Exception:  # noqa: BLE001 - 状态缓写失败不影响本次错误返回
+                pass
+        return _fail(str(exc), kind=f"zentao_{exc.kind}")
+
+    @_endpoint()
+    def zentao_status(self) -> Dict[str, Any]:
+        """禅道配置与连接状态（纯本地，不发请求），供设置页与「从禅道同步」入口显隐。"""
+        return self._zentao_status_data()
+
+    @_endpoint(validation_field="url")
+    def zentao_save_config(self, url: str = "", account: str = "", password: str = "") -> Dict[str, Any]:
+        """保存并验证禅道连接配置。url 可空（依赖环境变量）；password 留空表示沿用已存密码。"""
+        url = (url or "").strip()
+        account = (account or "").strip()
+        password = password or ""
+        if url and not _is_http_url(url):
+            raise ValidationError("禅道服务器地址请填写合法的 http/https 地址", field="url")
+        if not account:
+            raise ValidationError("禅道账号不能为空", field="account")
+        settings = self._store.get_settings()
+        existing_pw = settings.get("zentao_password") or ""
+        effective_pw = password or existing_pw
+        if not effective_pw:
+            raise ValidationError("首次配置请填写禅道密码", field="password")
+        # 按优先级确定生效地址：本次填的 > 本地已存 > 环境变量
+        local_url = url or (settings.get("zentao_url") or "").strip()
+        env_url = (os.environ.get("ZENTAO_URL") or "").strip()
+        if local_url:
+            effective = local_url
+        elif env_url:
+            effective = env_url
+        else:
+            return _fail(
+                "尚未配置禅道服务器地址，请填写或设置环境变量 ZENTAO_URL",
+                kind="zentao_config",
+            )
+        if not _is_http_url(effective):
+            kind = "zentao_config" if local_url else "zentao_invalid_url"
+            message = (
+                "禅道服务器地址格式不正确，请填写 http/https 地址"
+                if local_url else "环境变量 ZENTAO_URL 中的地址格式不正确，请检查"
+            )
+            return _fail(message, kind=kind)
+        try:
+            zentao.login(effective, account, effective_pw)
+        except zentao.ZentaoError as exc:
+            # 先验证后落库：失败不写新配置，只把连接状态置为未连接
+            try:
+                self._store.set_setting("zentao_connected", "0")
+            except Exception:  # noqa: BLE001
+                pass
+            return self._zentao_error(exc)
+        self._store.set_setting("zentao_url", url)
+        self._store.set_setting("zentao_account", account)
+        if password:
+            self._store.set_setting("zentao_password", password)
+        self._store.set_setting("zentao_connected", "1")
+        return {"status": self._zentao_status_data()}
+
+    @_endpoint()
+    def zentao_clear_config(self) -> Dict[str, Any]:
+        """清除本地保存的禅道地址 / 账号 / 密码 / 连接状态。"""
+        for key in ("zentao_url", "zentao_account", "zentao_password", "zentao_connected"):
+            self._store.set_setting(key, "")
+        return {"status": self._zentao_status_data()}
+
+    @_endpoint()
+    def zentao_projects(self) -> Dict[str, Any]:
+        """当前账号可见的禅道项目列表（同时隐式验证连通与鉴权）。"""
+        try:
+            cfg = self._zentao_config()
+            token = zentao.login(cfg["effective"], cfg["account"], cfg["password"])
+            return {"projects": zentao.projects(cfg["effective"], token)}
+        except zentao.ZentaoError as exc:
+            return self._zentao_error(exc)
+
+    @_endpoint()
+    def zentao_stories(self, project_id: str) -> Dict[str, Any]:
+        """指定禅道项目下的「需求」列表。"""
+        try:
+            cfg = self._zentao_config()
+            token = zentao.login(cfg["effective"], cfg["account"], cfg["password"])
+            rows = zentao.stories(cfg["effective"], token, project_id)
+            return {"stories": [{"id": r["id"], "title": r["title"], "ref": r["id"]} for r in rows]}
+        except zentao.ZentaoError as exc:
+            return self._zentao_error(exc)
+
+    @_endpoint()
+    def zentao_tests(self, project_id: str) -> Dict[str, Any]:
+        """指定禅道项目下的「测试」列表（与需求分类独立）。"""
+        try:
+            cfg = self._zentao_config()
+            token = zentao.login(cfg["effective"], cfg["account"], cfg["password"])
+            rows = zentao.tests(cfg["effective"], token, project_id)
+            return {"tests": [{"id": r["id"], "title": r["title"], "ref": r["id"]} for r in rows]}
+        except zentao.ZentaoError as exc:
+            return self._zentao_error(exc)
+
+    @_endpoint()
+    def zentao_object_detail(self, project_id: str, object_type: str, object_id: str) -> Dict[str, Any]:
+        """读取单条需求 / 测试详情，用于预填表单项。"""
+        if object_type not in ("story", "test"):
+            return _fail("不支持的禅道对象类型", kind="validation", field="object_type")
+        try:
+            cfg = self._zentao_config()
+            token = zentao.login(cfg["effective"], cfg["account"], cfg["password"])
+            obj = zentao.object_detail(
+                cfg["effective"], token, project_id, object_type, object_id
+            )
+            return {
+                "object": {
+                    "id": obj["id"], "type": object_type, "title": obj["title"],
+                    "description": obj["description"], "outcome": obj["outcome"],
+                }
+            }
+        except zentao.ZentaoError as exc:
+            return self._zentao_error(exc)
+
+    @_endpoint(validation_field="title")
+    def zentao_create_item(self, project_id: str, data: dict) -> Dict[str, Any]:
+        """把选定的禅道对象创建为本地工单并记录来源。project_id 是本地项目 id。"""
+        if not isinstance(data, dict):
+            raise ValidationError("提交的数据格式不正确")
+        fields = _fields(data, WORK_ITEM_FIELDS)
+        fields.pop("id", None)
+        source = data.get("source")
+        if source is not None and not isinstance(source, dict):
+            raise ValidationError("禅道来源信息格式不正确", field="source")
+        title = (fields.get("title") or "").strip()
+        if not title:
+            raise ValidationError("标题不能为空", field="title")
+        item = self._store.create_work_item(
+            project_id,
+            title,
+            description=fields.get("description", ""),
+            outcome=fields.get("outcome", ""),
+            status=fields.get("status", "todo"),
+            priority=fields.get("priority", "medium"),
+            start_at=fields.get("start_at", ""),
+            end_at=fields.get("end_at", ""),
+            type=fields.get("type") or "requirement",
+            iteration_id=fields.get("iteration_id", ""),
+            parent_id=fields.get("parent_id", ""),
+            source=source,
+        )
+        return {"item": _item_json(item), "source": self._store.zentao_link(item.id)}
+
+    @_endpoint()
+    def zentao_item_source(self, item_id: str) -> Dict[str, Any]:
+        """某本地工单的禅道来源（纯本地）；不是同步工单返回 source: null。"""
+        self._store.get_work_item(item_id)
+        return {"source": self._store.zentao_link(item_id)}
 
     # ── 桌面能力（浏览器模式下不可用） ─────────────────────────
 

@@ -27,7 +27,7 @@ PREFIX_AES = "enc:v1:"
 PREFIX_DPAPI = "enc:dpapi:"
 
 #: 要加密落库的设置项。新增机密项时加到这里，``storage.Store`` 会自动按它加解密。
-SECRET_KEYS = frozenset({"todoist_token"})
+SECRET_KEYS = frozenset({"todoist_token", "zentao_password"})
 
 KEY_ENV = "PROJECT_HARNESS_KEY"  # 直接给密钥：64 位 hex，或任意口令（取 SHA-256）
 KEY_FILE_ENV = "PROJECT_HARNESS_KEY_FILE"  # 换掉密钥文件的位置

@@ -180,6 +180,13 @@ const state = {
     hasToken: false, project: '', links: {}, projects: [], note: '', tone: '',
     encryption: '', encryptionError: '',
   },
+  // 禅道：连接配置 + 同步向导的临时状态（向导里选的项目、分类、条目都在这里）
+  zentao: {
+    hasUrl: false, url: '', envUrl: '', effectiveUrl: '', urlSource: '', account: '',
+    hasPassword: false, connected: false, encryption: '', encryptionError: '',
+    projects: [], stories: [], tests: [], kind: 'story', projectId: '', projectName: '',
+    selected: null, note: '', tone: '',
+  },
   // 详情侧栏的纯内存 UI 态：不落盘、不进 settings
   ui: { activityExpanded: false, runsExpanded: false },
   freshId: null, // 刚保存的那条，列表里闪一下
@@ -292,6 +299,24 @@ const el = {
   settingsTodoistCrypto: $('settings-todoist-crypto'),
   settingsTodoistState: $('settings-todoist-state'),
   settingsTodoistProject: $('settings-todoist-project'),
+  settingsZentaoUrl: $('settings-zentao-url'),
+  settingsZentaoAccount: $('settings-zentao-account'),
+  settingsZentaoPassword: $('settings-zentao-password'),
+  settingsZentaoSave: $('settings-zentao-save'),
+  settingsZentaoClear: $('settings-zentao-clear'),
+  settingsZentaoState: $('settings-zentao-state'),
+  settingsZentaoCrypto: $('settings-zentao-crypto'),
+  itemZentaoSync: $('item-zentao-sync'),
+  zentaoSyncDialog: $('zentao-sync-dialog'),
+  zentaoSyncSummary: $('zentao-sync-summary'),
+  zentaoProjectSelect: $('zentao-project-select'),
+  zentaoKindTabs: $('zentao-kind-tabs'),
+  zentaoObjectList: $('zentao-object-list'),
+  zentaoObjectEmpty: $('zentao-object-empty'),
+  zentaoLocalType: $('zentao-local-type'),
+  zentaoLocalPriority: $('zentao-local-priority'),
+  zentaoSyncCreate: $('zentao-sync-create'),
+  zentaoSyncContext: $('zentao-sync-context'),
   blankProjects: $('blank-projects'),
   blankNewProject: $('blank-new-project'),
   workspace: $('workspace'),
@@ -1272,6 +1297,337 @@ async function pushTodoistItem(item) {
   renderDetail();
 }
 
+// ── 禅道：连接配置 + 从禅道同步向导 ────────────────────────
+
+/** 读禅道连接状态（纯本地、不联网），刷新设置页与入口显隐。 */
+async function refreshZentao() {
+  const result = await call('zentao_status');
+  if (!result.ok) return;
+  applyZentaoStatus(result);
+}
+
+function applyZentaoStatus(result) {
+  const z = state.zentao;
+  z.hasUrl = Boolean(result.has_url);
+  z.url = result.url || '';
+  z.envUrl = result.env_url || '';
+  z.effectiveUrl = result.effective_url || '';
+  z.urlSource = result.url_source || '';
+  z.account = result.account || '';
+  z.hasPassword = Boolean(result.has_password);
+  z.connected = Boolean(result.connected);
+  z.encryption = result.encryption || '';
+  z.encryptionError = result.encryption_error || '';
+  renderZentaoSettings();
+}
+
+function renderZentaoSettings() {
+  if (!el.settingsZentaoUrl) return;
+  const z = state.zentao;
+  // 地址与账号回填已存的值；密码永不回填（输入框始终从空开始，留空＝不改）
+  if (document.activeElement !== el.settingsZentaoUrl) el.settingsZentaoUrl.value = z.url || '';
+  if (document.activeElement !== el.settingsZentaoAccount) el.settingsZentaoAccount.value = z.account || '';
+  if (z.tone) {
+    el.settingsZentaoState.textContent = z.note;
+    el.settingsZentaoState.dataset.tone = z.tone;
+  } else if (z.encryptionError) {
+    el.settingsZentaoState.textContent = '之前保存的密码解不开了，请重新填写';
+    el.settingsZentaoState.dataset.tone = 'error';
+  } else if (z.connected) {
+    el.settingsZentaoState.textContent = `已连接${z.urlSource === 'env' ? '（使用环境变量地址）' : ''}`;
+    el.settingsZentaoState.dataset.tone = 'ok';
+  } else if (z.hasUrl && !z.hasPassword) {
+    el.settingsZentaoState.textContent = '已保存地址，还缺账号或密码';
+    delete el.settingsZentaoState.dataset.tone;
+  } else if (z.hasUrl) {
+    el.settingsZentaoState.textContent = '已保存配置，尚未验证连接';
+    delete el.settingsZentaoState.dataset.tone;
+  } else {
+    el.settingsZentaoState.textContent = '还没配置禅道';
+    delete el.settingsZentaoState.dataset.tone;
+  }
+  el.settingsZentaoClear.hidden = !(z.hasUrl || z.hasPassword);
+  el.settingsZentaoCrypto.textContent = zentaoCryptoNote();
+}
+
+function zentaoCryptoNote() {
+  const kind = state.zentao.encryption;
+  if (kind === 'aes') return '密码加密后写入数据库：AES-256-GCM，密钥是数据库旁边的 secret.key（换机器时一起拷走即可）';
+  if (kind === 'dpapi') return '密码加密后写入数据库：Windows DPAPI，密钥由当前 Windows 账户托管';
+  return '当前环境没有加密后端，密码存不进去：先 pip install cryptography';
+}
+
+function zentaoNote(text, tone) {
+  state.zentao.note = text;
+  state.zentao.tone = tone || '';
+  renderZentaoSettings();
+}
+
+function zentaoMessage(result) {
+  const kind = String((result && result.kind) || '');
+  if (kind === 'zentao_config') return result.error || '请先在设置里配置禅道地址与账号密码';
+  if (kind === 'zentao_invalid_url') return result.error || '禅道服务器地址格式不正确';
+  if (kind === 'zentao_auth') return result.error || '账号或密码错误，或禅道登录已失效';
+  if (kind === 'zentao_network') return '连不上禅道，请检查服务器地址或网络';
+  if (kind === 'zentao_not_found') return result.error || '该项目或条目不可访问（可能已删除或无权限）';
+  return (result && result.error) || '禅道返回了错误';
+}
+
+/** 保存并验证：地址可空（用环境变量兜底），密码留空沿用已存。 */
+async function setZentaoConfig() {
+  const url = el.settingsZentaoUrl.value.trim();
+  const account = el.settingsZentaoAccount.value.trim();
+  const password = el.settingsZentaoPassword.value;
+  zentaoNote('正在连接禅道…', '');
+  const result = await call('zentao_save_config', url, account, password);
+  if (!result.ok) {
+    zentaoNote(zentaoMessage(result), 'error');
+    const status = await call('zentao_status');
+    if (status.ok) applyZentaoStatus(status);
+    return;
+  }
+  el.settingsZentaoPassword.value = '';
+  applyZentaoStatus(result.status || {});
+  zentaoNote('已连接禅道', 'ok');
+}
+
+async function clearZentaoConfig() {
+  const result = await call('zentao_clear_config');
+  if (result.ok) {
+    el.settingsZentaoPassword.value = '';
+    applyZentaoStatus(result.status || {});
+    zentaoNote('已清除禅道配置', '');
+  } else {
+    zentaoNote(zentaoMessage(result), 'error');
+  }
+}
+
+// —— 从禅道同步向导 ——
+
+function openZentaoSync() {
+  const z = state.zentao;
+  z.projects = [];
+  z.stories = [];
+  z.tests = [];
+  z.kind = 'story';
+  z.projectId = '';
+  z.projectName = '';
+  z.selected = null;
+  el.zentaoSyncSummary.hidden = true;
+  el.zentaoSyncCreate.disabled = true;
+  el.zentaoSyncContext.textContent = state.project ? `创建到：${state.project.name}` : '';
+  el.zentaoProjectSelect.replaceChildren(new Option('正在加载禅道项目…', ''));
+  fillZentaoLocalTypes();
+  renderZentaoKindTabs();
+  renderZentaoObjects();
+  openDialog(el.zentaoSyncDialog);
+  loadZentaoProjects();
+}
+
+function fillZentaoLocalTypes() {
+  const options = (state.types || []).map((type) => new Option(type.name, type.key));
+  if (!options.length) options.push(new Option('需求', 'requirement'));
+  el.zentaoLocalType.replaceChildren(...options);
+  el.zentaoLocalType.value = state.type || options[0].value;
+  el.zentaoLocalPriority.value = 'medium';
+}
+
+async function loadZentaoProjects() {
+  const result = await call('zentao_projects');
+  if (!result.ok) {
+    el.zentaoProjectSelect.replaceChildren(new Option('加载失败', ''));
+    showZentaoSummary(zentaoMessage(result));
+    return;
+  }
+  state.zentao.projects = result.projects || [];
+  const options = [new Option('请选择一个禅道项目', '')].concat(
+    state.zentao.projects.map((project) => new Option(project.name || project.id, project.id)),
+  );
+  el.zentaoProjectSelect.replaceChildren(...options);
+  if (!state.zentao.projects.length) showZentaoSummary('这个账号下没有可访问的禅道项目');
+}
+
+async function onZentaoProjectChange() {
+  const projectId = el.zentaoProjectSelect.value;
+  state.zentao.projectId = projectId;
+  const project = state.zentao.projects.find((entry) => entry.id === projectId);
+  state.zentao.projectName = project ? project.name : '';
+  state.zentao.stories = [];
+  state.zentao.tests = [];
+  state.zentao.selected = null;
+  updateZentaoCreateState();
+  if (!projectId) {
+    renderZentaoObjects();
+    return;
+  }
+  await loadZentaoObjects();
+}
+
+async function loadZentaoObjects() {
+  const projectId = state.zentao.projectId;
+  el.zentaoObjectEmpty.hidden = false;
+  el.zentaoObjectEmpty.textContent = '正在加载…';
+  const method = state.zentao.kind === 'test' ? 'zentao_tests' : 'zentao_stories';
+  const result = await call(method, projectId);
+  if (projectId !== state.zentao.projectId) return;
+  if (!result.ok) {
+    el.zentaoObjectEmpty.textContent = zentaoMessage(result);
+    renderZentaoObjects();
+    return;
+  }
+  if (state.zentao.kind === 'test') state.zentao.tests = result.tests || [];
+  else state.zentao.stories = result.stories || [];
+  renderZentaoObjects();
+}
+
+function currentZentaoObjects() {
+  return state.zentao.kind === 'test' ? state.zentao.tests : state.zentao.stories;
+}
+
+function renderZentaoKindTabs() {
+  Array.from(el.zentaoKindTabs.querySelectorAll('[role="tab"]')).forEach((node) => {
+    const active = node.dataset.zentaoKind === state.zentao.kind;
+    node.setAttribute('aria-selected', active ? 'true' : 'false');
+    node.dataset.active = active ? 'true' : 'false';
+  });
+}
+
+function setZentaoKind(kind) {
+  if (kind !== 'story' && kind !== 'test') return;
+  if (state.zentao.kind === kind) return;
+  state.zentao.kind = kind;
+  state.zentao.selected = null;
+  updateZentaoCreateState();
+  renderZentaoKindTabs();
+  renderZentaoObjects();
+  if (state.zentao.projectId) loadZentaoObjects();
+}
+
+function renderZentaoObjects() {
+  const objects = currentZentaoObjects();
+  const empty = el.zentaoObjectEmpty;
+  if (!state.zentao.projectId) {
+    el.zentaoObjectList.replaceChildren();
+    empty.hidden = false;
+    empty.textContent = '先选择一个禅道项目';
+    return;
+  }
+  if (!objects.length) {
+    el.zentaoObjectList.replaceChildren();
+    empty.hidden = false;
+    empty.textContent = state.zentao.kind === 'test' ? '这个项目下没有测试' : '这个项目下没有需求';
+    return;
+  }
+  empty.hidden = true;
+  el.zentaoObjectList.replaceChildren(
+    ...objects.map((obj) => {
+      const row = document.createElement('button');
+      row.type = 'button';
+      row.className = 'zentao-object';
+      row.dataset.objectId = obj.id;
+      row.setAttribute('role', 'option');
+      const chosen = state.zentao.selected && state.zentao.selected.id === obj.id;
+      row.setAttribute('aria-selected', chosen ? 'true' : 'false');
+      const ref = document.createElement('span');
+      ref.className = 'zentao-object__ref';
+      ref.textContent = obj.ref || obj.id;
+      const title = document.createElement('span');
+      title.className = 'zentao-object__title';
+      title.textContent = obj.title || '(无标题)';
+      row.append(ref, title);
+      return row;
+    }),
+  );
+}
+
+async function selectZentaoObject(objectId) {
+  const objects = currentZentaoObjects();
+  const obj = objects.find((entry) => entry.id === objectId);
+  if (!obj) return;
+  if (state.zentao.selected && state.zentao.selected.id === objectId) return;
+  const result = await call('zentao_object_detail', state.zentao.projectId, state.zentao.kind, objectId);
+  if (!result.ok) {
+    toast(zentaoMessage(result), 'error');
+    return;
+  }
+  const detail = result.object || {};
+  state.zentao.selected = {
+    id: obj.id,
+    type: state.zentao.kind,
+    title: detail.title || obj.title || '',
+    description: detail.description || '',
+    outcome: detail.outcome || '',
+  };
+  renderZentaoObjects();
+  updateZentaoCreateState();
+}
+
+function updateZentaoCreateState() {
+  el.zentaoSyncCreate.disabled = !(state.zentao.projectId && state.zentao.selected);
+  if (state.zentao.selected) {
+    el.zentaoSyncContext.textContent = `已选：${state.zentao.selected.title || state.zentao.selected.id}`;
+  } else {
+    el.zentaoSyncContext.textContent = state.project ? `创建到：${state.project.name}` : '';
+  }
+}
+
+function showZentaoSummary(text) {
+  el.zentaoSyncSummary.textContent = text;
+  el.zentaoSyncSummary.hidden = !text;
+}
+
+async function confirmZentaoCreate() {
+  const z = state.zentao;
+  if (!z.selected || !z.projectId || !state.projectId) return;
+  const title = (z.selected.title || '').trim();
+  if (!title) {
+    showZentaoSummary('该条目没有标题，无法创建工单');
+    return;
+  }
+  const data = {
+    type: el.zentaoLocalType.value || state.type || 'requirement',
+    title,
+    description: z.selected.description || '',
+    outcome: z.selected.outcome || '',
+    status: 'todo',
+    priority: el.zentaoLocalPriority.value || 'medium',
+    source: {
+      zt_project_id: z.projectId,
+      zt_project_name: z.projectName || '',
+      object_type: z.selected.type,
+      object_id: z.selected.id,
+      object_title: title,
+    },
+  };
+  const result = await call('zentao_create_item', state.projectId, data);
+  if (!result.ok) {
+    showZentaoSummary(zentaoMessage(result));
+    return;
+  }
+  closeDialog(el.zentaoSyncDialog);
+  toast(`已从禅道创建工单 ${result.item.ref}`, 'ok');
+  await reloadAndRender();
+  if (result.item && result.item.id) flashFresh(result.item.id);
+}
+
+/** 工单详情里异步补一条「禅道来源」元信息；非同步工单没有就不显示。 */
+async function refreshItemZentaoSource(itemId) {
+  try {
+    const result = await call('zentao_item_source', itemId);
+    if (!result.ok || !result.source) return;
+    const item = currentItem();
+    if (!item || item.id !== itemId) return;
+    const typeLabel = result.source.object_type === 'test' ? '测试' : '需求';
+    const span = document.createElement('span');
+    const name = result.source.zt_project_name || '禅道项目';
+    const objTitle = result.source.object_title || result.source.object_id;
+    span.textContent = `禅道来源：${name} / ${typeLabel} ${objTitle}`;
+    el.detailMeta.append(span);
+  } catch (error) {
+    // 来源展示失败不影响详情本身
+  }
+}
+
 /** “显示已归档”的唯一入口：设置页「常规」里的开关，存库、重载列表、控件一起同步。 */
 async function setShowArchived(value) {
   state.showArchived = Boolean(value);
@@ -1342,7 +1698,10 @@ function setSettingsTab(tab) {
   // 类型列表会在别处（新建/编辑/删除）重画，切进来时重画一次带出最新状态
   if (tab === 'types' && el.typeList) renderTypeList();
   if (tab === 'archive') renderArchivedProjects();
-  if (tab === 'integrations') renderTodoistSettings();
+  if (tab === 'integrations') {
+    renderTodoistSettings();
+    renderZentaoSettings();
+  }
   // 环境监测：切到这个分类就自动检测一次，按钮可以手动重测
   if (tab === 'environment') refreshEnvironment();
 }
@@ -2063,6 +2422,7 @@ function renderDetail() {
   refreshPlanning();
   refreshLinks();
   refreshActivities();
+  refreshItemZentaoSource(item.id);
 }
 
 // ── 渲染：规划与关系 / 活动流（P1） ─────────────────────────
@@ -4287,6 +4647,8 @@ function openItemDialog(itemId) {
     () => {},
   );
 
+  // 仅“新建”且禅道已连接时才显示“从禅道同步”入口
+  el.itemZentaoSync.hidden = !(state.zentao.connected && !item);
   openDialog(el.itemDialog);
   el.itemTitle.focus();
   if (item) el.itemTitle.select();
@@ -4760,6 +5122,26 @@ function bind() {
       await refreshTodoist();
     }),
   );
+  // 禅道：保存并连接、清除配置
+  el.settingsZentaoSave.addEventListener('click', guard(setZentaoConfig));
+  el.settingsZentaoClear.addEventListener('click', guard(clearZentaoConfig));
+  el.settingsZentaoPassword.addEventListener('keydown', (event) => {
+    if (event.key !== 'Enter') return;
+    event.preventDefault();
+    guard(setZentaoConfig)();
+  });
+  // 从禅道同步向导
+  el.itemZentaoSync.addEventListener('click', () => openZentaoSync());
+  el.zentaoProjectSelect.addEventListener('change', guard(onZentaoProjectChange));
+  el.zentaoKindTabs.addEventListener('click', (event) => {
+    const tab = event.target.closest('[data-zentao-kind]');
+    if (tab) setZentaoKind(tab.dataset.zentaoKind);
+  });
+  el.zentaoObjectList.addEventListener('click', (event) => {
+    const row = event.target.closest('[data-object-id]');
+    if (row) guard(() => selectZentaoObject(row.dataset.objectId))();
+  });
+  el.zentaoSyncCreate.addEventListener('click', guard(confirmZentaoCreate));
   // 工单 / 测试 / 资料：三个分区页签互相切换
   el.sectionTabs.addEventListener(
     'click',
@@ -5506,6 +5888,7 @@ async function boot() {
     setSettingsTab('general');
     await bootstrap();
     await refreshTodoist();
+    await refreshZentao();
     renderAll();
   } catch (error) {
     console.error(error);
