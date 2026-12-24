@@ -2672,6 +2672,90 @@ tr[data-role="cancelled"] .item__text {
   background: #1e1e1e;
 }
 
+/* 设置页 · 终端外观：实时预览 + 配色网格 */
+.terminal-preview {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-8);
+  margin-top: var(--space-8);
+  padding: var(--space-12);
+  border-radius: var(--radius-md);
+  background: #1e1e1e;
+  color: #e6e6e6;
+}
+
+.terminal-preview__text {
+  font-family: var(--font-mono);
+  font-size: 13px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+
+.terminal-preview__palette {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-4);
+}
+
+.terminal-preview__swatch {
+  width: 18px;
+  height: 18px;
+  border-radius: var(--radius-sm);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.16);
+}
+
+.terminal-colors {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(148px, 1fr));
+  gap: var(--space-8) var(--space-12);
+}
+
+.terminal-color {
+  display: flex;
+  align-items: center;
+  gap: var(--space-8);
+  font-size: var(--text-sm);
+  color: var(--fg-2);
+}
+
+.terminal-color__input {
+  flex: none;
+  width: 32px;
+  height: 24px;
+  padding: 0;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: none;
+  cursor: pointer;
+}
+
+.terminal-color__label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.terminal-color__value {
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  color: var(--fg-3);
+}
+
+.setting__field--grow {
+  flex: 1;
+}
+
+.setting__field--size .field__input {
+  width: 96px;
+}
+
+.setting__row--top {
+  align-items: flex-start;
+}
+
 /* ── 代码测试：没测试的文件行、用例清单、运行结果 ─────────── */
 
 tr[data-tested='false'] .item__text,

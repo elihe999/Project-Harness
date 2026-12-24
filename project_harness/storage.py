@@ -18,6 +18,7 @@ from __future__ import annotations
 import base64
 import binascii
 import functools
+import json
 import os
 import re
 import sqlite3
@@ -388,6 +389,7 @@ SETTINGS = {
     "zentao_connected": ("0", "1"),  # 最近一次禅道连接验证结果；空＝未连接
     "app_name": None,  # 侧栏与窗口标题显示的名称（空＝project-harness）
     "app_icon": None,  # 应用图标，data URL（空＝内置标记）
+    "terminal_theme": None,  # 内嵌终端的字体与配色（JSON；空＝内置默认深色）
 }
 
 # 应用名称：只允许中英文、数字、空格与少量标点。白名单本身就把引号、分号、尖括号、
@@ -561,6 +563,67 @@ def _validate_app_icon(text: str) -> str:
     return text
 
 
+# 内嵌终端（xterm.js）可配置配色的字段白名单；每个值必须是 #rgb / #rrggbb 颜色。
+_TERMINAL_COLOR_KEYS = (
+    "background", "foreground", "cursor", "cursorAccent", "selectionBackground",
+    "black", "red", "green", "yellow", "blue", "magenta", "cyan", "white",
+    "brightBlack", "brightRed", "brightGreen", "brightYellow", "brightBlue",
+    "brightMagenta", "brightCyan", "brightWhite",
+)
+_TERMINAL_COLOR_RE = re.compile(r"^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$")
+_TERMINAL_FONT_MAX = 200
+_TERMINAL_FONT_SIZE_MIN = 8
+_TERMINAL_FONT_SIZE_MAX = 32
+
+
+def _validate_terminal_theme(text: str) -> str:
+    """内嵌终端外观：字体、字号与配色，整体存成一段 JSON。
+
+    空串表示恢复内置默认。只认已知的配色字段、合法的十六进制颜色与限定范围内的字号；
+    多余字段直接丢弃，保证落库的每一项都能直接喂给 xterm.js。
+    """
+    if not text:
+        return ""
+    try:
+        data = json.loads(text)
+    except (ValueError, TypeError) as exc:
+        raise ValidationError("终端配色格式不正确") from exc
+    if not isinstance(data, dict):
+        raise ValidationError("终端配色格式不正确")
+    clean: Dict[str, object] = {}
+    font = data.get("fontFamily")
+    if font is not None:
+        if not isinstance(font, str):
+            raise ValidationError("终端字体格式不正确")
+        font = font.strip()
+        if len(font) > _TERMINAL_FONT_MAX:
+            raise ValidationError(f"终端字体名称请控制在 {_TERMINAL_FONT_MAX} 个字符以内")
+        clean["fontFamily"] = font
+    size = data.get("fontSize")
+    if size is not None:
+        # bool 是 int 的子类，得单独挡掉，免得 True 被当成 1
+        if isinstance(size, bool) or not isinstance(size, int):
+            raise ValidationError("终端字号必须是整数")
+        if not (_TERMINAL_FONT_SIZE_MIN <= size <= _TERMINAL_FONT_SIZE_MAX):
+            raise ValidationError(
+                f"终端字号请控制在 {_TERMINAL_FONT_SIZE_MIN}–{_TERMINAL_FONT_SIZE_MAX} 之间"
+            )
+        clean["fontSize"] = size
+    theme = data.get("theme")
+    if theme is not None:
+        if not isinstance(theme, dict):
+            raise ValidationError("终端配色格式不正确")
+        colors: Dict[str, str] = {}
+        for key, value in theme.items():
+            if key not in _TERMINAL_COLOR_KEYS:
+                continue
+            if not isinstance(value, str) or not _TERMINAL_COLOR_RE.match(value):
+                raise ValidationError(f"终端颜色 {key} 不是有效的十六进制颜色")
+            colors[key] = value
+        clean["theme"] = colors
+    return json.dumps(clean, ensure_ascii=False, separators=(",", ":"))
+
+
 def _validate_setting(key: str, value) -> str:
     """校验并规范化一项设置，返回规范化后的值（空串表示清除）。"""
     if key not in SETTINGS:
@@ -570,6 +633,8 @@ def _validate_setting(key: str, value) -> str:
         return _validate_app_name(text)
     if key == "app_icon":
         return _validate_app_icon(text)
+    if key == "terminal_theme":
+        return _validate_terminal_theme(text)
     allowed = SETTINGS[key]
     if allowed is not None and text and text not in allowed:
         raise ValidationError(f"设置项 {key} 的取值无效：{text!r}")

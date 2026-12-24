@@ -122,6 +122,7 @@
 
       <div class="settings-tabs" id="settings-tabs" role="tablist" aria-label="设置分类">
         <button type="button" class="tab" role="tab" id="settings-tab-general" data-settings-tab="general" aria-controls="settings-panel-general">常规</button>
+        <button type="button" class="tab" role="tab" id="settings-tab-terminal" data-settings-tab="terminal" aria-controls="settings-panel-terminal">终端</button>
         <button type="button" class="tab" role="tab" id="settings-tab-types" data-settings-tab="types" aria-controls="settings-panel-types">类型</button>
         <button type="button" class="tab" role="tab" id="settings-tab-tests" data-settings-tab="tests" aria-controls="settings-panel-tests">测试</button>
         <button type="button" class="tab" role="tab" id="settings-tab-environment" data-settings-tab="environment" aria-controls="settings-panel-environment">环境</button>
@@ -193,6 +194,40 @@
                 <input type="text" class="field__input setting__text-input" id="settings-app-name"
                        maxlength="24" spellcheck="false" autocomplete="off" placeholder="project-harness">
               </label>
+            </div>
+          </section>
+        </section>
+
+        <!-- 终端：内嵌终端（xterm）的字体与配色 -->
+        <section class="settings-panel" id="settings-panel-terminal" role="tabpanel" aria-labelledby="settings-tab-terminal" hidden>
+          <section class="setting setting--stack">
+            <div class="setting__main">
+              <h2 class="setting__title">内嵌终端外观</h2>
+              <p class="setting__hint">调整「自动 vibe coding」打开的内嵌终端（xterm）的字体和配色。改下面任一项都会即时预览，离开输入框就保存；下次打开终端时生效。留空或点「恢复默认」用内置的深色配色。</p>
+            </div>
+            <div class="setting__control setting__control--stack">
+              <div class="setting__row setting__row--top">
+                <label class="setting__field setting__field--grow">
+                  <span class="setting__field-label">字体</span>
+                  <input type="text" class="field__input setting__text-input" id="settings-terminal-font"
+                         spellcheck="false" autocomplete="off" placeholder='例如 Consolas, "Courier New", monospace'>
+                </label>
+                <label class="setting__field setting__field--size">
+                  <span class="setting__field-label">字号（px）</span>
+                  <input type="number" class="field__input" id="settings-terminal-size"
+                         min="8" max="32" step="1" inputmode="numeric" placeholder="13">
+                </label>
+              </div>
+              <div class="terminal-preview" id="settings-terminal-preview" aria-hidden="true">
+                <div class="terminal-preview__text" id="settings-terminal-preview-text">C:\code\demo&gt; claude</div>
+                <div class="terminal-preview__palette" id="settings-terminal-preview-palette"></div>
+              </div>
+              <p class="setting__field-label">配色</p>
+              <div class="terminal-colors" id="settings-terminal-colors"></div>
+              <div class="setting__row">
+                <button type="button" class="button button--ghost" id="settings-terminal-reset">恢复默认</button>
+                <p class="setting__status" id="settings-terminal-state" role="status"></p>
+              </div>
             </div>
           </section>
         </section>

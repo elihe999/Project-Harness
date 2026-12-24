@@ -2,6 +2,7 @@
 # -*- coding: utf-8 -*-
 """数据层的单元测试：表结构、校验、编号、级联删除、旧库迁移。"""
 import base64
+import json
 import sqlite3
 import tempfile
 import threading
@@ -687,6 +688,39 @@ class SettingTestCase(StoreTestCase):
             with self.subTest(bad=bad[:40]):
                 with self.assertRaises(ValidationError):
                     self.store.set_setting("app_icon", bad)
+        self.assertEqual(self.store.get_settings(), {})
+
+    def test_terminal_theme_roundtrips_normalized_json(self):
+        payload = json.dumps({
+            "fontFamily": "  JetBrains Mono  ",
+            "fontSize": 15,
+            "theme": {"background": "#123456", "foreground": "#ABCDEF", "bogus": "#000000"},
+        })
+        self.store.set_setting("terminal_theme", payload)
+        saved = self.store.get_settings()["terminal_theme"]
+        self.assertEqual(json.loads(saved), {
+            "fontFamily": "JetBrains Mono",
+            "fontSize": 15,
+            "theme": {"background": "#123456", "foreground": "#ABCDEF"},
+        })
+        self.store.set_setting("terminal_theme", "")
+        self.assertEqual(self.store.get_settings(), {})
+
+    def test_terminal_theme_rejects_bad_input(self):
+        for bad in (
+            "not json",
+            "[1, 2, 3]",  # 不是对象
+            json.dumps({"fontSize": 100}),  # 字号越界
+            json.dumps({"fontSize": "13"}),  # 字号不是整数
+            json.dumps({"fontSize": True}),  # bool 不算整数
+            json.dumps({"fontFamily": 123}),  # 字体不是字符串
+            json.dumps({"theme": {"red": "red"}}),  # 颜色不是十六进制
+            json.dumps({"theme": {"red": "#12"}}),  # 十六进制位数不对
+            json.dumps({"theme": []}),  # theme 不是对象
+        ):
+            with self.subTest(bad=bad[:30]):
+                with self.assertRaises(ValidationError):
+                    self.store.set_setting("terminal_theme", bad)
         self.assertEqual(self.store.get_settings(), {})
 
 

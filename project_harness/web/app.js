@@ -298,6 +298,14 @@ const el = {
   settingsEnvironmentRefresh: $('settings-environment-refresh'),
   settingsEnvironmentState: $('settings-environment-state'),
   settingsAppName: $('settings-app-name'),
+  settingsTerminalFont: $('settings-terminal-font'),
+  settingsTerminalSize: $('settings-terminal-size'),
+  settingsTerminalColors: $('settings-terminal-colors'),
+  settingsTerminalPreview: $('settings-terminal-preview'),
+  settingsTerminalPreviewText: $('settings-terminal-preview-text'),
+  settingsTerminalPreviewPalette: $('settings-terminal-preview-palette'),
+  settingsTerminalReset: $('settings-terminal-reset'),
+  settingsTerminalState: $('settings-terminal-state'),
   settingsIconUpload: $('settings-icon-upload'),
   settingsIconReset: $('settings-icon-reset'),
   settingsIconFile: $('settings-icon-file'),
@@ -986,6 +994,194 @@ const DENSITY_CHOICES = [
   { value: 'compact', label: '紧凑' },
 ];
 
+// 内嵌终端（xterm.js）的配色字段，与后端 storage._TERMINAL_COLOR_KEYS 一一对应；label 给设置页用
+const TERMINAL_COLOR_FIELDS = [
+  { key: 'background', label: '背景' },
+  { key: 'foreground', label: '前景' },
+  { key: 'cursor', label: '光标' },
+  { key: 'cursorAccent', label: '光标文字' },
+  { key: 'selectionBackground', label: '选区背景' },
+  { key: 'black', label: '黑' },
+  { key: 'red', label: '红' },
+  { key: 'green', label: '绿' },
+  { key: 'yellow', label: '黄' },
+  { key: 'blue', label: '蓝' },
+  { key: 'magenta', label: '品红' },
+  { key: 'cyan', label: '青' },
+  { key: 'white', label: '白' },
+  { key: 'brightBlack', label: '亮黑' },
+  { key: 'brightRed', label: '亮红' },
+  { key: 'brightGreen', label: '亮绿' },
+  { key: 'brightYellow', label: '亮黄' },
+  { key: 'brightBlue', label: '亮蓝' },
+  { key: 'brightMagenta', label: '亮品红' },
+  { key: 'brightCyan', label: '亮青' },
+  { key: 'brightWhite', label: '亮白' },
+];
+
+// 内置默认外观：一套高对比的深色主题，命令行的灰色提示文字也看得清
+const DEFAULT_TERMINAL = {
+  fontFamily: 'Consolas, "Courier New", monospace',
+  fontSize: 13,
+  theme: {
+    background: '#1e1e1e',
+    foreground: '#e6e6e6',
+    cursor: '#e6e6e6',
+    cursorAccent: '#1e1e1e',
+    selectionBackground: '#3a5f8a',
+    black: '#3b3b3b',
+    red: '#f48771',
+    green: '#8fd68a',
+    yellow: '#e6c07b',
+    blue: '#6cb6ff',
+    magenta: '#d7a0e0',
+    cyan: '#5fc9d6',
+    white: '#d4d4d4',
+    brightBlack: '#9c9c9c',
+    brightRed: '#ff8f7a',
+    brightGreen: '#a6e3a1',
+    brightYellow: '#f2d27b',
+    brightBlue: '#82bbff',
+    brightMagenta: '#e0b0ea',
+    brightCyan: '#6fd9d9',
+    brightWhite: '#ffffff',
+  },
+};
+
+/** 把库里保存的终端外观（JSON）与内置默认合并，得到可直接喂给 xterm 的选项。 */
+function terminalSettings() {
+  let saved = {};
+  if (state.settings.terminal_theme) {
+    try {
+      saved = JSON.parse(state.settings.terminal_theme) || {};
+    } catch (error) {
+      saved = {}; // 坏数据当没设过，直接用默认
+    }
+  }
+  const fontFamily = typeof saved.fontFamily === 'string' && saved.fontFamily.trim()
+    ? saved.fontFamily.trim()
+    : DEFAULT_TERMINAL.fontFamily;
+  const fontSize = Number.isFinite(saved.fontSize) ? saved.fontSize : DEFAULT_TERMINAL.fontSize;
+  const theme = { ...DEFAULT_TERMINAL.theme, ...(saved.theme || {}) };
+  return { fontFamily, fontSize, theme };
+}
+
+/** 读当前颜色控件里的值，拼成一个 theme 对象。 */
+function readTerminalColors() {
+  const colors = {};
+  TERMINAL_COLOR_FIELDS.forEach((field) => {
+    const input = $(`settings-terminal-color-${field.key}`);
+    if (input) colors[field.key] = input.value;
+  });
+  return colors;
+}
+
+/** 用当前控件即时画一块终端预览：背景 / 前景 + 16 色小方块。 */
+function updateTerminalPreview() {
+  const fontFamily = el.settingsTerminalFont.value.trim() || DEFAULT_TERMINAL.fontFamily;
+  let fontSize = parseInt(el.settingsTerminalSize.value, 10);
+  if (!Number.isFinite(fontSize)) fontSize = DEFAULT_TERMINAL.fontSize;
+  fontSize = Math.min(32, Math.max(8, fontSize));
+  const theme = readTerminalColors();
+  el.settingsTerminalPreview.style.background = theme.background || DEFAULT_TERMINAL.theme.background;
+  el.settingsTerminalPreviewText.style.color = theme.foreground || DEFAULT_TERMINAL.theme.foreground;
+  el.settingsTerminalPreviewText.style.fontFamily = fontFamily;
+  el.settingsTerminalPreviewText.style.fontSize = `${fontSize}px`;
+  const palette = el.settingsTerminalPreviewPalette;
+  const ansi = TERMINAL_COLOR_FIELDS.filter((field) => field.key !== 'background'
+    && field.key !== 'foreground' && field.key !== 'cursor'
+    && field.key !== 'cursorAccent' && field.key !== 'selectionBackground');
+  if (!palette.childElementCount) {
+    palette.replaceChildren(...ansi.map((field) => {
+      const swatch = document.createElement('span');
+      swatch.className = 'terminal-preview__swatch';
+      swatch.dataset.colorKey = field.key;
+      swatch.title = field.label;
+      return swatch;
+    }));
+  }
+  ansi.forEach((field) => {
+    const swatch = palette.querySelector(`[data-color-key="${field.key}"]`);
+    if (swatch) swatch.style.background = theme[field.key] || DEFAULT_TERMINAL.theme[field.key];
+  });
+}
+
+function setTerminalState(message, tone) {
+  el.settingsTerminalState.textContent = message;
+  if (tone) el.settingsTerminalState.dataset.tone = tone;
+  else delete el.settingsTerminalState.dataset.tone;
+}
+
+/** 画终端设置：字体、字号与颜色网格（颜色格子只建一次，之后只改值）。 */
+function renderTerminalSettings() {
+  const current = terminalSettings();
+  el.settingsTerminalFont.value = current.fontFamily;
+  el.settingsTerminalSize.value = String(current.fontSize);
+  if (!el.settingsTerminalColors.childElementCount) {
+    el.settingsTerminalColors.replaceChildren(
+      ...TERMINAL_COLOR_FIELDS.map((field) => {
+        const wrap = document.createElement('label');
+        wrap.className = 'terminal-color';
+        const input = document.createElement('input');
+        input.type = 'color';
+        input.className = 'terminal-color__input';
+        input.id = `settings-terminal-color-${field.key}`;
+        input.dataset.colorKey = field.key;
+        const name = document.createElement('span');
+        name.className = 'terminal-color__label';
+        name.textContent = field.label;
+        const value = document.createElement('span');
+        value.className = 'terminal-color__value';
+        value.dataset.colorValue = field.key;
+        wrap.append(input, name, value);
+        return wrap;
+      }),
+    );
+  }
+  TERMINAL_COLOR_FIELDS.forEach((field) => {
+    const input = $(`settings-terminal-color-${field.key}`);
+    const value = el.settingsTerminalColors.querySelector(`[data-color-value="${field.key}"]`);
+    const color = current.theme[field.key] || DEFAULT_TERMINAL.theme[field.key];
+    if (input) input.value = color;
+    if (value) value.textContent = color;
+  });
+  setTerminalState('', null);
+  updateTerminalPreview();
+}
+
+/** 汇总字体 / 字号 / 配色并保存；全部等于内置默认时清空这一项（只存偏离默认的值）。 */
+async function saveTerminalTheme() {
+  const fontFamily = el.settingsTerminalFont.value.trim() || DEFAULT_TERMINAL.fontFamily;
+  let fontSize = parseInt(el.settingsTerminalSize.value, 10);
+  if (!Number.isFinite(fontSize)) fontSize = DEFAULT_TERMINAL.fontSize;
+  fontSize = Math.min(32, Math.max(8, fontSize));
+  const theme = readTerminalColors();
+  const isDefault = fontFamily === DEFAULT_TERMINAL.fontFamily
+    && fontSize === DEFAULT_TERMINAL.fontSize
+    && TERMINAL_COLOR_FIELDS.every((field) => (theme[field.key] || '').toLowerCase()
+      === DEFAULT_TERMINAL.theme[field.key]);
+  const payload = isDefault ? '' : JSON.stringify({ fontFamily, fontSize, theme });
+  const result = await call('save_setting', 'terminal_theme', payload);
+  if (!result.ok) {
+    setTerminalState(result.error || '终端外观没有保存成功', 'error');
+    return;
+  }
+  state.settings = result.settings || state.settings;
+  setTerminalState('已保存', 'ok');
+}
+
+/** 恢复内置默认外观：清掉设置项再重画。 */
+async function resetTerminalTheme() {
+  const result = await call('save_setting', 'terminal_theme', '');
+  if (!result.ok) {
+    setTerminalState(result.error || '恢复默认没有成功', 'error');
+    return;
+  }
+  state.settings = result.settings || state.settings;
+  renderTerminalSettings();
+  setTerminalState('已恢复默认', 'ok');
+}
+
 function themeSetting() {
   return state.settings.theme === 'dark' || state.settings.theme === 'light'
     ? state.settings.theme
@@ -1016,6 +1212,7 @@ function syncSettingsControls() {
   el.settingsPythonPath.value = state.settings.python_path || '';
   el.settingsPhpunitPath.value = state.settings.phpunit_path || '';
   el.settingsAppName.value = state.settings.app_name || '';
+  renderTerminalSettings();
   el.settingsRunnerState.textContent = '';
   delete el.settingsRunnerState.dataset.tone;
   // token 不回填：库里存的是密文，后端也只回空串，输入框一律从空开始（留空＝不改）
@@ -1735,7 +1932,7 @@ async function renderArchivedProjects() {
   el.archiveEmpty.hidden = archived.length > 0;
 }
 
-const SETTINGS_TABS = ['general', 'types', 'tests', 'environment', 'archive', 'integrations'];
+const SETTINGS_TABS = ['general', 'terminal', 'types', 'tests', 'environment', 'archive', 'integrations'];
 
 /** 设置页的分类切换：只动选中态和面板显隐，焦点留在被点的 tab 上。 */
 function setSettingsTab(tab) {
@@ -1751,6 +1948,7 @@ function setSettingsTab(tab) {
     if (panel) panel.hidden = key !== tab;
   });
   // 类型列表会在别处（新建/编辑/删除）重画，切进来时重画一次带出最新状态
+  if (tab === 'terminal') renderTerminalSettings();
   if (tab === 'types' && el.typeList) renderTypeList();
   if (tab === 'archive') renderArchivedProjects();
   if (tab === 'integrations') {
@@ -2891,11 +3089,12 @@ function openTerminal(sessionId, title, toolName) {
     el.terminalStatus.textContent = '终端组件没有加载出来';
     return;
   }
+  const termSettings = terminalSettings();
   const term = new window.Terminal({
-    fontFamily: 'Consolas, "Courier New", monospace',
-    fontSize: 13,
+    fontFamily: termSettings.fontFamily,
+    fontSize: termSettings.fontSize,
     cursorBlink: true,
-    theme: { background: '#1e1e1e' },
+    theme: termSettings.theme,
   });
   term.open(el.terminalHost);
   state.termTerminal = term;
@@ -5797,6 +5996,23 @@ function bind() {
   });
   el.settingsDetectRunners.addEventListener('click', guard(detectRunners));
   el.settingsEnvironmentRefresh.addEventListener('click', guard(() => refreshEnvironment()));
+
+  // 终端外观：字体 / 字号边打边预览、离开才存；颜色改了就预览，失焦保存
+  el.settingsTerminalFont.addEventListener('input', updateTerminalPreview);
+  el.settingsTerminalFont.addEventListener('change', guard(saveTerminalTheme));
+  el.settingsTerminalSize.addEventListener('input', updateTerminalPreview);
+  el.settingsTerminalSize.addEventListener('change', guard(saveTerminalTheme));
+  el.settingsTerminalColors.addEventListener('input', (event) => {
+    const input = event.target.closest('.terminal-color__input');
+    if (!input) return;
+    const value = el.settingsTerminalColors.querySelector(
+      `[data-color-value="${input.dataset.colorKey}"]`,
+    );
+    if (value) value.textContent = input.value;
+    updateTerminalPreview();
+  });
+  el.settingsTerminalColors.addEventListener('change', guard(() => saveTerminalTheme()));
+  el.settingsTerminalReset.addEventListener('click', guard(resetTerminalTheme));
 
   // Todoist：token 失焦/回车才存，存完自动连一次；项目下拉改了就立刻生效
   el.settingsTodoistToken.addEventListener('keydown', (event) => {
