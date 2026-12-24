@@ -31,9 +31,10 @@ from . import secrets
 from .models import (
     ACTIVITY_FIELDS,
     BUILTIN_TYPES,
+    DEFAULT_STATUS_LABELS,
     DEFAULT_TYPE_KEY,
     ITEM_RUN_KINDS,
-    ITEM_STATUSES,
+    ITEM_STATUS_ROLES,
     ITERATION_KINDS,
     LINK_RELATIONS,
     PRIORITIES,
@@ -50,6 +51,7 @@ from .models import (
     Iteration,
     Project,
     ProjectFile,
+    StatusDef,
     TestCase,
     TestPlan,
     TestRun,
@@ -81,8 +83,30 @@ _ITEM_TYPES_TABLE = """CREATE TABLE IF NOT EXISTS item_types (
     done_label          TEXT NOT NULL DEFAULT '',
     cancelled_label     TEXT NOT NULL DEFAULT '',
     builtin             INTEGER NOT NULL DEFAULT 0,
-    position            INTEGER NOT NULL DEFAULT 0
+    position   INTEGER NOT NULL DEFAULT 0
 )"""
+
+# 项目级工单状态配置：每个项目一组，默认四个内置状态（key 与 role 同名）+
+# 用户自定义状态。业务逻辑按 role（todo / in_progress / done / cancelled）判定。
+_PROJECT_STATUSES_TABLE = """CREATE TABLE IF NOT EXISTS project_statuses (
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    key        TEXT NOT NULL,
+    label      TEXT NOT NULL DEFAULT '',
+    role       TEXT NOT NULL DEFAULT 'todo',
+    position   INTEGER NOT NULL DEFAULT 0,
+    builtin    INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (project_id, key)
+)"""
+
+# 新建项目时灌进去的四个内置状态：(key, 默认文案)
+_DEFAULT_STATUSES = (
+    ("todo", DEFAULT_STATUS_LABELS["todo"]),
+    ("in_progress", DEFAULT_STATUS_LABELS["in_progress"]),
+    ("done", DEFAULT_STATUS_LABELS["done"]),
+    ("cancelled", DEFAULT_STATUS_LABELS["cancelled"]),
+)
 
 # 所有工单共用的表：用 type 指向 item_types，编号在“项目 + 类型”内自增。
 # 单独抽成常量：新建库时拼进 _SCHEMA，旧库迁移时也要按它建表（迁移在事务里进行，
@@ -287,7 +311,7 @@ _SETTINGS_TABLE = """CREATE TABLE IF NOT EXISTS settings (
 
 _SCHEMA = "\n".join(
     f"{statement};" for statement in (
-        _PROJECTS_TABLE, _ITEM_TYPES_TABLE, _WORK_ITEMS_TABLE, _WORK_ITEMS_INDEX,
+        _PROJECTS_TABLE, _PROJECT_STATUSES_TABLE, _ITEM_TYPES_TABLE, _WORK_ITEMS_TABLE, _WORK_ITEMS_INDEX,
         _TEST_CASES_TABLE, _TEST_STEPS_TABLE, _TEST_PLANS_TABLE, _TEST_RUNS_TABLE,
         *_TEST_INDEXES,
         _TODOIST_LINKS_TABLE,
@@ -308,24 +332,24 @@ _SCHEMA = "\n".join(
     )
 )
 
-# 读一条工单时顺手把类型定义带出来，省得界面层再去查一次；别名统一加 type_ 前缀
+# 读一条工单时顺手把类型定义与它所属项目的状态定义带出来，省得界面层再去查一次；
+# 类型字段别名统一加 type_ 前缀，状态联表带出 status_label / status_role
 _ITEM_SELECT = (
     "SELECT w.*, t.name AS type_name, t.prefix AS type_prefix, "
     "t.detail_title AS type_detail_title, t.extra_title AS type_extra_title, "
-    "t.todo_label AS type_todo_label, t.in_progress_label AS type_in_progress_label, "
-    "t.done_label AS type_done_label, t.cancelled_label AS type_cancelled_label, "
-    "t.builtin AS type_builtin, t.position AS type_position "
-    "FROM work_items w JOIN item_types t ON t.key = w.type"
+    "t.builtin AS type_builtin, t.position AS type_position, "
+    "COALESCE(ps.label, '') AS status_label, COALESCE(ps.role, '') AS status_role "
+    "FROM work_items w JOIN item_types t ON t.key = w.type "
+    "LEFT JOIN project_statuses ps ON ps.project_id = w.project_id AND ps.key = w.status"
 )
 
 _PROJECT_FIELDS = ("name", "description", "status", "path")
 # 工单创建之后还能修改的字段。type 不在其中：一条工单属于哪种类型，创建时就定下了
 _ITEM_FIELDS = ("title", "description", "outcome", "status", "priority", "start_at", "end_at", "iteration_id", "parent_id")
 # 工单类型能改的字段（key / builtin / position 由程序维护）
-_TYPE_FIELDS = (
-    "name", "prefix", "detail_title", "extra_title",
-    "todo_label", "in_progress_label", "done_label", "cancelled_label",
-)
+_TYPE_FIELDS = ("name", "prefix", "detail_title", "extra_title")
+# 项目状态能改的字段（key / project_id / builtin / position 由程序维护）
+_STATUS_FIELDS = ("label", "role")
 # 测试用例 / 测试计划创建之后还能修改的字段（number、project_id 由程序维护）
 _CASE_FIELDS = ("title", "precondition", "priority", "status")
 _PLAN_FIELDS = ("name", "description", "status", "start_at", "end_at")
@@ -342,13 +366,9 @@ _RUN_SNAPSHOT_MAX = 4000
 _ACTIVITY_SNAPSHOT_MAX = 200
 # 迭代名称长度上限
 _ITERATION_NAME_MAX = 100
+# 状态名称长度上限
+_STATUS_NAME_MAX = 12
 _VPATH_UNSAFE = '<>:"|?*'
-_STATUS_LABEL_FIELDS = {
-    "todo_label": "“待开始”状态的文案",
-    "in_progress_label": "“进行中”状态的文案",
-    "done_label": "“已完成”状态的文案",
-    "cancelled_label": "“已取消”状态的文案",
-}
 
 # 设置项：键 → 允许的取值（None 表示任意文本）。只有偏离默认值的项才会存进数据库，
 # 空值表示“清除这项设置”。应用里所有要落盘的东西（项目、工单、类型、界面偏好）都在这一个库里。
@@ -382,10 +402,12 @@ _APP_ICON_MAX_BYTES = 512 * 1024
 _APP_ICON_MIMES = ("image/png", "image/jpeg", "image/webp", "image/gif", "image/svg+xml")
 _SVG_EVENT_ATTR = re.compile(r"\son[a-z]+\s*=")
 
-# 工单列表排序：进行中 → 待开始 → 已完成 → 已取消；同状态按优先级，再按编号
+# 工单列表排序：按类别（进行中 → 待开始 → 已完成 → 已取消 → 自定义）再按状态配置顺序；
+# 同状态按优先级，再按编号
 _ITEM_ORDER = (
-    "CASE status WHEN 'in_progress' THEN 0 WHEN 'todo' THEN 1 "
-    "WHEN 'done' THEN 2 ELSE 3 END, "
+    "CASE ps.role WHEN 'in_progress' THEN 0 WHEN 'todo' THEN 1 "
+    "WHEN 'done' THEN 2 WHEN 'cancelled' THEN 3 ELSE 4 END, "
+    "COALESCE(ps.position, 99), "
     "CASE priority WHEN 'high' THEN 0 WHEN 'medium' THEN 1 ELSE 2 END, "
     "number"
 )
@@ -560,8 +582,6 @@ def _validate_item(fields: Dict[str, object]) -> None:
         if not fields["title"]:
             raise ValidationError("标题不能为空", field="title")
         _check_length(fields["title"], "标题", "title", 200)
-    if "status" in fields:
-        _check_choice(fields["status"], ITEM_STATUSES, "工单状态")
     if "priority" in fields:
         _check_choice(fields["priority"], PRIORITIES, "优先级")
     for key in ("description", "outcome"):
@@ -602,10 +622,17 @@ def _validate_item_type(fields: Dict[str, object]) -> None:
         if key in fields:
             fields[key] = _clean(fields[key])
             _check_length(fields[key], label, key)
-    for key, label in _STATUS_LABEL_FIELDS.items():
-        if key in fields:
-            fields[key] = _clean(fields[key])
-            _check_length(fields[key], label, key, 8)
+
+
+def _validate_status(fields: Dict[str, object]) -> None:
+    """就地规范化并校验项目状态字段（label 必填，role 取四个类别之一）。"""
+    if "label" in fields:
+        fields["label"] = _clean(fields["label"])
+        if not fields["label"]:
+            raise ValidationError("状态名称不能为空", field="label")
+        _check_length(fields["label"], "状态名称", "label", _STATUS_NAME_MAX)
+    if "role" in fields and fields["role"] not in ITEM_STATUS_ROLES:
+        raise ValidationError("无效的状态类别", field="role")
 
 
 def _validate_test_case(fields: Dict[str, object]) -> None:
@@ -750,17 +777,24 @@ def _type_from(row) -> ItemType:
         prefix=row["prefix"],
         detail_title=row["detail_title"],
         extra_title=row["extra_title"],
-        todo_label=row["todo_label"],
-        in_progress_label=row["in_progress_label"],
-        done_label=row["done_label"],
-        cancelled_label=row["cancelled_label"],
         builtin=bool(row["builtin"]),
         position=row["position"],
     )
 
 
+def _status_from(row) -> StatusDef:
+    return StatusDef(
+        key=row["key"],
+        label=row["label"],
+        role=row["role"],
+        position=row["position"],
+        builtin=bool(row["builtin"]),
+        project_id=row["project_id"],
+    )
+
+
 def _item_from(row) -> WorkItem:
-    """把 _ITEM_SELECT 的一行拆成工单 + 它所属的类型。"""
+    """把 _ITEM_SELECT 的一行拆成工单 + 它所属的类型 + 状态文案。"""
     data = dict(row)
     item_type = ItemType(
         key=data["type"],
@@ -768,10 +802,6 @@ def _item_from(row) -> WorkItem:
         prefix=data.pop("type_prefix"),
         detail_title=data.pop("type_detail_title"),
         extra_title=data.pop("type_extra_title"),
-        todo_label=data.pop("type_todo_label"),
-        in_progress_label=data.pop("type_in_progress_label"),
-        done_label=data.pop("type_done_label"),
-        cancelled_label=data.pop("type_cancelled_label"),
         builtin=bool(data.pop("type_builtin")),
         position=data.pop("type_position"),
     )
@@ -909,6 +939,7 @@ class Store:
             self._migrate_work_item_planning()
             self._seed_item_types()
             self._migrate_requirements()
+            self._seed_project_statuses()
         except BaseException:
             self._conn.close()  # 打开或升级失败时不留下占着数据库文件的连接
             raise
@@ -953,6 +984,7 @@ class Store:
             )
         except sqlite3.IntegrityError as exc:
             raise DuplicateNameError(f"项目名称已存在：{fields['name']}") from exc
+        self._seed_statuses_for(project_id)
         return self.get_project(project_id)
 
     @_synchronized
@@ -966,13 +998,17 @@ class Store:
 
     @_synchronized
     def list_projects(self, include_archived: bool = True) -> List[Project]:
-        """按创建顺序返回项目，并附带工单统计（total / done / cancelled，所有类型合计）。"""
+        """按创建顺序返回项目，并附带工单统计（total / done / cancelled，所有类型合计）。
+
+        done / cancelled 按项目状态配置里的类别（role）统计，不是按某个固定 key。
+        """
         where = "" if include_archived else "WHERE p.status != 'archived' "
         rows = self._conn.execute(
             "SELECT p.*, COUNT(w.id) AS total, "
-            "COALESCE(SUM(w.status = 'done'), 0) AS done, "
-            "COALESCE(SUM(w.status = 'cancelled'), 0) AS cancelled "
+            "COALESCE(SUM(COALESCE(ps.role, '') = 'done'), 0) AS done, "
+            "COALESCE(SUM(COALESCE(ps.role, '') = 'cancelled'), 0) AS cancelled "
             "FROM projects p LEFT JOIN work_items w ON w.project_id = p.id "
+            "LEFT JOIN project_statuses ps ON ps.project_id = p.id AND ps.key = w.status "
             f"{where}GROUP BY p.id ORDER BY p.created_at, p.rowid"
         )
         return [Project(**dict(row)) for row in rows]
@@ -1036,10 +1072,6 @@ class Store:
         prefix="",
         detail_title="",
         extra_title="",
-        todo_label="",
-        in_progress_label="",
-        done_label="",
-        cancelled_label="",
     ) -> ItemType:
         """新建一个工单类型。prefix 留空时按名称自动挑一个没被占用的前缀。"""
         fields: Dict[str, object] = {
@@ -1047,10 +1079,6 @@ class Store:
             "prefix": prefix,
             "detail_title": detail_title,
             "extra_title": extra_title,
-            "todo_label": todo_label,
-            "in_progress_label": in_progress_label,
-            "done_label": done_label,
-            "cancelled_label": cancelled_label,
         }
         _validate_item_type(fields)
         fields["prefix"] = fields["prefix"] or self._free_prefix(fields["name"])
@@ -1061,19 +1089,14 @@ class Store:
         ).fetchone()[0]
         try:
             self._conn.execute(
-                "INSERT INTO item_types (key, name, prefix, detail_title, extra_title, "
-                "todo_label, in_progress_label, done_label, cancelled_label, builtin, position) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)",
+                "INSERT INTO item_types (key, name, prefix, detail_title, extra_title, builtin, position) "
+                "VALUES (?, ?, ?, ?, ?, 0, ?)",
                 (
                     key,
                     fields["name"],
                     fields["prefix"],
                     fields["detail_title"],
                     fields["extra_title"],
-                    fields["todo_label"],
-                    fields["in_progress_label"],
-                    fields["done_label"],
-                    fields["cancelled_label"],
                     position,
                 ),
             )
@@ -1114,6 +1137,171 @@ class Store:
             raise ValidationError("至少要保留一个工单类型", field="key")
         self._delete("item_types", key, "工单类型", key="key")
 
+    # ── 项目状态配置 ─────────────────────────────────────────
+
+    @_synchronized
+    def list_project_statuses(self, project_id: str) -> List[StatusDef]:
+        """项目里的全部状态，按配置顺序；项目不存在时抛 NotFoundError。"""
+        if not self._exists("projects", project_id):
+            raise NotFoundError("项目不存在或已被删除")
+        return self._statuses_of(project_id)
+
+    def _statuses_of(self, project_id: str) -> List[StatusDef]:
+        rows = self._conn.execute(
+            "SELECT * FROM project_statuses WHERE project_id = ? ORDER BY position, rowid",
+            (project_id,),
+        )
+        return [_status_from(row) for row in rows]
+
+    @_synchronized
+    def get_project_status(self, project_id: str, key: str) -> StatusDef:
+        row = self._conn.execute(
+            "SELECT * FROM project_statuses WHERE project_id = ? AND key = ?",
+            (project_id, key),
+        ).fetchone()
+        if row is None:
+            raise NotFoundError("状态不存在或已被删除")
+        return _status_from(row)
+
+    @_synchronized
+    def create_project_status(self, project_id: str, label, role="todo") -> StatusDef:
+        """给项目加一个自定义状态；名称不能与已有状态重复。"""
+        if not self._exists("projects", project_id):
+            raise NotFoundError("项目不存在或已被删除")
+        fields: Dict[str, object] = {"label": label, "role": role}
+        _validate_status(fields)
+        self._check_status_name_free(project_id, fields["label"])
+        key = "s" + uuid.uuid4().hex[:10]
+        position = self._conn.execute(
+            "SELECT COALESCE(MAX(position), -1) + 1 FROM project_statuses WHERE project_id = ?",
+            (project_id,),
+        ).fetchone()[0]
+        now = _now()
+        self._conn.execute(
+            "INSERT INTO project_statuses "
+            "(project_id, key, label, role, position, builtin, created_at, updated_at) "
+            "VALUES (?, ?, ?, ?, ?, 0, ?, ?)",
+            (project_id, key, fields["label"], fields["role"], position, now, now),
+        )
+        return self.get_project_status(project_id, key)
+
+    @_synchronized
+    def update_project_status(self, project_id: str, key: str, **fields) -> StatusDef:
+        """改名或改类别（内置状态只能改名）；内容没变不动 updated_at。"""
+        self._check_fields("项目状态", fields, _STATUS_FIELDS)
+        _validate_status(fields)
+        current = self.get_project_status(project_id, key)
+        if "label" in fields:
+            self._check_status_name_free(project_id, fields["label"], ignore=key)
+        if "role" in fields and fields["role"] != current.role:
+            if current.builtin:
+                raise ValidationError("内置状态的类别不能改", field="role")
+            same = [s for s in self._statuses_of(project_id) if s.role == current.role]
+            if len(same) <= 1:
+                raise ValidationError(
+                    f"「{current.role_label}」类别至少要保留一个状态",
+                    field="role",
+                )
+        changes = {
+            field: value for field, value in fields.items() if value != getattr(current, field)
+        }
+        if changes:
+            sets = ", ".join(f"{field} = ?" for field in changes)
+            self._conn.execute(
+                f"UPDATE project_statuses SET {sets}, updated_at = ? "
+                "WHERE project_id = ? AND key = ?",
+                [*changes.values(), _now(), project_id, key],
+            )
+        return self.get_project_status(project_id, key)
+
+    @_synchronized
+    def delete_project_status(self, project_id: str, key: str) -> None:
+        """删除一个自定义状态；内置状态、名下有工单的、同类最后一个都不能删。"""
+        status = self.get_project_status(project_id, key)
+        if status.builtin:
+            raise ValidationError(f"「{status.label}」是内置状态，不能删除", field="key")
+        count = self._conn.execute(
+            "SELECT COUNT(*) FROM work_items WHERE project_id = ? AND status = ?",
+            (project_id, key),
+        ).fetchone()[0]
+        if count:
+            raise ValidationError(
+                f"「{status.label}」下还有 {count} 条工单，先改掉它们的状态再删除", field="key"
+            )
+        same = [s for s in self._statuses_of(project_id) if s.role == status.role]
+        if len(same) <= 1:
+            raise ValidationError(
+                f"「{status.role_label}」类别至少要保留一个状态", field="key"
+            )
+        self._conn.execute(
+            "DELETE FROM project_statuses WHERE project_id = ? AND key = ?", (project_id, key)
+        )
+
+    @_synchronized
+    def reorder_project_statuses(self, project_id: str, keys) -> List[StatusDef]:
+        """按给定的 key 顺序重排全部状态；必须恰好是项目里现有的全部状态。"""
+        if not self._exists("projects", project_id):
+            raise NotFoundError("项目不存在或已被删除")
+        existing = self._statuses_of(project_id)
+        if not isinstance(keys, (list, tuple)):
+            raise ValidationError("状态顺序格式不正确", field="keys")
+        wanted = [_clean(key) for key in keys]
+        current_keys = [status.key for status in existing]
+        if len(wanted) != len(current_keys) or set(wanted) != set(current_keys):
+            raise ValidationError("状态顺序必须包含全部现有状态", field="keys")
+        for position, key in enumerate(wanted):
+            self._conn.execute(
+                "UPDATE project_statuses SET position = ?, updated_at = ? "
+                "WHERE project_id = ? AND key = ?",
+                (position, _now(), project_id, key),
+            )
+        return self._statuses_of(project_id)
+
+    def _check_status_name_free(self, project_id: str, label: str, ignore: str = "") -> None:
+        row = self._conn.execute(
+            "SELECT 1 FROM project_statuses WHERE project_id = ? AND label = ? AND key != ?",
+            (project_id, label, ignore),
+        ).fetchone()
+        if row is not None:
+            raise DuplicateNameError(f"状态名称已存在：{label}", field="label")
+
+    def _check_status(self, project_id: str, value, allow_empty: bool = False) -> str:
+        """校验状态 key 必须存在于项目配置；空串取第一个“待开始”类别的状态。"""
+        text = _clean(value)
+        statuses = self._statuses_of(project_id)
+        if not text:
+            if allow_empty:
+                return ""
+            todo = [status for status in statuses if status.role == "todo"]
+            if todo:
+                return todo[0].key
+            raise ValidationError("项目还没有配置工单状态", field="status")
+        if text not in {status.key for status in statuses}:
+            raise ValidationError(f"无效的工单状态：{text!r}", field="status")
+        return text
+
+    def _seed_statuses_for(self, project_id: str) -> None:
+        """给一个项目灌入四个内置默认状态；已经有状态（比如改过名的旧项目）时跳过。"""
+        exists = self._conn.execute(
+            "SELECT 1 FROM project_statuses WHERE project_id = ? LIMIT 1", (project_id,)
+        ).fetchone()
+        if exists is not None:
+            return
+        now = _now()
+        for position, (key, label) in enumerate(_DEFAULT_STATUSES):
+            self._conn.execute(
+                "INSERT OR IGNORE INTO project_statuses "
+                "(project_id, key, label, role, position, builtin, created_at, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, 1, ?, ?)",
+                (project_id, key, label, key, position, now, now),
+            )
+
+    def _seed_project_statuses(self) -> None:
+        """给存量项目（旧库）补上默认状态配置；新项目创建时已经灌过。"""
+        rows = self._conn.execute("SELECT id FROM projects").fetchall()
+        for row in rows:
+            self._seed_statuses_for(row["id"])
+
     # ── 工单 ────────────────────────────────────────────────
 
     @_synchronized
@@ -1152,6 +1340,7 @@ class Store:
         self._check_type(type_key)
         if not self._exists("projects", project_id):
             raise NotFoundError("项目不存在或已被删除")
+        fields["status"] = self._check_status(project_id, fields["status"])
         iteration_value = _clean(iteration_id)
         parent_value = _clean(parent_id)
         self._check_planning_refs(project_id, iteration_value, parent_value)
@@ -1279,7 +1468,7 @@ class Store:
                 clauses.append("w.iteration_id = ?")
                 params.append(iteration_id)
         if status and status != "all":
-            _check_choice(status, ITEM_STATUSES, "工单状态")
+            status = self._check_status(project_id, status)
             clauses.append("w.status = ?")
             params.append(status)
         if priority and priority != "all":
@@ -1313,6 +1502,8 @@ class Store:
         self._check_fields("工单", fields, _ITEM_FIELDS)
         _validate_item(fields)
         current = self.get_work_item(item_id)
+        if "status" in fields:
+            fields["status"] = self._check_status(current.project_id, fields["status"])
         if "iteration_id" in fields or "parent_id" in fields:
             self._check_planning_refs(
                 current.project_id,
@@ -1348,7 +1539,7 @@ class Store:
             self._check_type(type)
             where += " AND type = ?"
             params.append(type)
-        counts = dict.fromkeys(ITEM_STATUSES, 0)
+        counts = dict.fromkeys([status.key for status in self._statuses_of(project_id)], 0)
         rows = self._conn.execute(
             f"SELECT status, COUNT(*) AS n FROM work_items WHERE {where} GROUP BY status",
             params,
@@ -2272,18 +2463,13 @@ class Store:
         for item_type in BUILTIN_TYPES:
             self._conn.execute(
                 "INSERT OR IGNORE INTO item_types (key, name, prefix, detail_title, extra_title, "
-                "todo_label, in_progress_label, done_label, cancelled_label, builtin, position) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)",
+                "builtin, position) VALUES (?, ?, ?, ?, ?, 1, ?)",
                 (
                     item_type.key,
                     item_type.name,
                     item_type.prefix,
                     item_type.detail_title,
                     item_type.extra_title,
-                    item_type.todo_label,
-                    item_type.in_progress_label,
-                    item_type.done_label,
-                    item_type.cancelled_label,
                     item_type.position,
                 ),
             )

@@ -9,14 +9,16 @@
 """
 from __future__ import annotations
 
-from typing import Dict, Iterable, List, Tuple
+from typing import Dict, Iterable, List, Optional, Tuple
 
 from .models import (
+    DEFAULT_STATUS_LABELS,
     ITEM_STATUSES,
     TEST_CASE_STATUSES,
     TEST_CASE_STATUS_LABELS,
     ItemType,
     Project,
+    StatusDef,
     TestCase,
     TestPlan,
     TestRun,
@@ -41,10 +43,12 @@ def _schedule(item: WorkItem) -> str:
     return f"开始：{item.start_at or _EMPTY}　|　结束：{item.end_at or _EMPTY}"
 
 
-def _summary(item_type: ItemType, stats: Dict[str, int]) -> str:
-    return "　|　".join(
-        f"{item_type.label_for(status)} {stats.get(status, 0)}" for status in ITEM_STATUSES
-    )
+def _default_statuses() -> List[StatusDef]:
+    return [StatusDef(key=status, label=DEFAULT_STATUS_LABELS[status], role=status) for status in ITEM_STATUSES]
+
+
+def _summary(statuses: List[StatusDef], stats: Dict[str, int]) -> str:
+    return "　|　".join(f"{status.label} {stats.get(status.key, 0)}" for status in statuses)
 
 
 def _list_table(items: List[WorkItem], heading: str, column: str) -> List[str]:
@@ -105,13 +109,19 @@ def item_markdown(project: Project, item: WorkItem) -> str:
     return "\n".join(lines)
 
 
-def project_markdown(project: Project, sections: Iterable[Section]) -> str:
+def project_markdown(
+    project: Project,
+    sections: Iterable[Section],
+    statuses: Optional[Iterable[StatusDef]] = None,
+) -> str:
     """整个项目的文档：概览、每种类型的清单表格、逐条详情。
 
     sections 是按类型分好组的数据；没有工单的类型可以不放进来（只传了类型和空列表时，
     文档里会出现一张空表，用于“这个项目还没有工单”的场景）。
+    statuses 是项目级状态配置（决定概览里的状态分布顺序与文案），不传就用默认四态。
     """
     sections = [(item_type, list(items), stats or {}) for item_type, items, stats in sections]
+    status_defs = list(statuses) if statuses is not None else _default_statuses()
     lines = [
         f"# {project.name} · 工单文档",
         "",
@@ -120,7 +130,7 @@ def project_markdown(project: Project, sections: Iterable[Section]) -> str:
     ]
     if sections:
         for item_type, items, stats in sections:
-            lines.append(f"> {item_type.name}共 {len(items)} 条　|　{_summary(item_type, stats)}")
+            lines.append(f"> {item_type.name}共 {len(items)} 条　|　{_summary(status_defs, stats)}")
     else:
         lines.append("> 暂无工单")
     lines.append("")

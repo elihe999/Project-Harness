@@ -63,10 +63,6 @@
       <svg class="icon" aria-hidden="true"><use href="#i-plus"></use></svg>新建项目<kbd class="kbd">P</kbd>
     </button>
 
-    <button type="button" class="button button--ghost sidebar__overview" id="open-overview" aria-haspopup="dialog">
-      <svg class="icon" aria-hidden="true"><use href="#i-layers"></use></svg>总览
-    </button>
-
     <div class="sidebar__heading"><span class="eyebrow">项目</span><span class="sidebar__count" id="project-count">0</span></div>
     <nav class="projects" id="project-list" aria-label="项目列表"></nav>
 
@@ -84,6 +80,11 @@
       <h1 class="fatal__title">界面没能加载出来</h1>
       <p class="fatal__text" id="fatal-text"></p>
       <button type="button" class="button button--primary" id="fatal-retry">重试</button>
+    </div>
+
+    <div class="tabs view-tabs" id="view-tabs" role="tablist" aria-label="视图" hidden>
+      <button type="button" class="tab" role="tab" id="view-tab-project" data-view="project" aria-controls="workspace" aria-selected="true">项目</button>
+      <button type="button" class="tab" role="tab" id="view-tab-overview" data-view="overview" aria-controls="overview-page" aria-selected="false">总览</button>
     </div>
 
     <section class="blank" id="blank-projects" hidden data-od-id="blank-projects">
@@ -196,7 +197,7 @@
           <div class="setting setting--stack">
             <div class="setting__main">
               <h2 class="setting__title">工单类型</h2>
-              <p class="setting__hint">需求、缺陷是内置类型。还需要别的就在下面加一个（比如“技术支持”）：它们共用同一套工单列表，只是编号前缀、两段正文的标题和状态文案不同。</p>
+              <p class="setting__hint">需求、缺陷是内置类型。还需要别的就在下面加一个（比如“技术支持”）：它们共用同一套工单列表与项目级状态配置，只是编号前缀和两段正文的标题不同。</p>
             </div>
             <div class="setting__control setting__control--stack">
               <ul class="type-list" id="type-list"></ul>
@@ -370,6 +371,7 @@
         <button type="button" class="tab" role="tab" id="section-tab-items" data-section="items" aria-controls="items-content">工单<span class="tab__count" id="items-count">0</span></button>
         <button type="button" class="tab" role="tab" id="section-tab-tests" data-section="tests" aria-controls="test-page">测试<span class="tab__count" id="test-count">0</span></button>
         <button type="button" class="tab" role="tab" id="section-tab-files" data-section="files" aria-controls="files-page">资料<span class="tab__count" id="files-count">0</span></button>
+        <button type="button" class="tab" role="tab" id="section-tab-config" data-section="config" aria-controls="config-page">配置</button>
       </div>
 
       <!-- 工单类型切换（需求 / 缺陷 / 自定义类型），按钮由 app.js 按数据库里的类型生成 -->
@@ -823,6 +825,91 @@
           </aside>
         </div>
       </section>
+
+      <!-- 项目配置：基本信息 + 工单状态（项目级） -->
+      <section class="config-page" id="config-page" hidden aria-label="项目配置">
+        <div class="config-page__body">
+          <section class="config-card" aria-labelledby="config-basic-title">
+            <h2 class="config-card__title" id="config-basic-title">基本信息</h2>
+            <form class="form" id="config-basic-form" novalidate>
+              <div class="field">
+                <label class="field__label" for="config-name">名称</label>
+                <input class="field__input" id="config-name" type="text" maxlength="80" autocomplete="off" aria-describedby="config-name-error">
+                <p class="field__error" id="config-name-error" role="alert" hidden></p>
+              </div>
+              <div class="field">
+                <label class="field__label" for="config-desc">描述</label>
+                <textarea class="field__input field__input--area" id="config-desc" rows="3" maxlength="2000"></textarea>
+              </div>
+              <div class="field">
+                <label class="field__label" for="config-path">项目路径</label>
+                <input class="field__input" id="config-path" type="text" autocomplete="off">
+              </div>
+              <div class="field">
+                <label class="field__label" for="config-project-status">项目状态</label>
+                <select class="field__input" id="config-project-status"></select>
+              </div>
+              <div class="config-card__actions">
+                <button type="submit" class="button button--primary" id="config-save">保存基本信息</button>
+              </div>
+            </form>
+          </section>
+
+          <section class="config-card" aria-labelledby="config-status-title">
+            <h2 class="config-card__title" id="config-status-title">工单状态</h2>
+            <p class="config-card__hint">可以给状态改名、调整顺序，或新增自定义状态与删除它；内置状态不能删除。业务上的「开始 / 完成」按类别生效，类别固定为四种。</p>
+            <div class="config-statuses" id="config-statuses"></div>
+            <form class="config-status-add" id="config-status-form" novalidate>
+              <input class="field__input field__input--sm" id="config-status-label" type="text" maxlength="12" placeholder="新状态名称" aria-label="新状态名称">
+              <select class="field__input field__input--sm" id="config-status-role" aria-label="状态类别"></select>
+              <button type="submit" class="button button--primary" id="config-status-add">添加状态</button>
+            </form>
+            <p class="field__error" id="config-status-error" role="alert" hidden></p>
+          </section>
+        </div>
+      </section>
+    </section>
+    <section class="overview-page" id="overview-page" hidden aria-labelledby="overview-title">
+      <header class="overview-page__head">
+        <h1 class="overview-page__title" id="overview-title">总览</h1>
+        <p class="overview-page__text">所有项目里进行中的工单和最需要盯的项目进度。</p>
+      </header>
+
+      <section class="overview-section" aria-labelledby="overview-active-title">
+        <header class="overview-section__head">
+          <h2 class="overview-section__title" id="overview-active-title">进行中的工单</h2>
+          <span class="overview__count" id="overview-active-count"></span>
+        </header>
+        <div class="overview-active" id="overview-active"></div>
+      </section>
+
+      <hr class="overview-divider">
+
+      <section class="overview-section" aria-labelledby="overview-projects-title">
+        <header class="overview__head">
+          <div class="overview__head-left">
+            <h2 class="overview-section__title" id="overview-projects-title">项目进度</h2>
+            <div class="segmented overview__views" id="overview-views" role="group" aria-label="项目视图">
+              <button type="button" data-overview-view="grid" aria-pressed="true" aria-label="并排看" title="并排看">
+                <svg class="icon" aria-hidden="true"><use href="#i-grid"></use></svg>
+              </button>
+              <button type="button" data-overview-view="list" aria-pressed="false" aria-label="列表看" title="列表看">
+                <svg class="icon" aria-hidden="true"><use href="#i-list"></use></svg>
+              </button>
+            </div>
+          </div>
+          <div class="overview__head-right">
+            <span class="overview__count" id="overview-count"></span>
+            <select class="overview__filter" id="overview-status" aria-label="按状态筛选项目">
+              <option value="all">全部</option>
+              <option value="active">进行中</option>
+              <option value="paused">已暂停</option>
+              <option value="archived">已归档</option>
+            </select>
+          </div>
+        </header>
+        <div class="overview__body" id="overview-body"></div>
+      </section>
     </section>
   </main>
 </div>
@@ -1011,28 +1098,6 @@
         <input class="field__input" id="type-extra" type="text" maxlength="20" placeholder="处理结果">
       </div>
     </div>
-
-    <fieldset class="field">
-      <legend class="field__label">状态文案<span class="field__optional">留空就用通用文案</span></legend>
-      <div class="status-labels">
-        <div class="status-labels__cell">
-          <label class="field__label" for="type-todo">待开始</label>
-          <input class="field__input" id="type-todo" type="text" maxlength="8" placeholder="待开始">
-        </div>
-        <div class="status-labels__cell">
-          <label class="field__label" for="type-progress">进行中</label>
-          <input class="field__input" id="type-progress" type="text" maxlength="8" placeholder="进行中">
-        </div>
-        <div class="status-labels__cell">
-          <label class="field__label" for="type-done">已完成</label>
-          <input class="field__input" id="type-done" type="text" maxlength="8" placeholder="已完成">
-        </div>
-        <div class="status-labels__cell">
-          <label class="field__label" for="type-cancelled">已取消</label>
-          <input class="field__input" id="type-cancelled" type="text" maxlength="8" placeholder="已取消">
-        </div>
-      </div>
-    </fieldset>
 
     <footer class="dialog__foot">
       <button type="button" class="button button--ghost" data-close>取消</button>
@@ -1314,35 +1379,6 @@
       <button type="submit" class="button button--primary" id="file-submit">保存</button>
     </footer>
   </form>
-</dialog>
-
-<dialog class="dialog dialog--overview" id="overview-dialog" aria-labelledby="overview-title">
-  <header class="overview__head">
-    <div class="overview__head-left">
-      <h2 class="dialog__title" id="overview-title">多项目总览</h2>
-      <div class="segmented overview__views" id="overview-views" role="group" aria-label="总览视图">
-        <button type="button" data-overview-view="grid" aria-pressed="true" aria-label="并排看" title="并排看">
-          <svg class="icon" aria-hidden="true"><use href="#i-grid"></use></svg>
-        </button>
-        <button type="button" data-overview-view="list" aria-pressed="false" aria-label="列表看" title="列表看">
-          <svg class="icon" aria-hidden="true"><use href="#i-list"></use></svg>
-        </button>
-      </div>
-    </div>
-    <div class="overview__head-right">
-      <span class="overview__count" id="overview-count"></span>
-      <select class="overview__filter" id="overview-status" aria-label="按状态筛选项目">
-        <option value="all">全部</option>
-        <option value="active">进行中</option>
-        <option value="paused">已暂停</option>
-        <option value="archived">已归档</option>
-      </select>
-      <button type="button" class="icon-button" id="overview-close" aria-label="关闭总览">
-        <svg class="icon" aria-hidden="true"><use href="#i-close"></use></svg>
-      </button>
-    </div>
-  </header>
-  <div class="overview__body" id="overview-body"></div>
 </dialog>
 
 <dialog class="dialog dialog--confirm" id="confirm-dialog" role="alertdialog" aria-modal="true" aria-labelledby="confirm-title" aria-describedby="confirm-message">

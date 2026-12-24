@@ -1,7 +1,7 @@
 'use strict';
 
 /* 工单界面：需求、缺陷和自定义类型（比如“技术支持”）共用一套列表和详情，
- * 标签页、编号前缀、两段正文的标题与状态文案全部取自数据库里的类型定义。
+ * 标签页、编号前缀与两段正文的标题取自数据库里的类型定义，状态文案取自项目级状态配置。
  *
  * 数据都经 call() 走后端（窗口模式是 pywebview 的桥，浏览器模式是 POST /api/<方法>），
  * 前端不持有自己的持久状态：界面偏好一律写回 settings 表。
@@ -11,8 +11,8 @@
 
 // ── 常量 ──────────────────────────────────────────────────
 
-// 四个状态所有类型共用，界面上的文案由类型定义提供
-const STATUSES = ['todo', 'in_progress', 'done', 'cancelled'];
+// 工单状态由每个项目自己配置（state.statuses）；业务逻辑只看类别 role
+const STATUS_ROLES = ['todo', 'in_progress', 'done', 'cancelled'];
 // 顶部进度条是跨类型总览，用中立的通用文案，不跟着当前类型标签变
 const DEFAULT_STATUS_LABELS = {
   todo: '待开始',
@@ -112,7 +112,9 @@ const state = {
   projectId: null,
   project: null,
   projects: [],
-  overviewProjects: [], // 总览弹窗用的全项目状态摘要
+  view: 'project', // project / overview：主视图（项目工作区 / 总览页）
+  overviewProjects: [], // 总览页用的全项目状态摘要
+  overviewActive: [], // 总览页上半部分：所有项目里进行中的工单（按截止期升序）
   overviewView: 'grid', // grid / list：总览的两种视图
   overviewStatus: 'all', // all / active / paused / archived：按项目状态筛选
   types: [], // 全部工单类型（内置的 + 自定义的）
@@ -121,6 +123,8 @@ const state = {
   items: [], // 当前标签页下的工单（已按筛选条件过滤）
   stats: {}, // 当前标签页下各状态的数量
   overallStats: {}, // 项目内所有工单的状态分布，顶部进度条专用
+  statuses: [], // 当前项目的工单状态配置（顺序即展示顺序）
+  configProjectId: '', // 项目配置页基本信息当前填的是哪个项目
   selectedId: null,
   selectedByType: {}, // 记住每个标签页刚才选中的那条
   keyword: '',
@@ -131,7 +135,7 @@ const state = {
   page: 'items', // items / settings：设置页整页替换工作区
   settingsTab: 'general', // general / types / tests / environment / archive / integrations：设置页里的分类
   density: 'comfortable', // comfortable / compact：工单列表的行高
-  section: 'items', // items / tests / files：工作区分成工单、测试、资料三块
+  section: 'items', // items / tests / files / config：工作区分成工单、测试、资料、配置四块
   files: [], // 项目资料（本机路径引用 + 虚拟路径）
   fileKeyword: '',
   fileSelectedId: null, // 资料详情右栏当前选中的资料 id
@@ -260,13 +264,14 @@ const el = {
   brandName: $('brand-name'),
   appFavicon: $('app-favicon'),
   newProject: $('new-project'),
-  openOverview: $('open-overview'),
-  overviewDialog: $('overview-dialog'),
+  viewTabs: $('view-tabs'),
+  overviewPage: $('overview-page'),
   overviewViews: $('overview-views'),
   overviewStatus: $('overview-status'),
   overviewCount: $('overview-count'),
   overviewBody: $('overview-body'),
-  overviewClose: $('overview-close'),
+  overviewActiveList: $('overview-active'),
+  overviewActiveCount: $('overview-active-count'),
   projectCount: $('project-count'),
   projectList: $('project-list'),
   openSettings: $('open-settings'),
@@ -406,10 +411,6 @@ const el = {
   typePrefixError: $('type-prefix-error'),
   typeDetail: $('type-detail'),
   typeExtra: $('type-extra'),
-  typeTodo: $('type-todo'),
-  typeProgress: $('type-progress'),
-  typeDone: $('type-done'),
-  typeCancelled: $('type-cancelled'),
   typeSubmit: $('type-submit'),
   confirmDialog: $('confirm-dialog'),
   confirmTitle: $('confirm-title'),
@@ -595,6 +596,19 @@ const el = {
   fileNote: $('file-note'),
   fileContext: $('file-context'),
   fileSubmit: $('file-submit'),
+  configPage: $('config-page'),
+  configBasicForm: $('config-basic-form'),
+  configName: $('config-name'),
+  configNameError: $('config-name-error'),
+  configDesc: $('config-desc'),
+  configPath: $('config-path'),
+  configProjectStatus: $('config-project-status'),
+  configSave: $('config-save'),
+  configStatuses: $('config-statuses'),
+  configStatusForm: $('config-status-form'),
+  configStatusLabel: $('config-status-label'),
+  configStatusRole: $('config-status-role'),
+  configStatusError: $('config-status-error'),
   toasts: $('toasts'),
 };
 
@@ -612,10 +626,32 @@ function typeName(key) {
   return type ? type.name : key;
 }
 
-function statusLabel(typeKey, status) {
-  const type = typeDef(typeKey);
-  const labels = (type && type.status_labels) || {};
-  return labels[status] || status;
+function statusDef(key) {
+  return (state.statuses || []).find((entry) => entry.key === key) || null;
+}
+
+function statusLabel(key) {
+  const def = statusDef(key);
+  return def ? def.label : (DEFAULT_STATUS_LABELS[key] || key);
+}
+
+function statusRole(key) {
+  const def = statusDef(key);
+  return def ? def.role : (STATUS_ICON[key] ? key : 'todo');
+}
+
+function statusIcon(key) {
+  return STATUS_ICON[statusRole(key)] || 'i-todo';
+}
+
+/** 某个类别下第一个状态的 key（「开始」「完成」与新建默认状态用）。 */
+function statusTarget(role) {
+  const def = (state.statuses || []).find((entry) => entry.role === role);
+  return def ? def.key : '';
+}
+
+function defaultStatusKey() {
+  return statusTarget('todo') || ((state.statuses[0] && state.statuses[0].key) || 'todo');
 }
 
 /** 一个类型的界面文案：两段正文的标题取自类型定义，提示语优先用内置类型的专用说法。 */
@@ -1706,7 +1742,7 @@ function setSettingsTab(tab) {
   if (tab === 'environment') refreshEnvironment();
 }
 
-// ── 环境监测：Git / npm 是否安装 ─────────────────────────────
+// ── 环境监测：本机开发工具是否安装 ─────────────────────────────
 
 /** 画「环境监测」列表：每个工具一行，标出已安装 / 未安装、版本与路径。 */
 function renderEnvironment() {
@@ -1745,12 +1781,12 @@ function renderEnvironment() {
   );
 }
 
-/** 环境监测：让后端找一遍 Git 与 npm 是否安装，并更新列表和汇总状态。 */
+/** 环境监测：让后端找一遍本机开发工具是否安装，并更新列表和汇总状态。 */
 async function refreshEnvironment() {
   if (state.environmentLoading) return;
   state.environmentLoading = true;
   const status = el.settingsEnvironmentState;
-  status.textContent = '正在检测 Git 与 npm…';
+  status.textContent = '正在检测本机开发工具…';
   delete status.dataset.tone;
   el.settingsEnvironmentRefresh.disabled = true;
   let result;
@@ -1801,6 +1837,7 @@ function closeSettingsPage() {
   if (state.page !== 'settings') return;
   state.page = 'items';
   renderPage();
+  if (state.view === 'overview') refreshOverview();
 }
 
 
@@ -1828,6 +1865,7 @@ function openMenu(anchor, items) {
       const button = document.createElement('button');
       button.type = 'button';
       button.setAttribute('role', 'menuitem');
+      if (entry.role) button.dataset.role = entry.role;
       button.disabled = Boolean(entry.disabled);
       button.innerHTML = String(
         html`${icon(entry.icon || 'i-download')}<span>${entry.label}</span>`,
@@ -1896,7 +1934,7 @@ function overviewPhase(project) {
 function overviewNext(project) {
   const next = project.next_item;
   if (!next) return project.total ? '全部工单已完成' : '还没有工单';
-  const label = DEFAULT_STATUS_LABELS[next.status] || next.status;
+  const label = next.status_label || DEFAULT_STATUS_LABELS[next.status] || next.status;
   return `${label} · ${next.ref} ${next.title}`;
 }
 
@@ -2008,62 +2046,148 @@ function renderOverview() {
   el.overviewBody.append(list);
 }
 
-async function openOverview() {
-  openDialog(el.overviewDialog);
+function overviewDueText(value) {
+  return value ? `${String(value).slice(0, 10)} 截止` : '无截止期';
+}
+
+function todayStamp() {
+  const now = new Date();
+  const pad = (number) => String(number).padStart(2, '0');
+  return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+}
+
+function overviewActiveRow(item) {
+  const row = document.createElement('button');
+  row.type = 'button';
+  row.className = 'ov-active';
+  row.dataset.id = item.id;
+  row.dataset.project = item.project_id;
+  row.dataset.type = item.type || '';
+  const due = overviewDueText(item.end_at);
+  if (item.end_at && String(item.end_at).slice(0, 10) < todayStamp()) row.dataset.overdue = 'true';
+  row.innerHTML = String(html`
+    <span class="ov-active__ref">${item.ref}</span>
+    <span class="ov-active__title">${item.title}</span>
+    <span class="ov-active__project">${item.project_name}</span>
+    <span class="ov-active__status">${icon('i-progress')}${item.status_label || '进行中'}</span>
+    <span class="ov-active__due">${due}</span>
+  `);
+  row.setAttribute('aria-label', `${item.ref} ${item.title}，${item.project_name}，${due}`);
+  return row;
+}
+
+function renderOverviewActive() {
+  const items = state.overviewActive || [];
+  el.overviewActiveCount.textContent = `${items.length} 条`;
+  el.overviewActiveList.replaceChildren();
+  if (!items.length) {
+    const empty = document.createElement('p');
+    empty.className = 'overview__empty';
+    empty.textContent = '没有进行中的工单';
+    el.overviewActiveList.append(empty);
+    return;
+  }
+  el.overviewActiveList.append(...items.map(overviewActiveRow));
+}
+
+async function refreshOverview() {
   const result = await call('projects_overview', state.showArchived);
   if (!result.ok) {
     toast(result.error || '总览加载失败', 'error');
     return;
   }
   state.overviewProjects = result.projects || [];
+  state.overviewActive = result.active_items || [];
+  renderOverviewActive();
   renderOverview();
 }
 
+async function setView(view) {
+  const next = view === 'overview' ? 'overview' : 'project';
+  if (state.page !== 'settings' && state.view === next) return;
+  state.page = 'items';
+  state.view = next;
+  closeMenu();
+  renderPage();
+  if (next === 'overview') await refreshOverview();
+}
+
 function enterFromOverview(projectId) {
-  closeDialog(el.overviewDialog);
   if (state.projects.some((project) => project.id === projectId)) selectProject(projectId);
+}
+
+async function enterOverviewItem(projectId, itemId, typeKey) {
+  if (!state.projects.some((project) => project.id === projectId)) return;
+  await selectProject(projectId);
+  if (!itemId) return;
+  if (typeKey && typeKey !== state.type && state.types.some((type) => type.key === typeKey)) {
+    await setType(typeKey);
+  }
+  if (!state.items.some((item) => item.id === itemId)) {
+    state.keyword = '';
+    state.status = 'all';
+    state.priority = 'all';
+    state.iterationFilter = '';
+    el.search.value = '';
+    await reloadAndRender();
+  }
+  selectItem(itemId);
 }
 
 // ── 渲染：项目头部 ────────────────────────────────────────
 
 function renderDistribution() {
+  const statuses = state.statuses || [];
   el.distributionTrack.replaceChildren(
-    ...STATUSES.map((status) => {
-      const count = state.overallStats[status] || 0;
+    ...statuses.map((entry) => {
+      const count = state.overallStats[entry.key] || 0;
       const segment = document.createElement('span');
       segment.className = 'segment';
-      segment.dataset.status = status;
+      segment.dataset.status = entry.key;
+      segment.dataset.role = entry.role;
       segment.style.flexGrow = String(count);
       segment.hidden = count === 0;
       return segment;
     }),
   );
   el.distributionLegend.replaceChildren(
-    ...STATUSES.map((status) => {
-      const count = state.overallStats[status] || 0;
-      const label = DEFAULT_STATUS_LABELS[status] || status;
+    ...statuses.map((entry) => {
+      const count = state.overallStats[entry.key] || 0;
       const button = document.createElement('button');
       button.type = 'button';
       button.className = 'legend';
-      button.dataset.status = status;
-      button.setAttribute('aria-pressed', String(state.status === status));
-      button.setAttribute('aria-label', `全部工单：${label} ${count} 条，点击筛选`);
+      button.dataset.status = entry.key;
+      button.setAttribute('aria-pressed', String(state.status === entry.key));
+      button.setAttribute('aria-label', `全部工单：${entry.label} ${count} 条，点击筛选`);
       button.innerHTML = String(
-        html`<span class="legend__dot" data-status="${status}"></span>${label} <b>${count}</b>`,
+        html`<span class="legend__dot" data-role="${entry.role}"></span>${entry.label} <b>${count}</b>`,
       );
-      button.addEventListener('click', guard(() => setStatusFilter(status)));
+      button.addEventListener('click', guard(() => setStatusFilter(entry.key)));
       return button;
     }),
   );
 }
 
-/** 当前在工单页还是设置页；两页都不占的时候才露出“还没有项目”的空状态。 */
+function renderViewTabs() {
+  const active = state.view === 'overview' ? 'overview' : 'project';
+  Array.from(el.viewTabs.querySelectorAll('[role="tab"]')).forEach((tab) => {
+    const selected = tab.dataset.view === active;
+    tab.setAttribute('aria-selected', String(selected));
+    tab.tabIndex = selected ? 0 : -1;
+  });
+}
+
+/** 项目工作区 / 总览页 / 设置页三选一；设置页整页替换时顶上的视图页签也一起收起来。 */
 function renderPage() {
   const inSettings = state.page === 'settings';
+  const inOverview = !inSettings && state.view === 'overview';
   el.settingsPage.hidden = !inSettings;
-  el.workspace.hidden = inSettings || !state.projectId;
-  el.blankProjects.hidden = inSettings || Boolean(state.projects.length);
+  el.overviewPage.hidden = !inOverview;
+  el.viewTabs.hidden = inSettings;
+  el.workspace.hidden = inSettings || inOverview || !state.projectId;
+  el.blankProjects.hidden = inSettings || inOverview || Boolean(state.projects.length);
   el.openSettings.setAttribute('aria-pressed', String(inSettings));
+  renderViewTabs();
   renderSection();
 }
 
@@ -2190,16 +2314,17 @@ let boardDragId = null;
 function renderBoard() {
   renderViewSwitch();
   if (state.itemView !== 'board') return;
-  const statuses = STATUSES;
   el.itemBoard.replaceChildren(
-    ...statuses.map((status) => {
+    ...(state.statuses || []).map((entry) => {
+      const status = entry.key;
       const column = document.createElement('div');
       column.className = 'board__column';
       column.dataset.status = status;
+      column.dataset.role = entry.role;
       const head = document.createElement('h3');
       head.className = 'board__head';
       const label = document.createElement('span');
-      label.textContent = statusLabel(state.type, status);
+      label.textContent = entry.label;
       const count = document.createElement('span');
       count.className = 'board__count';
       const cards = state.items.filter((item) => item.status === status);
@@ -2289,6 +2414,7 @@ function renderList() {
       row.className = 'item';
       row.dataset.id = item.id;
       row.dataset.status = item.status;
+      row.dataset.role = statusRole(item.status);
       row.setAttribute('aria-current', String(item.id === state.selectedId));
       row.tabIndex = item.id === state.selectedId ? 0 : -1;
       row.innerHTML = String(
@@ -2299,8 +2425,8 @@ function renderList() {
             >
           </td>
           <td>
-            <span class="status" data-status="${item.status}"
-              >${icon(STATUS_ICON[item.status])}${statusLabel(item.type, item.status)}</span
+            <span class="status" data-status="${item.status}" data-role="${statusRole(item.status)}"
+              >${icon(statusIcon(item.status))}${statusLabel(item.status)}</span
             >
           </td>
           <td class="time">${formatDate(item.start_at)}</td>
@@ -2331,18 +2457,25 @@ let copiedRef = null;
 function toolbarMoreItems(item) {
   if (!item) return [];
   const items = [];
-  if (item.status === 'todo') {
-    items.push({
-      label: '开始',
-      icon: 'i-progress',
-      onSelect: () => guard(changeStatus)(item.id, 'in_progress'),
-    });
-  } else if (item.status === 'in_progress') {
-    items.push({
-      label: '完成',
-      icon: 'i-done',
-      onSelect: () => guard(changeStatus)(item.id, 'done'),
-    });
+  const role = statusRole(item.status);
+  if (role === 'todo') {
+    const target = statusTarget('in_progress');
+    if (target) {
+      items.push({
+        label: '开始',
+        icon: 'i-progress',
+        onSelect: () => guard(changeStatus)(item.id, target),
+      });
+    }
+  } else if (role === 'in_progress') {
+    const target = statusTarget('done');
+    if (target) {
+      items.push({
+        label: '完成',
+        icon: 'i-done',
+        onSelect: () => guard(changeStatus)(item.id, target),
+      });
+    }
   }
   if (state.todoist.hasToken) {
     items.push({
@@ -2407,10 +2540,11 @@ function renderDetail() {
   addMeta(`更新于 ${item.updated_at}`);
   if (todoistLinked(item)) addMeta('Todoist 已同步');
 
-  el.detailStatusIcon.setAttribute('href', `#${STATUS_ICON[item.status] || 'i-todo'}`);
-  el.detailStatusLabel.textContent = statusLabel(item.type, item.status);
+  el.detailStatusIcon.setAttribute('href', `#${statusIcon(item.status)}`);
+  el.detailStatusLabel.textContent = statusLabel(item.status);
   el.statusButton.dataset.status = item.status;
-  el.statusButton.setAttribute('aria-label', `状态：${statusLabel(item.type, item.status)}，点击修改`);
+  el.statusButton.dataset.role = statusRole(item.status);
+  el.statusButton.setAttribute('aria-label', `状态：${statusLabel(item.status)}，点击修改`);
 
   renderToolbarMore();
 
@@ -3031,6 +3165,7 @@ function renderAll() {
   renderDetail();
   renderTests();
   renderFiles();
+  renderConfig();
   renderSectionCounts();
 }
 
@@ -3052,7 +3187,7 @@ function planRange(plan) {
 
 /** 工单 / 测试 / 资料互斥：切走时把本区的工具栏、列表整块收起来。 */
 function renderSection() {
-  const section = state.section === 'tests' || state.section === 'files' ? state.section : 'items';
+  const section = ['tests', 'files', 'config'].includes(state.section) ? state.section : 'items';
   el.workspace.dataset.section = section;
   Array.from(el.sectionTabs.querySelectorAll('[role="tab"]')).forEach((tab) => {
     const active = tab.dataset.section === section;
@@ -3064,6 +3199,7 @@ function renderSection() {
   el.itemsContent.hidden = section !== 'items';
   el.testPage.hidden = section !== 'tests';
   el.filesPage.hidden = section !== 'files';
+  el.configPage.hidden = section !== 'config';
 }
 
 function renderTestTabs() {
@@ -3858,6 +3994,219 @@ function renderCodeDetail(entry) {
   renderCodeResult(entry);
 }
 
+// ── 渲染 / 交互：项目配置页 ────────────────────────────────
+
+function showConfigStatusError(message) {
+  el.configStatusError.textContent = message || '';
+  el.configStatusError.hidden = !message;
+}
+
+function renderConfigStatuses() {
+  const statuses = state.statuses || [];
+  el.configStatuses.replaceChildren(
+    ...statuses.map((entry, index) => {
+      const row = document.createElement('div');
+      row.className = 'config-status';
+      row.dataset.key = entry.key;
+
+      const dot = document.createElement('span');
+      dot.className = 'config-status__dot';
+      dot.dataset.role = entry.role;
+
+      const labelInput = document.createElement('input');
+      labelInput.className = 'field__input field__input--sm config-status__label';
+      labelInput.type = 'text';
+      labelInput.maxLength = 12;
+      labelInput.value = entry.label;
+      labelInput.dataset.statusLabel = entry.key;
+      labelInput.setAttribute('aria-label', '状态名称');
+
+      const roleSelect = document.createElement('select');
+      roleSelect.className = 'field__input field__input--sm config-status__role';
+      roleSelect.dataset.statusRole = entry.key;
+      roleSelect.setAttribute('aria-label', '状态类别');
+      STATUS_ROLES.forEach((role) => {
+        const option = document.createElement('option');
+        option.value = role;
+        option.textContent = DEFAULT_STATUS_LABELS[role] || role;
+        option.selected = role === entry.role;
+        roleSelect.append(option);
+      });
+      roleSelect.disabled = Boolean(entry.builtin);
+
+      const kind = document.createElement('span');
+      kind.className = 'config-status__kind';
+      kind.textContent = entry.builtin ? '内置' : '自定义';
+
+      const makeButton = (action, text, disabled, extraClass) => {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'button button--tiny button--ghost' + (extraClass ? ' ' + extraClass : '');
+        button.dataset.statusAction = action;
+        button.dataset.key = entry.key;
+        button.textContent = text;
+        button.disabled = Boolean(disabled);
+        return button;
+      };
+
+      row.append(
+        dot,
+        labelInput,
+        roleSelect,
+        kind,
+        makeButton('up', '上移', index === 0),
+        makeButton('down', '下移', index === statuses.length - 1),
+        makeButton('save', '保存', false),
+      );
+      if (!entry.builtin) {
+        row.append(makeButton('delete', '删除', false, 'button--danger-text'));
+      }
+      return row;
+    }),
+  );
+}
+
+function renderConfig() {
+  if (state.section !== 'config') return;
+  const project = currentProject();
+  if (!project) return;
+  if (!el.configProjectStatus.options.length) {
+    PROJECT_STATUSES.forEach((status) => {
+      const option = document.createElement('option');
+      option.value = status;
+      option.textContent = PROJECT_STATUS_LABELS[status] || status;
+      el.configProjectStatus.append(option);
+    });
+  }
+  if (!el.configStatusRole.options.length) {
+    STATUS_ROLES.forEach((role) => {
+      const option = document.createElement('option');
+      option.value = role;
+      option.textContent = DEFAULT_STATUS_LABELS[role] || role;
+      el.configStatusRole.append(option);
+    });
+  }
+  if (state.configProjectId !== project.id) {
+    state.configProjectId = project.id;
+    el.configName.value = project.name || '';
+    el.configDesc.value = project.description || '';
+    el.configPath.value = project.path || '';
+    el.configProjectStatus.value = project.status || 'active';
+    el.configNameError.hidden = true;
+    showConfigStatusError('');
+  }
+  renderConfigStatuses();
+}
+
+async function saveConfigBasic(event) {
+  event.preventDefault();
+  const project = currentProject();
+  if (!project) return;
+  const name = el.configName.value.trim();
+  if (!name) {
+    showFieldError(el.configName, el.configNameError, '项目名称不能为空');
+    return;
+  }
+  el.configNameError.hidden = true;
+  const result = await busy(el.configSave, '保存中…', () => call('save_project', {
+    id: project.id,
+    name,
+    description: el.configDesc.value,
+    path: el.configPath.value.trim(),
+    status: el.configProjectStatus.value,
+  }));
+  if (!result.ok) {
+    if (result.field === 'name') showFieldError(el.configName, el.configNameError, result.error);
+    else toast(result.error || '项目配置没有保存成功', 'error');
+    return;
+  }
+  state.project = result.project;
+  toast('项目配置已保存');
+  await loadProjects();
+  await reloadAndRender();
+  renderConfig();
+}
+
+async function addConfigStatus(event) {
+  event.preventDefault();
+  const projectId = state.projectId;
+  if (!projectId) return;
+  const label = el.configStatusLabel.value.trim();
+  if (!label) {
+    showConfigStatusError('状态名称不能为空');
+    el.configStatusLabel.focus();
+    return;
+  }
+  const role = el.configStatusRole.value || 'todo';
+  const result = await call('save_project_status', projectId, { label, role });
+  if (!result.ok) {
+    showConfigStatusError(result.error || '添加状态失败');
+    return;
+  }
+  showConfigStatusError('');
+  el.configStatusLabel.value = '';
+  state.statuses = result.statuses || state.statuses;
+  renderConfigStatuses();
+  toast('已添加状态');
+  await reloadAndRender();
+}
+
+async function handleConfigStatusClick(event) {
+  const button = event.target.closest('[data-status-action]');
+  if (!button || button.disabled) return;
+  const projectId = state.projectId;
+  const key = button.dataset.key;
+  const action = button.dataset.statusAction;
+  const entry = (state.statuses || []).find((item) => item.key === key);
+  if (!entry) return;
+  if (action === 'save') {
+    const row = button.closest('.config-status');
+    const label = row.querySelector('[data-status-label]').value.trim();
+    const roleSelect = row.querySelector('[data-status-role]');
+    const role = roleSelect ? roleSelect.value : entry.role;
+    const result = await call('save_project_status', projectId, { key, label, role });
+    if (!result.ok) {
+      showConfigStatusError(result.error || '状态没有保存成功');
+      return;
+    }
+    showConfigStatusError('');
+    state.statuses = result.statuses || state.statuses;
+    toast('状态已保存');
+    await reloadAndRender();
+    return;
+  }
+  if (action === 'delete') {
+    const result = await call('delete_project_status', projectId, key);
+    if (!result.ok) {
+      showConfigStatusError(result.error || '状态没有删除成功');
+      return;
+    }
+    showConfigStatusError('');
+    state.statuses = result.statuses || state.statuses;
+    toast('状态已删除');
+    await reloadAndRender();
+    return;
+  }
+  if (action === 'up' || action === 'down') {
+    const keys = (state.statuses || []).map((item) => item.key);
+    const index = keys.indexOf(key);
+    const swap = action === 'up' ? index - 1 : index + 1;
+    if (index < 0 || swap < 0 || swap >= keys.length) return;
+    const temp = keys[index];
+    keys[index] = keys[swap];
+    keys[swap] = temp;
+    const result = await call('reorder_project_statuses', projectId, keys);
+    if (!result.ok) {
+      showConfigStatusError(result.error || '顺序没有保存成功');
+      return;
+    }
+    showConfigStatusError('');
+    state.statuses = result.statuses || state.statuses;
+    await reloadAndRender();
+  }
+}
+
+
 // ── 数据加载 ──────────────────────────────────────────────
 
 let requestSeq = 0;
@@ -3877,6 +4226,7 @@ async function fetchItems(mine) {
   if (!state.projectId) {
     Object.assign(state, {
       project: null, items: [], stats: {}, overallStats: {}, counts: {}, selectedId: null,
+      statuses: [],
     });
     return;
   }
@@ -3897,6 +4247,7 @@ async function fetchItems(mine) {
   state.project = result.project;
   state.stats = result.stats || {};
   state.overallStats = result.overall_stats || result.stats || {};
+  state.statuses = result.statuses || [];
   applyTypes(result.types);
   state.counts = result.counts || {};
   state.items = result.items;
@@ -4023,7 +4374,7 @@ async function reloadPlan() {
 }
 
 async function setSection(section) {
-  const next = section === 'tests' || section === 'files' ? section : 'items';
+  const next = ['tests', 'files', 'config'].includes(section) ? section : 'items';
   if (state.section === next) return;
   state.section = next;
   closeMenu();
@@ -4032,6 +4383,8 @@ async function setSection(section) {
     await refreshTests();
   } else if (next === 'files') {
     await refreshFiles();
+  } else if (next === 'config') {
+    renderConfig();
   } else {
     // 切回工单区要重拉：在测试里提的缺陷、改过的工单都得看得见
     await reloadAndRender();
@@ -4225,13 +4578,13 @@ async function exportTestPlan() {
 // ── 交互：项目 ────────────────────────────────────────────
 
 async function selectProject(projectId) {
-  if (state.page === 'settings') {
-    state.page = 'items';
-    if (projectId === state.projectId) {
-      renderPage();
-      return;
-    }
-  } else if (projectId === state.projectId) {
+  const same = projectId === state.projectId;
+  const leaving = state.page === 'settings' || state.view === 'overview';
+  if (same && !leaving) return;
+  state.page = 'items';
+  state.view = 'project';
+  if (same) {
+    renderPage();
     return;
   }
   state.projectId = projectId;
@@ -4242,6 +4595,8 @@ async function selectProject(projectId) {
   state.items = [];
   state.stats = {};
   state.overallStats = {};
+  state.statuses = [];
+  state.configProjectId = '';
   state.counts = {};
   state.keyword = '';
   state.status = 'all';
@@ -4396,7 +4751,7 @@ async function changeStatus(itemId, status) {
   const item = findItem(itemId);
   if (!item || item.status === status) return;
   // 完成前的验收门禁：未通过项列出来，确认后才切换（只提示，不强制拦截）
-  if (status === 'done') {
+  if (statusRole(status) === 'done') {
     const gate = await call('check_item_gate', itemId);
     if (gate.ok && gate.blocked) {
       const lines = gate.blockers.map((entry) => `· ${entry.ref} ${entry.title}（${entry.state_label}）`);
@@ -4417,7 +4772,7 @@ async function changeStatus(itemId, status) {
   state.selectedByType[state.type] = result.item.id;
   await loadProjects();
   await reloadAndRender();
-  toast(`状态已改为「${statusLabel(result.item.type, result.item.status)}」`);
+  toast(`状态已改为「${statusLabel(result.item.status)}」`);
 }
 
 async function askDeleteItem(itemId) {
@@ -4628,11 +4983,11 @@ function openItemDialog(itemId) {
 
   buildChoices(
     el.itemStatusGroup,
-    STATUSES.map((status) => ({
-      value: status,
-      label: statusLabel(itemDialog.typeKey, status),
-      icon: STATUS_ICON[status],
-      selected: (item ? item.status : 'todo') === status,
+    (state.statuses || []).map((entry) => ({
+      value: entry.key,
+      label: entry.label,
+      icon: STATUS_ICON[entry.role] || 'i-todo',
+      selected: (item ? item.status : defaultStatusKey()) === entry.key,
     })),
     () => {},
   );
@@ -4718,10 +5073,6 @@ function openTypeDialog(key) {
   el.typePrefix.value = type ? type.prefix : '';
   el.typeDetail.value = type ? type.detail_title : '';
   el.typeExtra.value = type ? type.extra_title : '';
-  el.typeTodo.value = type ? type.todo_label : '';
-  el.typeProgress.value = type ? type.in_progress_label : '';
-  el.typeDone.value = type ? type.done_label : '';
-  el.typeCancelled.value = type ? type.cancelled_label : '';
   openDialog(el.typeDialog);
   el.typeName.focus();
   if (type) el.typeName.select();
@@ -5015,8 +5366,21 @@ function bind() {
 
   el.openSettings.addEventListener('click', () => openSettingsPage());
   el.settingsBack.addEventListener('click', () => closeSettingsPage());
-  el.openOverview.addEventListener('click', guard(openOverview));
-  el.overviewClose.addEventListener('click', () => closeDialog(el.overviewDialog));
+  el.viewTabs.addEventListener('click', (event) => {
+    const tab = event.target.closest('[role="tab"]');
+    if (tab) guard(setView)(tab.dataset.view);
+  });
+  el.viewTabs.addEventListener('keydown', (event) => {
+    if (event.key !== 'ArrowRight' && event.key !== 'ArrowLeft') return;
+    event.preventDefault();
+    const views = ['project', 'overview'];
+    const current = state.view === 'overview' ? 'overview' : 'project';
+    const step = event.key === 'ArrowRight' ? 1 : -1;
+    const next = views[(views.indexOf(current) + step + views.length) % views.length];
+    guard(setView)(next);
+    const tab = el.viewTabs.querySelector(`[data-view="${next}"]`);
+    if (tab) tab.focus();
+  });
   el.overviewViews.addEventListener('click', (event) => {
     const button = event.target.closest('[data-overview-view]');
     if (!button) return;
@@ -5033,6 +5397,10 @@ function bind() {
   el.overviewBody.addEventListener('click', (event) => {
     const button = event.target.closest('[data-enter]');
     if (button) enterFromOverview(button.dataset.enter);
+  });
+  el.overviewActiveList.addEventListener('click', (event) => {
+    const row = event.target.closest('.ov-active');
+    if (row) guard(enterOverviewItem)(row.dataset.project, row.dataset.id, row.dataset.type);
   });
   // 设置页分类：点选 + 左右方向键在分类间移动
   el.settingsTabs.addEventListener(
@@ -5622,10 +5990,11 @@ function bind() {
     }
     openMenu(
       el.statusButton,
-      STATUSES.map((status) => ({
-        label: statusLabel(item.type, status),
-        icon: STATUS_ICON[status],
-        onSelect: () => guard(changeStatus)(item.id, status),
+      (state.statuses || []).map((entry) => ({
+        label: entry.label,
+        icon: STATUS_ICON[entry.role] || 'i-todo',
+        role: entry.role,
+        onSelect: () => guard(changeStatus)(item.id, entry.key),
       })),
     );
   });
@@ -5639,6 +6008,11 @@ function bind() {
     const entries = toolbarMoreItems(item);
     if (entries.length) openMenu(el.toolbarMore, entries);
   });
+
+  // 项目配置页
+  el.configBasicForm.addEventListener('submit', guard(saveConfigBasic));
+  el.configStatusForm.addEventListener('submit', guard(addConfigStatus));
+  el.configStatuses.addEventListener('click', guard(handleConfigStatusClick));
 
   // 项目对话框
   el.projectForm.addEventListener(
@@ -5667,6 +6041,8 @@ function bind() {
       closeDialog(el.projectDialog);
       const created = result.created;
       if (created) {
+        state.page = 'items';
+        state.view = 'project';
         state.projectId = result.project.id;
         state.selectedId = null;
         state.selectedByType = {};
@@ -5757,10 +6133,6 @@ function bind() {
         prefix: el.typePrefix.value.trim(),
         detail_title: el.typeDetail.value.trim(),
         extra_title: el.typeExtra.value.trim(),
-        todo_label: el.typeTodo.value.trim(),
-        in_progress_label: el.typeProgress.value.trim(),
-        done_label: el.typeDone.value.trim(),
-        cancelled_label: el.typeCancelled.value.trim(),
       };
       const result = await busy(el.typeSubmit, '保存中…', () => call('save_item_type', data));
       if (!result.ok) {
@@ -5810,14 +6182,15 @@ function bind() {
     if (isTypingTarget(event.target) || anyDialogOpen()) return;
     // 设置页里没有列表和搜索框，N 与 / 不该在背后弹出东西
     if (state.page === 'settings') return;
-    if (event.key === '/') {
+    // 总览页没有列表和搜索框，/ 与 N 同样不该在背后动工作区
+    if (event.key === '/' && state.view !== 'overview') {
       event.preventDefault();
       const target = state.section === 'tests' ? el.testSearch : el.search;
       target.focus();
       target.select();
       return;
     }
-    if ((event.key === 'n' || event.key === 'N') && state.projectId) {
+    if ((event.key === 'n' || event.key === 'N') && state.projectId && state.view !== 'overview') {
       event.preventDefault();
       if (state.section === 'tests') {
         if (state.testView === 'cases') openCaseDialog(null);
@@ -5913,6 +6286,7 @@ window.harness = {
     theme: currentTheme(),
     showArchived: state.showArchived,
     page: state.page,
+    view: state.view,
     density: state.density,
     projects: state.projects.map((project) => [project.id, project.name, project.status]),
     projectId: state.projectId,
@@ -6072,6 +6446,29 @@ window.harness = {
     linkDialog: el.linkDialog.open,
     iterationDialog: el.iterationDialog.open,
     section: state.section,
+    statuses: (state.statuses || []).map((entry) => ({
+      key: entry.key,
+      label: entry.label,
+      role: entry.role,
+      builtin: entry.builtin,
+    })),
+    configName: el.configName ? el.configName.value : null,
+    configStatusLabels: Array.from(el.configStatuses.querySelectorAll('[data-status-label]')).map(
+      (input) => input.value,
+    ),
+    configStatusError: el.configStatusError.hidden ? '' : el.configStatusError.textContent,
+    overviewActive: state.overviewActive.map((item) => ({
+      ref: item.ref,
+      title: item.title,
+      project: item.project_name,
+      end_at: item.end_at,
+    })),
+    overviewProjects: state.overviewProjects.map((project) => project.name),
+    overviewView: state.overviewView,
+    overviewStatus: state.overviewStatus,
+    viewTab: (el.viewTabs.querySelector('[role="tab"][aria-selected="true"]') || {}).dataset
+      ? el.viewTabs.querySelector('[role="tab"][aria-selected="true"]').dataset.view
+      : null,
   }),
   selectItemByRef(refKey) {
     const item = findItem(refKey);
@@ -6123,6 +6520,8 @@ window.harness = {
   /** 把一个场景留下的现场收拾干净：关菜单、关对话框、清掉筛选。 */
   async resetUi() {
     closeSettingsPage();
+    state.page = 'items';
+    state.view = 'project';
     setSettingsTab('general');
     closeMenu();
     settleConfirm(false);

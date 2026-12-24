@@ -123,9 +123,6 @@ class StoreSchemaTestCase(StoreTestCase):
         requirement, bug = self.store.list_item_types()
         self.assertEqual((requirement.detail, requirement.extra), ("需求描述", "验收标准"))
         self.assertEqual((bug.detail, bug.extra), ("缺陷描述", "期望结果"))
-        self.assertEqual(bug.label_for("in_progress"), "修复中")
-        self.assertEqual(bug.label_for("done"), "已修复")
-        self.assertEqual(requirement.label_for("todo"), "待开始")
 
     def test_builtin_types_are_not_reset_when_reopened(self):
         self.store.update_item_type("bug", name="Bug", prefix="FIX")
@@ -233,12 +230,9 @@ class ItemTypeTestCase(StoreTestCase):
     def test_create_with_explicit_prefix(self):
         item_type = self.store.create_item_type(
             "  技术支持  ", prefix=" sup ", detail_title="问题描述", extra_title="处理结果",
-            in_progress_label="处理中",
         )
         self.assertEqual((item_type.name, item_type.prefix), ("技术支持", "SUP"))
         self.assertEqual((item_type.detail, item_type.extra), ("问题描述", "处理结果"))
-        self.assertEqual(item_type.label_for("in_progress"), "处理中")
-        self.assertEqual(item_type.label_for("todo"), DEFAULT_STATUS_LABELS["todo"])
         self.assertFalse(item_type.builtin)
         self.assertTrue(item_type.key.startswith("c"))
         self.assertEqual(item_type.position, 2)  # 排在两个内置类型后面
@@ -279,14 +273,14 @@ class ItemTypeTestCase(StoreTestCase):
     def test_update(self):
         item_type = self.store.create_item_type("技术支持", prefix="SUP")
         updated = self.store.update_item_type(
-            item_type.key, name="  售后支持  ", done_label="已解决"
+            item_type.key, name="  售后支持  ", extra_title="处理结果"
         )
-        self.assertEqual((updated.name, updated.done_label), ("售后支持", "已解决"))
+        self.assertEqual((updated.name, updated.extra), ("售后支持", "处理结果"))
         self.assertEqual(updated.prefix, "SUP")  # 没提交的字段不变
 
-    def test_update_can_change_the_wording_of_builtin_types(self):
-        updated = self.store.update_item_type("bug", in_progress_label="处理中")
-        self.assertEqual(updated.label_for("in_progress"), "处理中")
+    def test_update_can_change_titles_of_builtin_types(self):
+        updated = self.store.update_item_type("bug", extra_title="解决标准")
+        self.assertEqual(updated.extra, "解决标准")
         self.assertEqual(updated.name, "缺陷")
         self.assertTrue(updated.builtin)
 
@@ -368,7 +362,7 @@ class WorkItemTestCase(StoreTestCase):
     def test_bug_uses_the_bug_wording(self):
         bug = self.store.create_work_item(self.project.id, "登录后白屏", type="bug", status="in_progress")
         self.assertEqual(bug.type_name, "缺陷")
-        self.assertEqual(bug.status_label, "修复中")
+        self.assertEqual(bug.status_label, "进行中")
         self.assertEqual(bug.detail_titles, ("缺陷描述", "期望结果"))
 
     def test_custom_type_uses_its_own_wording(self):
@@ -377,7 +371,7 @@ class WorkItemTestCase(StoreTestCase):
         )
         self.assertEqual(ticket.type_name, "技术支持")
         self.assertEqual(ticket.ref, "SUP-001")
-        # 没配的状态文案回落到通用文案
+        # 状态文案统一取自项目状态配置（默认四个内置状态）
         self.assertEqual(ticket.status_label, DEFAULT_STATUS_LABELS["in_progress"])
 
     def test_blank_type_falls_back_to_the_default(self):
@@ -1366,6 +1360,172 @@ class ActivityTestCase(unittest.TestCase):
         self.store.update_work_item(self.item.id, description="x" * 500)
         desc = next(a for a in self.store.list_activities(self.item.id) if a.field == "description")
         self.assertLessEqual(len(desc.after), 200)
+
+
+class ProjectStatusTestCase(unittest.TestCase):
+    """项目级工单状态配置：内置默认、自定义增删改、排序、与工单的联动。"""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name)
+        self.db_path = self.tmp / "statuses.db"
+        self.store = Store(self.db_path)
+        self.addCleanup(self.store.close)
+        self.project = self.store.create_project("博客系统")
+        self.other = self.store.create_project("另一个项目")
+
+    def test_new_project_gets_four_builtin_statuses(self):
+        statuses = self.store.list_project_statuses(self.project.id)
+        self.assertEqual([s.key for s in statuses], ["todo", "in_progress", "done", "cancelled"])
+        self.assertEqual([s.role for s in statuses], ["todo", "in_progress", "done", "cancelled"])
+        self.assertEqual(
+            [s.label for s in statuses],
+            [DEFAULT_STATUS_LABELS[k] for k in ("todo", "in_progress", "done", "cancelled")],
+        )
+        self.assertTrue(all(s.builtin for s in statuses))
+        self.assertEqual([s.position for s in statuses], [0, 1, 2, 3])
+        # 两个项目各自一套，互不影响
+        self.assertEqual(len(self.store.list_project_statuses(self.other.id)), 4)
+
+    def test_custom_status_is_appended_and_validated(self):
+        custom = self.store.create_project_status(self.project.id, "  待评审  ", "in_progress")
+        self.assertTrue(custom.key.startswith("s"))
+        self.assertFalse(custom.builtin)
+        self.assertEqual((custom.label, custom.role, custom.position), ("待评审", "in_progress", 4))
+        self.assertEqual(self.store.list_project_statuses(self.project.id)[-1].key, custom.key)
+
+        with self.assertRaises(ValidationError) as ctx:
+            self.store.create_project_status(self.project.id, "", "todo")
+        self.assertEqual(ctx.exception.field, "label")
+        with self.assertRaises(ValidationError) as ctx:
+            self.store.create_project_status(self.project.id, "超长" * 7, "todo")
+        self.assertEqual(ctx.exception.field, "label")
+        with self.assertRaises(ValidationError) as ctx:
+            self.store.create_project_status(self.project.id, "无类别", "unknown")
+        self.assertEqual(ctx.exception.field, "role")
+
+    def test_status_names_are_unique_per_project(self):
+        with self.assertRaises(DuplicateNameError) as ctx:
+            self.store.create_project_status(self.project.id, "待开始")
+        self.assertEqual(ctx.exception.field, "label")
+        # 另一个项目用自己的命名空间，同名不冲突
+        self.store.create_project_status(self.other.id, "待评审")
+        custom = self.store.create_project_status(self.project.id, "待评审")
+        with self.assertRaises(DuplicateNameError):
+            self.store.update_project_status(self.project.id, custom.key, label="已完成")
+        renamed = self.store.update_project_status(self.project.id, custom.key, label="评审中")
+        self.assertEqual(renamed.label, "评审中")
+
+    def test_builtin_status_can_be_renamed_but_not_change_role(self):
+        updated = self.store.update_project_status(self.project.id, "in_progress", label="处理中")
+        self.assertEqual((updated.label, updated.role), ("处理中", "in_progress"))
+        with self.assertRaises(ValidationError) as ctx:
+            self.store.update_project_status(self.project.id, "in_progress", role="done")
+        self.assertEqual(ctx.exception.field, "role")
+        self.assertEqual(self.store.get_project_status(self.project.id, "in_progress").role, "in_progress")
+
+    def test_delete_rules(self):
+        with self.assertRaises(ValidationError) as ctx:
+            self.store.delete_project_status(self.project.id, "todo")
+        self.assertIn("内置", str(ctx.exception))
+        custom = self.store.create_project_status(self.project.id, "待评审")
+        item = self.store.create_work_item(self.project.id, "需要评审", status=custom.key)
+        with self.assertRaises(ValidationError) as ctx:
+            self.store.delete_project_status(self.project.id, custom.key)
+        self.assertIn("1 条工单", str(ctx.exception))
+        # 把工单改走后就可以删了
+        self.store.update_work_item(item.id, status="done")
+        self.store.delete_project_status(self.project.id, custom.key)
+        self.assertEqual(len(self.store.list_project_statuses(self.project.id)), 4)
+
+    def test_reorder_requires_exact_key_set(self):
+        custom = self.store.create_project_status(self.project.id, "待评审")
+        keys = [s.key for s in self.store.list_project_statuses(self.project.id)]
+        reordered = self.store.reorder_project_statuses(
+            self.project.id, [custom.key] + keys[:-1]
+        )
+        self.assertEqual(reordered[0].key, custom.key)
+        self.assertEqual([s.position for s in reordered], [0, 1, 2, 3, 4])
+        with self.assertRaises(ValidationError) as ctx:
+            self.store.reorder_project_statuses(self.project.id, keys[:-1])
+        self.assertEqual(ctx.exception.field, "keys")
+
+    def test_items_use_configured_status_keys(self):
+        custom = self.store.create_project_status(self.project.id, "待评审", "in_progress")
+        item = self.store.create_work_item(self.project.id, "评审工单", status=custom.key)
+        self.assertEqual(
+            (item.status, item.status_label, item.status_role),
+            (custom.key, "待评审", "in_progress"),
+        )
+        self.store.update_project_status(self.project.id, custom.key, label="评审中")
+        self.assertEqual(self.store.list_work_items(self.project.id)[0].status_label, "评审中")
+        with self.assertRaises(ValidationError) as ctx:
+            self.store.create_work_item(self.project.id, "坏状态", status="ghost")
+        self.assertEqual(ctx.exception.field, "status")
+        with self.assertRaises(ValidationError) as ctx:
+            self.store.update_work_item(item.id, status="ghost")
+        self.assertEqual(ctx.exception.field, "status")
+
+    def test_empty_status_defaults_to_first_todo_role(self):
+        custom = self.store.create_project_status(self.project.id, "待评审", "todo")
+        keys = [s.key for s in self.store.list_project_statuses(self.project.id)]
+        self.store.reorder_project_statuses(self.project.id, [custom.key] + keys[:-1])
+        item = self.store.create_work_item(self.project.id, "默认归属", status="")
+        self.assertEqual(item.status, custom.key)
+
+    def test_stats_and_filters_include_custom_statuses(self):
+        custom = self.store.create_project_status(self.project.id, "待评审")
+        self.store.create_work_item(self.project.id, "A", status=custom.key)
+        stats = self.store.item_stats(self.project.id)
+        self.assertEqual((stats[custom.key], stats["todo"]), (1, 0))
+        filtered = self.store.list_work_items(self.project.id, status=custom.key)
+        self.assertEqual([i.title for i in filtered], ["A"])
+
+    def test_project_counts_follow_status_roles(self):
+        custom = self.store.create_project_status(self.project.id, "已验收", "done")
+        self.store.create_work_item(self.project.id, "完成项", status=custom.key)
+        project = next(p for p in self.store.list_projects() if p.id == self.project.id)
+        self.assertEqual((project.total, project.done, project.cancelled), (1, 1, 0))
+
+    def test_deleting_project_removes_its_statuses(self):
+        self.store.delete_project(self.project.id)
+        self.assertEqual(
+            scalar(
+                self.db_path,
+                "SELECT COUNT(*) FROM project_statuses WHERE project_id = ?",
+                (self.project.id,),
+            ),
+            0,
+        )
+
+
+class ProjectStatusMigrationTestCase(unittest.TestCase):
+    def test_existing_project_gets_default_statuses_without_overwriting(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        db_path = Path(tmp.name) / "old.db"
+        store = Store(db_path)
+        project = store.create_project("旧项目")
+        execute(db_path, "DELETE FROM project_statuses WHERE project_id = ?", (project.id,))
+        store.close()
+
+        reopened = Store(db_path)
+        try:
+            statuses = reopened.list_project_statuses(project.id)
+            self.assertEqual(
+                [s.key for s in statuses], ["todo", "in_progress", "done", "cancelled"]
+            )
+            self.assertTrue(all(s.builtin for s in statuses))
+            reopened.update_project_status(project.id, "in_progress", label="处理中")
+        finally:
+            reopened.close()
+
+        again = Store(db_path)
+        self.addCleanup(again.close)
+        statuses = again.list_project_statuses(project.id)
+        self.assertEqual(statuses[1].label, "处理中")
+        self.assertEqual(len(statuses), 4)
 
 
 if __name__ == "__main__":

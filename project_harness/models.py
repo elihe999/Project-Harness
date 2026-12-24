@@ -3,8 +3,11 @@
 """数据模型与枚举常量（工单类型、状态、优先级及其界面文案）。
 
 “需求”和“缺陷”并不是写死的两种东西，而是两种**内置的工单类型**：所有工单共用一张表、
-一套字段和一套状态，类型本身存在数据库里（item_types 表），可以按需增加“技术支持”这类
-自定义类型。每个类型自己决定编号前缀、两段正文的标题和四个状态的叫法。
+一套字段，类型本身存在数据库里（item_types 表），可以按需增加“技术支持”这类
+自定义类型。每个类型自己决定编号前缀与两段正文的标题。
+
+工单状态是**项目级配置**（project_statuses 表）：每个状态有 key、显示名与类别（role），
+类别固定为 todo / in_progress / done / cancelled 四种，业务逻辑只看类别，不看具体 key。
 """
 from __future__ import annotations
 
@@ -19,14 +22,35 @@ PROJECT_STATUS_LABELS = {
     "archived": "已归档",
 }
 
-# 工单状态：所有类型共用这四个取值（存库的永远是英文值），文案由类型自己给
-ITEM_STATUSES = ("todo", "in_progress", "done", "cancelled")
+# 工单状态的四种“类别”（role）：业务逻辑只认这四类，具体状态由项目配置
+ITEM_STATUS_ROLES = ("todo", "in_progress", "done", "cancelled")
+# 兼容旧引用：未配置时默认状态的 key 也正好是这四个
+ITEM_STATUSES = ITEM_STATUS_ROLES
 DEFAULT_STATUS_LABELS = {
     "todo": "待开始",
     "in_progress": "进行中",
     "done": "已完成",
     "cancelled": "已取消",
 }
+
+
+@dataclass
+class StatusDef:
+    """项目级的一个工单状态：key 存库，label 是界面文案，role 是语义类别。
+
+    内置的四个默认状态 builtin=True（可改名，不能删）；自定义状态 builtin=False。
+    position 决定看板列与状态菜单里的顺序。
+    """
+    key: str
+    label: str = ""
+    role: str = "todo"
+    position: int = 0
+    builtin: bool = False
+    project_id: str = ""
+
+    @property
+    def role_label(self) -> str:
+        return DEFAULT_STATUS_LABELS.get(self.role, self.role)
 
 # 优先级：高 / 中 / 低
 PRIORITIES = ("high", "medium", "low")
@@ -67,34 +91,15 @@ class ItemType:
 
     key 是存库的稳定标识（内置类型是 requirement / bug，自定义类型创建时自动生成），
     name 是界面上显示的名字。prefix 是编号前缀（REQ-001 / BUG-001 / SUP-001）。
-    *_label 为空时回退到 DEFAULT_STATUS_LABELS；detail_title / extra_title 为空时
-    回退到“{name}描述”“{name}结果”。
+    detail_title / extra_title 为空时回退到“{name}描述”“{name}结果”。
     """
     key: str
     name: str
     prefix: str
     detail_title: str = ""
     extra_title: str = ""
-    todo_label: str = ""
-    in_progress_label: str = ""
-    done_label: str = ""
-    cancelled_label: str = ""
     builtin: bool = False
     position: int = 0
-
-    def label_for(self, status: str) -> str:
-        """某个状态的文案：类型自己没定义就用通用文案。"""
-        custom = {
-            "todo": self.todo_label,
-            "in_progress": self.in_progress_label,
-            "done": self.done_label,
-            "cancelled": self.cancelled_label,
-        }.get(status, "")
-        return custom or DEFAULT_STATUS_LABELS.get(status, status)
-
-    @property
-    def status_labels(self) -> Dict[str, str]:
-        return {status: self.label_for(status) for status in ITEM_STATUSES}
 
     @property
     def detail(self) -> str:
@@ -113,15 +118,11 @@ BUILTIN_TYPES = (
     ItemType(
         key="requirement", name="需求", prefix="REQ",
         detail_title="需求描述", extra_title="验收标准",
-        todo_label="待开始", in_progress_label="进行中",
-        done_label="已完成", cancelled_label="已取消",
         builtin=True, position=0,
     ),
     ItemType(
         key="bug", name="缺陷", prefix="BUG",
         detail_title="缺陷描述", extra_title="期望结果",
-        todo_label="待处理", in_progress_label="修复中",
-        done_label="已修复", cancelled_label="已取消",
         builtin=True, position=1,
     ),
 )
@@ -158,7 +159,8 @@ class WorkItem:
     number 是项目内、同一个类型里的自增编号，配合类型的前缀展示与引用（REQ-001 / SUP-003）。
     outcome 是第二段正文，标题由类型决定（验收标准 / 期望结果 / 处理结果）。
     start_at / end_at 是用户填写的起止日期（YYYY-MM-DD），空串表示没填。
-    item_type 是读取时一并带出来的类型定义（不是 work_items 表的列），用于算编号前缀和文案。
+    item_type 是读取时一并带出来的类型定义（work_items 表的列之外），用于算编号前缀等；
+    status_label / status_role 来自项目状态配置，由存储层联表带出。
     """
     id: str
     project_id: str
@@ -175,7 +177,16 @@ class WorkItem:
     end_at: str = ""
     iteration_id: str = ""
     parent_id: str = ""
+    status_label: str = ""
+    status_role: str = ""
     item_type: Optional[ItemType] = None
+
+    def __post_init__(self) -> None:
+        # 单测或导出层手工构造 WorkItem 时可能没带状态定义，回退到默认文案与同名类别
+        if not self.status_label:
+            self.status_label = DEFAULT_STATUS_LABELS.get(self.status, self.status)
+        if not self.status_role:
+            self.status_role = self.status if self.status in ITEM_STATUS_ROLES else ""
 
     @property
     def ref(self) -> str:
@@ -185,12 +196,6 @@ class WorkItem:
     @property
     def type_name(self) -> str:
         return self.item_type.name if self.item_type else self.type
-
-    @property
-    def status_label(self) -> str:
-        if self.item_type is None:
-            return DEFAULT_STATUS_LABELS.get(self.status, self.status)
-        return self.item_type.label_for(self.status)
 
     @property
     def priority_label(self) -> str:

@@ -16,6 +16,7 @@ from project_harness.export import (
 from project_harness.models import (
     ItemType,
     Project,
+    StatusDef,
     TestCase,
     TestPlan,
     TestRun,
@@ -30,12 +31,11 @@ REQUIREMENT = ItemType(
 BUG = ItemType(
     key="bug", name="缺陷", prefix="BUG",
     detail_title="缺陷描述", extra_title="期望结果",
-    todo_label="待处理", in_progress_label="修复中", done_label="已修复",
     builtin=True, position=1,
 )
 SUPPORT = ItemType(
     key="c1", name="技术支持", prefix="SUP",
-    detail_title="问题描述", extra_title="处理结果", in_progress_label="处理中",
+    detail_title="问题描述", extra_title="处理结果",
 )
 
 
@@ -88,7 +88,7 @@ class ItemMarkdownTestCase(unittest.TestCase):
         item = make_item(number=2, item_type=BUG, status="in_progress")
         text = item_markdown(make_project(), item)
         self.assertTrue(text.startswith("# BUG-002 用户登录\n"))
-        self.assertIn("类型：缺陷　|　状态：修复中", text)
+        self.assertIn("类型：缺陷　|　状态：进行中", text)
         self.assertIn("## 缺陷描述", text)
         self.assertIn("## 期望结果", text)
 
@@ -96,7 +96,7 @@ class ItemMarkdownTestCase(unittest.TestCase):
         item = make_item(number=1, item_type=SUPPORT, status="in_progress")
         text = item_markdown(make_project(), item)
         self.assertTrue(text.startswith("# SUP-001 用户登录\n"))
-        self.assertIn("类型：技术支持　|　状态：处理中", text)
+        self.assertIn("类型：技术支持　|　状态：进行中", text)
         self.assertIn("## 问题描述", text)
         self.assertIn("## 处理结果", text)
 
@@ -154,7 +154,7 @@ class ProjectMarkdownTestCase(unittest.TestCase):
             self.assertIn(heading, text)
         self.assertIn("> 需求共 1 条", text)
         self.assertIn("> 技术支持共 1 条", text)
-        self.assertIn("| BUG-001 | 登录后白屏 | 待处理 | 高 |", text)
+        self.assertIn("| BUG-001 | 登录后白屏 | 待开始 | 高 |", text)
         self.assertIn("| SUP-003 | 导出失败 | 待开始 | 高 |", text)
         self.assertIn("### SUP-003 导出失败", text)
         self.assertIn("**问题描述**", text)
@@ -174,6 +174,26 @@ class ProjectMarkdownTestCase(unittest.TestCase):
         self.assertIn("| REQ-001 | 标题\\|带竖线 | 待开始 | 高 |", text)
         # 正文里的换行原样保留
         self.assertIn("多行\n描述", text)
+
+    def test_summary_follows_project_status_configuration(self):
+        statuses = [
+            StatusDef(key="todo", label="待开始", role="todo", position=0, builtin=True),
+            StatusDef(key="in_progress", label="处理中", role="in_progress", position=1, builtin=True),
+            StatusDef(key="done", label="已完成", role="done", position=2, builtin=True),
+            StatusDef(key="cancelled", label="已取消", role="cancelled", position=3, builtin=True),
+            StatusDef(key="sabc123", label="待评审", role="todo", position=4),
+        ]
+        item = make_item(status="sabc123", status_label="待评审", status_role="todo")
+        text = project_markdown(
+            make_project(),
+            [(REQUIREMENT, [item], {"todo": 0, "in_progress": 0, "done": 0, "cancelled": 0, "sabc123": 1})],
+            statuses,
+        )
+        self.assertIn(
+            "> 需求共 1 条　|　待开始 0　|　处理中 0　|　已完成 0　|　已取消 0　|　待评审 1",
+            text,
+        )
+        self.assertIn("| REQ-001 | 用户登录 | 待评审 | 高 |", text)
 
 
 class ItemPromptTestCase(unittest.TestCase):

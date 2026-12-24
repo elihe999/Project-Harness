@@ -43,6 +43,7 @@ from .models import (
     Iteration,
     Project,
     ProjectFile,
+    StatusDef,
     TestCase,
     TestPlan,
     TestRun,
@@ -61,10 +62,8 @@ WORK_ITEM_FIELDS = (
     "iteration_id", "parent_id",
 )
 ITERATION_FIELDS = ("id", "name", "kind", "start_at", "end_at")
-ITEM_TYPE_FIELDS = (
-    "key", "name", "prefix", "detail_title", "extra_title",
-    "todo_label", "in_progress_label", "done_label", "cancelled_label",
-)
+ITEM_TYPE_FIELDS = ("key", "name", "prefix", "detail_title", "extra_title")
+ITEM_STATUS_FIELDS = ("key", "label", "role")
 
 
 def open_directory(path: str) -> None:
@@ -108,7 +107,7 @@ def _endpoint(func: Optional[Callable] = None, *, validation_field: Optional[str
             try:
                 payload = method(self, *args, **kwargs)
             except DuplicateNameError as exc:
-                return _fail(str(exc), kind="duplicate", field="name")
+                return _fail(str(exc), kind="duplicate", field=exc.field or "name")
             except ValidationError as exc:
                 # 校验错误自己指明了字段（比如日期的先后）就标在那个字段上，否则用方法默认的字段
                 return _fail(str(exc), kind="validation", field=exc.field or validation_field)
@@ -157,12 +156,23 @@ def _project_json(project: Project, **extra) -> Dict[str, Any]:
 
 
 def _type_json(item_type: ItemType) -> Dict[str, Any]:
-    """类型定义 + 前端直接要用的解析结果（状态文案、两段正文的标题）。"""
+    """类型定义 + 前端直接要用的解析结果（两段正文的标题）。"""
     data = asdict(item_type)
-    data["status_labels"] = item_type.status_labels
     data["detail"] = item_type.detail
     data["extra"] = item_type.extra
     return data
+
+
+def _status_json(status: StatusDef) -> Dict[str, Any]:
+    """项目级状态定义：key / 名称 / 类别 / 顺序 / 是否内置。"""
+    return {
+        "key": status.key,
+        "label": status.label,
+        "role": status.role,
+        "position": status.position,
+        "builtin": status.builtin,
+        "role_label": status.role_label,
+    }
 
 
 def _item_json(item: WorkItem) -> Dict[str, Any]:
@@ -334,21 +344,39 @@ class Api:
 
     @_endpoint()
     def projects_overview(self, include_archived: bool = False) -> Dict[str, Any]:
-        """一次返回所有项目的状态摘要，供「总览」弹窗展示。
+        """一次返回「总览」页要的全部数据：每个项目的摘要 + 所有进行中的工单。
 
         每个项目附带工单状态分布、完成百分比、当前阶段（截止日最近的迭代）、
-        截止日期（MM-DD）与下一条待办工单，都是库里的真实数据，不做推测。
+        截止日期（MM-DD）与下一条待办工单；active_items 是进行中类别（role=in_progress）
+        的工单，按截止期从近到远排，没有截止期的排在最后。都是库里的真实数据，不做推测。
         """
         projects = self._store.list_projects(include_archived=bool(include_archived))
         result = []
+        active_items = []
         for project in projects:
             items = self._store.list_work_items(project.id)
             iterations = self._store.list_iterations(project.id)
+            role_of = {s.key: s.role for s in self._store.list_project_statuses(project.id)}
+            for item in items:
+                if role_of.get(item.status) != "in_progress":
+                    continue
+                active_items.append({
+                    "id": item.id,
+                    "ref": item.ref,
+                    "title": item.title,
+                    "type": item.type,
+                    "project_id": project.id,
+                    "project_name": project.name,
+                    "status": item.status,
+                    "status_label": item.status_label,
+                    "priority": item.priority,
+                    "end_at": item.end_at,
+                })
             total = len(items)
-            done = sum(1 for item in items if item.status == "done")
-            cancelled = sum(1 for item in items if item.status == "cancelled")
-            todo = sum(1 for item in items if item.status == "todo")
-            in_progress = sum(1 for item in items if item.status == "in_progress")
+            done = sum(1 for item in items if role_of.get(item.status) == "done")
+            cancelled = sum(1 for item in items if role_of.get(item.status) == "cancelled")
+            todo = sum(1 for item in items if role_of.get(item.status) == "todo")
+            in_progress = sum(1 for item in items if role_of.get(item.status) == "in_progress")
             dated = [it for it in iterations if it.end_at]
             current_iteration = max(dated, key=lambda it: it.end_at) if dated else (
                 iterations[-1] if iterations else None
@@ -356,11 +384,15 @@ class Api:
             deadlines = [it.end_at for it in dated]
             deadlines += [
                 item.end_at for item in items
-                if item.status in ("todo", "in_progress") and item.end_at
+                if role_of.get(item.status) in ("todo", "in_progress") and item.end_at
             ]
             deadline = max(deadlines)[5:] if deadlines else ""
-            # list_work_items 默认按「进行中 → 待开始 → 已完成 → 已取消」排序
-            next_item = items[0] if items and items[0].status in ("todo", "in_progress") else None
+            # list_work_items 默认按「进行中 → 待开始 → 已完成 → 已取消 → 自定义」排序
+            next_item = (
+                items[0]
+                if items and role_of.get(items[0].status) in ("todo", "in_progress")
+                else None
+            )
             result.append(_project_json(
                 project,
                 total=total,
@@ -374,11 +406,14 @@ class Api:
                 deadline=deadline,
                 next_item=(
                     {"id": next_item.id, "ref": next_item.ref, "title": next_item.title,
-                     "status": next_item.status}
+                     "status": next_item.status, "status_label": next_item.status_label}
                     if next_item else None
                 ),
             ))
-        return {"projects": result}
+        active_items.sort(key=lambda row: (
+            row["end_at"] == "", row["end_at"], row["project_name"], row["ref"],
+        ))
+        return {"projects": result, "active_items": active_items}
 
     @_endpoint()
     def list_work_items(
@@ -403,6 +438,8 @@ class Api:
         elif iteration_id:
             iteration = iteration_id
         stats = self._store.item_stats(project_id, type=type)
+        statuses = self._store.list_project_statuses(project_id)
+        done_count = sum(stats.get(s.key, 0) for s in statuses if s.role == "done")
         items = self._store.list_work_items(
             project_id, status=status, priority=priority, keyword=keyword, type=type,
             iteration_id=iteration,
@@ -411,13 +448,14 @@ class Api:
             "project": _project_json(
                 self._store.get_project(project_id),
                 total=sum(stats.values()),
-                done=stats["done"],
+                done=done_count,
             ),
             "items": [_item_json(item) for item in items],
             "stats": stats,
             "overall_stats": self._store.item_stats(project_id),
             "counts": self._store.type_counts(project_id),
             "types": [_type_json(item_type) for item_type in self._store.list_item_types()],
+            "statuses": [_status_json(s) for s in statuses],
         }
 
     @_endpoint()
@@ -448,7 +486,9 @@ class Api:
             sections = [(first, [], self._store.item_stats(project_id, type=first.key))]
         return {
             "filename": safe_filename(f"{project.name}-工单文档.md"),
-            "content": export.project_markdown(project, sections),
+            "content": export.project_markdown(
+                project, sections, self._store.list_project_statuses(project_id)
+            ),
         }
 
     # ── 闭环：关联用例、验收命令、交接包、运行记录 ──────────────
@@ -750,10 +790,6 @@ class Api:
                 prefix=fields.get("prefix", ""),
                 detail_title=fields.get("detail_title", ""),
                 extra_title=fields.get("extra_title", ""),
-                todo_label=fields.get("todo_label", ""),
-                in_progress_label=fields.get("in_progress_label", ""),
-                done_label=fields.get("done_label", ""),
-                cancelled_label=fields.get("cancelled_label", ""),
             )
             created = True
         return {
@@ -767,6 +803,45 @@ class Api:
         """删除一个自定义类型（内置的、还有工单的、最后一个都删不掉）。"""
         self._store.delete_item_type(key)
         return {"types": [_type_json(t) for t in self._store.list_item_types()]}
+
+    # ── 项目状态配置 ─────────────────────────────────────────
+
+    @_endpoint()
+    def list_project_statuses(self, project_id: str) -> Dict[str, Any]:
+        """项目的工单状态配置，按显示顺序。"""
+        statuses = self._store.list_project_statuses(project_id)
+        return {"statuses": [_status_json(s) for s in statuses]}
+
+    @_endpoint(validation_field="label")
+    def save_project_status(self, project_id: str, data: dict) -> Dict[str, Any]:
+        """新建或修改项目状态。带 key 是修改（改名/自定义状态改类别），否则新建自定义状态。"""
+        fields = _fields(data, ITEM_STATUS_FIELDS)
+        key = fields.pop("key", "")
+        if key:
+            status = self._store.update_project_status(project_id, key, **fields)
+            created = False
+        else:
+            status = self._store.create_project_status(
+                project_id, fields.get("label", ""), role=fields.get("role", "todo")
+            )
+            created = True
+        return {
+            "status": _status_json(status),
+            "created": created,
+            "statuses": [_status_json(s) for s in self._store.list_project_statuses(project_id)],
+        }
+
+    @_endpoint(validation_field="key")
+    def delete_project_status(self, project_id: str, key: str) -> Dict[str, Any]:
+        """删除一个自定义状态（内置的、有工单的、同类最后一个都删不掉）。"""
+        self._store.delete_project_status(project_id, key)
+        return {"statuses": [_status_json(s) for s in self._store.list_project_statuses(project_id)]}
+
+    @_endpoint(validation_field="keys")
+    def reorder_project_statuses(self, project_id: str, keys: list) -> Dict[str, Any]:
+        """按给定的 key 顺序重排全部状态。"""
+        statuses = self._store.reorder_project_statuses(project_id, keys)
+        return {"statuses": [_status_json(s) for s in statuses]}
 
     # ── 工单 ────────────────────────────────────────────────
 
@@ -784,7 +859,7 @@ class Api:
             fields.get("title", ""),
             description=fields.get("description", ""),
             outcome=fields.get("outcome", ""),
-            status=fields.get("status", "todo"),
+            status=fields.get("status", ""),
             priority=fields.get("priority", "medium"),
             start_at=fields.get("start_at", ""),
             end_at=fields.get("end_at", ""),
@@ -1150,7 +1225,7 @@ class Api:
 
     @_endpoint()
     def check_environment(self) -> Dict[str, Any]:
-        """环境监测：本机有没有装 Git、npm（看 PATH，并取版本号）。"""
+        """环境监测：本机有没有装 Git、npm、openspec（看 PATH，并取版本号）。"""
         return {"tools": environment.probe_tools()}
 
     # ── Todoist ────────────────────────────────────────────
@@ -1237,7 +1312,12 @@ class Api:
             payload["project_id"] = target
         link = self._store.todoist_link(item.id)
         task_id = (link or {}).get("task_id", "")
-        closed_now = item.status in todoist.CLOSED_STATUSES
+        closed_keys = {
+            s.key
+            for s in self._store.list_project_statuses(project.id)
+            if s.role in todoist.CLOSED_STATUSES
+        }
+        closed_now = item.status in closed_keys
 
         if not task_id:
             created = todoist.create_task(token, payload)
@@ -1251,7 +1331,7 @@ class Api:
             self._store.save_todoist_link(item.id, task_id, item.status)
             return "created", task_id
 
-        was_closed = link.get("synced_status") in todoist.CLOSED_STATUSES
+        was_closed = link.get("synced_status") in closed_keys
         try:
             if closed_now:
                 if not was_closed:

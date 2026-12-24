@@ -10,10 +10,11 @@
 **project-harness** —— 面向 vibecoding 的项目管理桌面 GUI 工具，独立运行。
 
 两级结构：**项目 → 工单**。工单的类型是数据，不是代码里写死分支：内置「需求」「缺陷」，用户还可以在
-「工单类型」对话框里加自己的类型（比如「技术支持」），加完就能照常建、筛、导出。做法参考 PingCode 的
-工作项类型：每个类型自带 **编号前缀**（`REQ-001` / `BUG-001` / `SUP-001`）、**两段正文的标题**
-（需求是「需求描述 / 验收标准」，缺陷是「缺陷描述 / 期望结果」）和**四个状态的文案**
-（需求是「待开始 / 进行中 / 已完成 / 已取消」，缺陷是「待处理 / 修复中 / 已修复 / 已取消」）。
+「工单类型」对话框里加自己的类型（比如「技术支持」），加完就能照常建、筛、导出。每个类型自带
+**编号前缀**（`REQ-001` / `BUG-001` / `SUP-001`）和**两段正文的标题**（需求是「需求描述 / 验收标准」，
+缺陷是「缺陷描述 / 期望结果」）——参考 PingCode 的工作项类型，但只保留这两样随类型走。
+工单的**状态按项目配置**：每个项目在「配置」页签里管理自己的状态（改名、排序、增删自定义状态），
+每个状态固定归属四类之一 `todo / in_progress / done / cancelled`，不再按类型各写一套文案。
 除了常规的增删改查，每条工单可以导出成 Markdown 或 AI 提示词，交给编码 Agent 去实现。
 
 **关键设计原则**
@@ -21,9 +22,9 @@
 - 界面是 `project_harness/web` 下的 HTML / CSS / JS（无框架、无构建），通过 pywebview 装进原生窗口；
   除了 pywebview 没有其它第三方依赖
 - 界面不直接碰数据：所有读写经由 `bridge.Api` → `storage.Store`
-- **所有要落盘的东西都在同一个 SQLite 文件里**（项目、工单、工单类型、界面偏好）。前端不用 `localStorage` /
+- **所有要落盘的东西都在同一个 SQLite 文件里**（项目、工单、工单类型、项目状态配置、界面偏好）。前端不用 `localStorage` /
   `sessionStorage` / cookie；窗口用 pywebview 的隐私模式打开，WebView2 的数据目录只在运行期间存在
-- 可预期的错误（输入不合法、名称重复、对象不存在、类型名下还有工单）用返回值 `{ok: False, …}` 表达，不靠异常
+- 可预期的错误（输入不合法、名称重复、对象不存在、类型名下还有工单、状态名下还有工单）用返回值 `{ok: False, …}` 表达，不靠异常
 
 ---
 
@@ -53,7 +54,7 @@ project_harness/
   app.py                    窗口模式：创建 pywebview 窗口、系统的文件对话框
   native_dialog.py          自己实现的 Windows“选择文件夹”对话框（只用 ctypes）
   web/
-    index.html              结构 + SVG 图标 sprite + 各对话框（项目 / 工单 / 工单类型 / 用例 / 计划 / 确认框）
+    index.html              结构 + SVG 图标 sprite + 各对话框（项目 / 工单 / 工单类型 / 用例 / 计划 / 确认框）与项目配置页
     theme.js                根元素上没有主题时按系统偏好定下来（避免先闪一下另一种配色）
     app.css                 全部样式；设计令牌在 :root 和 :root[data-theme="dark"]
     app.js                  全部交互逻辑
@@ -66,10 +67,10 @@ project_harness/
                             SECRET_KEYS 决定哪些设置项要密文落库
   export.py                 纯函数：item_markdown / project_markdown / item_prompt /
                             test_cases_markdown / test_plan_markdown
-  models.py                 Project / WorkItem / ItemType / TestCase / TestPlan / TestRun 数据类，
-                            内置类型与状态、优先级、测试各层状态的枚举常量
-  storage.py                Store：项目 / 工单类型 / 工单 / 测试用例 / 测试计划与执行 / 设置的 CRUD、
-                            校验、旧库迁移、异常体系
+  models.py                 Project / WorkItem / ItemType / StatusDef / TestCase / TestPlan / TestRun 数据类，
+                            内置类型、状态类别与默认文案、优先级、测试各层状态的枚举常量
+  storage.py                Store：项目 / 项目状态配置 / 工单类型 / 工单 / 测试用例 / 测试计划与执行 / 设置的
+                            CRUD、校验、旧库迁移、异常体系
 tests/
   test_storage.py test_export.py test_cli.py test_bridge.py test_webapp.py test_codetests.py
   test_environment.py       Git / npm 探测、Windows .cmd 启动与版本输出；不依赖本机真的装了
@@ -109,9 +110,10 @@ bridge.Api 的公开方法 → Store → {ok: True, ...数据} 或 {ok: False, e
 
 ```
 projects      id, name(唯一), description, status, path, created_at, updated_at
+project_statuses project_id(→ projects.id, 级联删除), key, label, role, position, builtin,
+              created_at, updated_at                    PRIMARY KEY(project_id, key)
 item_types    key(主键), name(唯一), prefix(唯一), detail_title, extra_title,
-              todo_label, in_progress_label, done_label, cancelled_label,
-              builtin, position
+              builtin, position      （旧的 *_label 四列只留在 DDL 里兼容旧库，不再读写）
 work_items    id, project_id(外键, 级联删除), type(→ item_types.key), number, title,
               description, outcome, status, priority, start_at, end_at,
               created_at, updated_at, iteration_id(→ iterations.id, 删迭代置空),
@@ -149,15 +151,27 @@ activities    id, item_id(→ work_items.id, 级联删除), field, before, after
   单条 INSERT 完成），界面显示成 `<prefix>-001`：`REQ-001`、`BUG-001`、`SUP-001`
 - 两段正文在库里的字段名是固定的 `description` / `outcome`，但标题（「需求描述」「期望结果」）由类型决定；
   前端、导出、提示词都按类型取文案，代码里不要写死某一种类型的说法
-- 状态 `status`：`todo` / `in_progress` / `done` / `cancelled`，四个中文文案同样由类型决定
+- **工单状态是项目级配置**（`project_statuses`）：内置四个状态 key 与 role 同名
+  （`todo / in_progress / done / cancelled`，`builtin=1`，可改名与排序，不能改类别、不能删除）；
+  自定义状态 key 是 `s` 开头的随机串，可改类别、可删除。状态名在项目内唯一
+  （`DuplicateNameError(field="label")`）、最多 12 字；同一 role 至少保留 1 个状态；名下有工单的自定义状态不能删
+- **业务逻辑只看 `role`，不要判断具体状态 key**：完成门禁、工具栏「开始 / 完成」、Todoist 关闭判定、
+  `done` / `cancelled` 统计、列表排序、进度条分段都按 `role`。`_ITEM_ORDER` 先按 role
+  （in_progress → todo → done → cancelled → 其它）再按 `position`
+- 状态 key 不存在时 `_check_status()` 校验并抛 `ValidationError(field="status")`；新建工单 `status` 传空串时
+  取第一个 `role=todo` 的状态
+- 新项目在 `create_project` 末尾调 `_seed_statuses_for()` 灌默认四态；旧库在 `Store.__init__` 末尾
+  `_seed_project_statuses()` 给存量项目补默认状态（项目已有任意状态就跳过，不覆盖改名后的配置）
+- `WorkItem.status_label` / `status_role` 由存储层联表 `project_statuses` 带出，不在库里冗余存
 - 优先级 `priority`：`high` / `medium` / `low`
 - 项目状态 `status`：`active` / `paused` / `archived`
 - 枚举值与中文文案的对应关系在 `models.py` 和 `app.js` 开头的对照表里，数据库里只存英文值
 - 时间戳是**本地时间**字符串 `YYYY-MM-DD HH:MM:SS`；`update_*` 只在内容真的变化时才更新 `updated_at`
 - `list_projects` 顺手带回 `total / done / cancelled`（所有类型合计），界面上的未完成数 = `total - done - cancelled`
-- `list_work_items` 带回四样额外的东西：`stats`（当前类型下的状态分布）、`overall_stats`（项目所有工单的
-  状态分布，忽略类型与筛选，给顶部总览进度条用）、`counts`（项目里每种类型各多少条）、`types`（全部类型定义）。
-  顶部进度条只看 `overall_stats` 和通用状态文案，不随类型标签或筛选变化
+- `list_work_items` 带回五样额外的东西：`stats`（当前类型下的状态分布）、`overall_stats`（项目所有工单的
+  状态分布，忽略类型与筛选，给顶部总览进度条用）、`counts`（项目里每种类型各多少条）、`types`（全部类型定义）、
+  `statuses`（项目状态配置，按显示顺序）。各统计项里的 key 都是状态 key，调用方按 `statuses` 遍历；
+  顶部进度条只看 `overall_stats` 与 `statuses`，不随类型标签或筛选变化
 - 类型的删除有门槛：内置类型不能删、名下还有工单的不能删、最后一个类型不能删
 - `settings` 表只存偏离默认值的项：允许的键和取值在 `storage.SETTINGS`，空值表示清除这一项。
   表用 `CREATE TABLE IF NOT EXISTS` 建，旧版本的数据库打开时自动补上
@@ -281,8 +295,8 @@ node <design 插件>/scripts/audit.mjs http://127.0.0.1:8765/ 1440,1180,900 --su
   文字 ≥ 4.5:1，图标与控件边界 ≥ 3:1。
 - 破坏性操作走 `confirmDialog()`（`role="alertdialog"`，默认焦点在「取消」上）。它的结果由按钮**同步**结算，
   不要改回依赖 `dialog` 的 `close` 事件：`close` 事件是异步派发的，确认框连续开关时结果会交给错误的调用方。
-- 三张表单（`#project-form` / `#item-form` / `#type-form`）都带 `novalidate`：校验和错误文案由前端自己做，
-  交给浏览器的原生校验会把 `requestSubmit()` 拦下，自定义提示永远不显示。
+- 表单（`#project-form` / `#item-form` / `#type-form` / `#config-basic-form` / `#config-status-form`）都带
+  `novalidate`：校验和错误文案由前端自己做，交给浏览器的原生校验会把 `requestSubmit()` 拦下，自定义提示永远不显示。
 - 事件监听器过 `guard()`：它只锁**触发这次操作的那个元素**（`dataset.pending`），别改回一把全局锁——
 - **连续输入的输入框（用例/代码搜索）不套 `guard()`**：guard 锁的是元素，第二次及以后的输入会被直接
   吞掉，表现成「框里是新词、列表还是旧词的结果」。改动搜索词之后由 `refreshTests()` 的 `testSeq` 丢弃
@@ -298,7 +312,14 @@ node <design 插件>/scripts/audit.mjs http://127.0.0.1:8765/ 1440,1180,900 --su
 - 列表密度只在根元素上挂 `data-density="compact"`（`applyDensity()`），CSS 用
   `:root[data-density="compact"] .item-table td { height: 30px }` 收紧行高；默认「舒适」不挂属性。
   设置页里量行高要先回到工单页——设置页打开时列表是 `hidden` 的，量出来是 0。
-- **测试管理是项目内的分区页签**，不跨项目：`state.section`（`items` / `tests`）由 `renderSection()` 统一切显隐
+- **主视图页签（项目 / 总览）**在右侧面板顶部（`#view-tabs`，`state.view` 为 `project` / `overview`）：
+  `renderPage()` 统一管 `#view-tabs` / `#workspace` / `#blank-projects` / `#settings-page` / `#overview-page` 的显隐；
+  设置页整页替换时视图页签一起收起来。总览不再是弹窗：上半部分是 `#overview-active`（`projects_overview` 返回的
+  `active_items`，只有 `role=in_progress` 的工单，按 `end_at` 升序、空值最后），一条 `hr.overview-divider` 下面是
+  原弹窗内容（`#overview-body` 的项目进度卡片/列表、`#overview-views` 视图切换、`#overview-status` 筛选）。
+  左侧点项目、总览点工单（`enterOverviewItem`）或卡片（`enterFromOverview`）都会切回 `project` 视图；
+  总览页下 `/`、`N` 快捷键不作用于隐藏的工作区。
+- **测试管理是项目内的分区页签**，不跨项目：`state.section`（`items` / `tests` / `files` / `config`）由 `renderSection()` 统一切显隐
   （顺手收掉工单区的标签页、工具栏和搜索框），`state.testView`（`cases` / `plans`）管「用例库」和「测试计划」两层。
   三层数据都在 `state` 里（`cases` / `plans` / `plan` / `runs` / `progress`），`refreshTests()` 一次拉齐当前层并用
   `testSeq` 挡竞态；切页签、切项目之后走 `reconcileTestSelection()` 把选中收敛到还存在的那一条。
@@ -315,16 +336,22 @@ node <design 插件>/scripts/audit.mjs http://127.0.0.1:8765/ 1440,1180,900 --su
   「提缺陷」成功后把 `BUG-xxx` 回填进这一行并撤掉按钮，不重新拉整张表
 - 切分区/页签之后紧接着断言 DOM 的测试用例要等渲染跟上（`await until(() => state().testView === …)` 只等到状态，
   列表和空状态是 `refreshTests()` 之后才画的），`tests/gui_scenarios.js` 里踩过一次
-- 「工单类型」对话框是改类型定义的唯一入口：增删改之后后端回一整份 `types`，前端 `applyTypes()`
-  重建标签页和各处文案。**类型名、前缀、两段正文标题、四个状态文案都不要写死在前端逻辑里**
-  （`state.types` 为空时才用兜底文案）。
+- 「工单类型」对话框只改类型定义（名称、前缀、两段正文标题）：增删改之后后端回一整份 `types`，前端
+  `applyTypes()` 重建标签页和各处文案。**类型名、前缀、两段正文标题都不要写死在前端逻辑里**
+  （`state.types` 为空时才用兜底文案）。状态文案不归类型管，见下一条。
+- **工单状态配置**存在 `state.statuses`（来自 `list_work_items` 的 `statuses`），改状态走「配置」页签，
+  对应端点 `list_project_statuses` / `save_project_status` / `delete_project_status` / `reorder_project_statuses`。
+  前端一律用 `statusLabel()` / `statusRole()` / `statusIcon()` / `statusTarget(role)` 取信息；CSS 与 DOM 用
+  `data-role` 选颜色和图标，`data-status` 仍是具体状态 key（筛选、列标识、看板计数），两套别混用。
+  删掉或改掉状态后编辑对话框/看板/图例都要跟着重画（`save_project_status` 等会返回最新 `statuses`）。
 - 界面偏好一律用 `saveSetting(key, value)`（`app.js`）经 `save_setting` 写进数据库，启动时从 `app_info`
   返回的 `settings` 里读。**前端不要用 `localStorage` / `sessionStorage` / cookie**（有测试盯着）。
   `saveSetting` 不阻塞当前操作（返回回执的 promise，可以 `await`），而且**不做乐观更新**：
   `state.settings` 只放后端回来的那份，所以 `harness.state().settings` 可以用来等一项设置真正写进去
   （`''` 表示这一项被清掉了）。
 - `window.harness` 是给端到端测试和截图脚本用的操作入口，正常的交互逻辑不要依赖它。
-  `harness.state()` 里带 `page`（`items` / `settings`）和 `density`，`harness.openSettings()` 直接进设置页。
+  `harness.state()` 里带 `page`（`items` / `settings`）、`view`（`project` / `overview`）、`overviewActive` 和 `density`，
+  `harness.openSettings()` 直接进设置页。
 - 改了界面后的检查顺序：`test_design_tokens.py` → 截图逐屏看（浅色 / 深色、空状态、对话框、窄窗口）→
   design 插件的 `audit.mjs`。audit 里有两类是已知且刻意保留的：`consoleError` 是审计工具自己往页面注入样式
   被 CSP 拦下；`edge` 是侧栏 / 工具栏 12–20px 的边距，桌面应用外壳不需要按页面排版留 24px。
@@ -335,8 +362,8 @@ node <design 插件>/scripts/audit.mjs http://127.0.0.1:8765/ 1440,1180,900 --su
   回写本地状态」也没做）。要做双向得先解决「谁赢」的冲突规则，别顺手加个轮询就当成同步。
 - 链接表 `todoist_links` 是唯一的状态：有链接就 update，没链接就 create。**不要**靠标题或时间戳去猜
   某条工单推过没有——改了标题就会重复建任务。
-- 状态机在 `bridge._push_one` 里：工单 `done` / `cancelled` → `close`（已经关过就不再关）；从关闭态
-  回到未完成 → `reopen` 再 `update`；Todoist 侧 404 → `drop_todoist_link` 后重建。改这条链路之前先看
+- 状态机在 `bridge._push_one` 里：工单状态的 `role` 属于 `todoist.CLOSED_STATUSES`（done / cancelled）→ `close`
+  （已经关过就不再关）；从关闭态回到未完成 → `reopen` 再 `update`；Todoist 侧 404 → `drop_todoist_link` 后重建。改这条链路之前先看
   `test_done_item_gets_closed_and_reopened` 与 `test_task_deleted_in_todoist_is_recreated`。
 - 错误统一是 `TodoistError(message, kind, status)`，`kind` 取 `token`(401/403) / `network`(URLError、超时) /
   `limit`(429) / `api`(其它，含 404)。`bridge` 往上包成 `kind="todoist_<kind>"`，前端 `todoistMessage()`
@@ -347,8 +374,8 @@ node <design 插件>/scripts/audit.mjs http://127.0.0.1:8765/ 1440,1180,900 --su
   `summary` 是 `{total, pushed, created, updated, closed, failed}`。前端只弹一句汇总，别逐条弹。
 - 界面上不摆项目头「同步」按钮，侧边栏也不直接摆「推到 Todoist」：推单入口收在工单列表工具栏
   「更多」下拉里（`toolbarMoreItems()`），且只在 `state.todoist.hasToken` 为真时出现；同一菜单按
-  当前选中工单的状态给「开始」（todo）或「完成」（in_progress），没有选中工单或没有可用动作时
-  「更多」按钮隐藏。
+  当前选中工单的状态类别给「开始」（role=todo → 第一个 in_progress 类别的状态）或「完成」
+  （role=in_progress → 第一个 done 类别的状态），没有选中工单或没有可用动作时「更多」按钮隐藏。
 - token 在库里是密文（`secrets.SECRET_KEYS` 里的项由 `Store.set_setting` 自动加密、
   `get_settings` 自动解密）。**不要**绕过这两处直接读写 `settings` 表，也不要把明文写进日志、
   导出文件或 `harness.state()`——那里只暴露 `todoistHasToken`。
@@ -364,7 +391,8 @@ node <design 插件>/scripts/audit.mjs http://127.0.0.1:8765/ 1440,1180,900 --su
 
 - `export.py` 是纯函数，文件名也在这里定：整个项目是 `<项目名>-工单文档.md`，单条是 `<REF>-<标题>.md`。
 - `bridge.export_project` **只输出有工单的类型**：项目里如果只有缺陷，文档里就没有「需求清单」这一节。
-  每种类型一节清单 + 一节详情，小标题和表头文案都取自类型定义。
+  每种类型一节清单 + 一节详情，小标题和表头文案都取自类型定义；状态统计与表格里的状态名取项目状态配置
+  （`export_project` 把 `list_project_statuses()` 传给 `project_markdown(..., statuses=...)`）。
 
 **测试**
 

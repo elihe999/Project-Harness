@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""本机开发工具监测：Git、npm 有没有安装。
+"""本机开发工具监测：Git、npm、openspec 有没有安装。
 
 设置页「环境」分类的「环境监测」用：只看环境、不写设置、不改文件。
 先用 `shutil.which` 在 PATH 里找可执行文件，再跑 `--version` 取版本号。
-Windows 上 npm 是 `npm.cmd`，CreateProcess 不认 .cmd，需要经 `cmd /c` 启动。
+Windows 上 npm / openspec 是 `*.cmd`，CreateProcess 不认 .cmd，需要经 `cmd /c` 启动。
 """
 from __future__ import annotations
 
@@ -30,6 +30,12 @@ TOOLS: tuple = (
         "name": "npm",
         "executable": "npm",
         "hint": "Node.js 包管理器，安装前端依赖、运行前端脚本都要用到。",
+    },
+    {
+        "key": "openspec",
+        "name": "OpenSpec",
+        "executable": "openspec",
+        "hint": "规格驱动开发命令行工具，生成规格、校验变更时要用到。",
     },
 )
 

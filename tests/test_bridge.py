@@ -20,6 +20,8 @@ PUBLIC_METHODS = {
     "export_project", "save_project", "delete_project", "save_work_item",
     "set_work_item_status", "delete_work_item", "list_item_types", "save_item_type",
     "delete_item_type", "pick_folder", "pick_files", "pick_material_folder", "save_text",
+    "list_project_statuses", "save_project_status", "delete_project_status",
+    "reorder_project_statuses",
     "open_folder", "get_settings", "save_setting",
     "list_test_cases", "save_test_case", "delete_test_case", "export_test_cases",
     "list_test_plans", "save_test_plan", "delete_test_plan", "set_plan_cases",
@@ -162,6 +164,51 @@ class ApiTestCase(unittest.TestCase):
         self.assertEqual(self.api.projects_overview()["projects"], [])
         self.assertEqual(len(self.api.projects_overview(True)["projects"]), 1)
 
+    def test_projects_overview_lists_in_progress_items_by_due_date(self):
+        second = self.store.create_work_item(
+            self.blog.id, "文章分页", status="in_progress", end_at="2026-12-30"
+        )
+        self.store.create_work_item(
+            self.blog.id, "评论审核", status="in_progress", end_at="2026-12-25"
+        )
+        undated = self.store.create_work_item(self.blog.id, "还没有截止期", status="in_progress")
+        done = self.store.create_work_item(
+            self.blog.id, "已完成的", status="done", end_at="2026-12-20"
+        )
+        other = self.store.create_project("接口网关")
+        self.store.create_work_item(
+            other.id, "网关重试", status="in_progress", end_at="2026-12-28"
+        )
+
+        result = self.api.projects_overview()
+        self.assertTrue(result["ok"])
+        titles = [row["title"] for row in result["active_items"]]
+        # 截止期近的在前，没截止期的排最后；只有进行中（role=in_progress）的工单进来
+        self.assertEqual(titles, ["评论审核", "网关重试", "文章分页", "还没有截止期"])
+        first = result["active_items"][0]
+        self.assertEqual(first["project_id"], self.blog.id)
+        self.assertEqual(first["project_name"], "博客系统")
+        self.assertEqual(first["ref"], "REQ-003")
+        self.assertEqual(first["status_label"], "进行中")
+        self.assertEqual(first["end_at"], "2026-12-25")
+        self.assertEqual(first["type"], "requirement")
+        ids = [row["id"] for row in result["active_items"]]
+        self.assertNotIn(done.id, ids)
+        self.assertNotIn(self.login.id, ids)
+        self.assertEqual(second.end_at, "2026-12-30")
+        self.assertIn(undated.id, ids)
+
+        # 归档项目的工单跟着项目一起收起来，include_archived=True 才出现
+        self.store.update_project(other.id, status="archived")
+        self.assertEqual(
+            [row["title"] for row in self.api.projects_overview()["active_items"]],
+            ["评论审核", "文章分页", "还没有截止期"],
+        )
+        self.assertEqual(
+            [row["title"] for row in self.api.projects_overview(True)["active_items"]],
+            ["评论审核", "网关重试", "文章分页", "还没有截止期"],
+        )
+
     def test_list_work_items_returns_filtered_rows_with_full_stats(self):
         self.store.create_work_item(self.blog.id, "文章分页", status="in_progress")
         result = self.api.list_work_items(self.blog.id, priority="high")
@@ -244,10 +291,7 @@ class ApiTestCase(unittest.TestCase):
         self.assertIn("| BUG-001 | 登录后白屏 |", document["content"])
 
     def test_custom_type_exports_use_its_own_wording(self):
-        support = self.make_type(
-            detail_title="问题描述", extra_title="处理结果",
-            in_progress_label="处理中", done_label="已解决",
-        )
+        support = self.make_type(detail_title="问题描述", extra_title="处理结果")
         ticket = self.store.create_work_item(
             self.blog.id, "导出失败", type=support["key"], status="in_progress"
         )
@@ -256,7 +300,7 @@ class ApiTestCase(unittest.TestCase):
         self.assertIn("类型：技术支持", exported["content"])
         self.assertIn("## 问题描述", exported["content"])
         self.assertIn("## 处理结果", exported["content"])
-        self.assertIn("状态：处理中", exported["content"])
+        self.assertIn("状态：进行中", exported["content"])
 
         prompt = self.api.build_prompt(ticket.id)["content"]
         self.assertIn("请处理项目「博客系统」的以下技术支持。", prompt)
@@ -264,7 +308,7 @@ class ApiTestCase(unittest.TestCase):
 
         document = self.api.export_project(self.blog.id)["content"]
         self.assertIn("## 技术支持清单", document)
-        self.assertIn("| SUP-001 | 导出失败 | 处理中 | 中 |", document)
+        self.assertIn("| SUP-001 | 导出失败 | 进行中 | 中 |", document)
 
     # ── 项目 ────────────────────────────────────────────────
 
@@ -309,16 +353,13 @@ class ApiTestCase(unittest.TestCase):
     def test_item_types_can_be_added_renamed_and_deleted(self):
         created = self.api.save_item_type({
             "name": "  技术支持  ", "prefix": " sup ", "detail_title": "问题描述",
-            "extra_title": "处理结果", "in_progress_label": "处理中",
+            "extra_title": "处理结果",
         })
         self.assertEqual((created["ok"], created["created"]), (True, True))
         support = created["type"]
         self.assertEqual((support["name"], support["prefix"]), ("技术支持", "SUP"))
         self.assertEqual((support["detail"], support["extra"]), ("问题描述", "处理结果"))
-        # 没写的状态文案回落到通用文案
-        self.assertEqual(support["status_labels"],
-                         {"todo": "待开始", "in_progress": "处理中", "done": "已完成",
-                          "cancelled": "已取消"})
+        self.assertNotIn("status_labels", support)
         self.assertEqual([t["name"] for t in created["types"]], ["需求", "缺陷", "技术支持"])
 
         renamed = self.api.save_item_type({"key": support["key"], "name": "售后支持"})
@@ -704,7 +745,7 @@ class TestApiTests(unittest.TestCase):
         probe.assert_called_once_with(str(root))
 
     def test_check_environment_returns_tool_statuses(self):
-        """环境监测把 Git / npm 的安装与版本原样带回前端。"""
+        """环境监测把 Git / npm / openspec 的安装与版本原样带回前端。"""
         payload = [
             {"key": "git", "name": "Git", "installed": True, "version": "git version 2.55.0",
              "path": "C:/Git/git.exe", "hint": "版本控制命令行"},
@@ -1041,6 +1082,114 @@ class PlanningApiTestCase(ApiTestCase):
         self.assertTrue(saved["ok"])
         self.assertEqual(saved["item"]["iteration_id"], it.id)
         self.assertEqual(saved["item"]["parent_id"], parent.id)
+
+
+class ProjectStatusApiTestCase(ApiTestCase):
+    """项目级状态配置的前端端点。"""
+
+    def test_status_endpoints_round_trip(self):
+        listed = self.api.list_project_statuses(self.blog.id)
+        self.assertTrue(listed["ok"])
+        self.assertEqual(
+            [s["key"] for s in listed["statuses"]], ["todo", "in_progress", "done", "cancelled"]
+        )
+        self.assertEqual(listed["statuses"][0]["role_label"], "待开始")
+        self.assertTrue(all(s["builtin"] for s in listed["statuses"]))
+
+        created = self.api.save_project_status(
+            self.blog.id, {"label": "待评审", "role": "in_progress"}
+        )
+        self.assertTrue(created["ok"])
+        self.assertTrue(created["created"])
+        custom = created["status"]
+        self.assertTrue(custom["key"].startswith("s"))
+        self.assertEqual(
+            (custom["label"], custom["role"], custom["builtin"]), ("待评审", "in_progress", False)
+        )
+        self.assertEqual(len(created["statuses"]), 5)
+
+        dup = self.api.save_project_status(self.blog.id, {"label": "待评审"})
+        self.assertEqual((dup["ok"], dup["kind"], dup["field"]), (False, "duplicate", "label"))
+
+        updated = self.api.save_project_status(
+            self.blog.id, {"key": custom["key"], "label": "评审中", "role": "todo"}
+        )
+        self.assertTrue(updated["ok"])
+        self.assertFalse(updated["created"])
+        self.assertEqual(
+            (updated["status"]["label"], updated["status"]["role"]), ("评审中", "todo")
+        )
+
+        builtin_role = self.api.save_project_status(
+            self.blog.id, {"key": "in_progress", "role": "done"}
+        )
+        self.assertEqual(
+            (builtin_role["ok"], builtin_role["kind"], builtin_role["field"]),
+            (False, "validation", "role"),
+        )
+
+        keys = [s["key"] for s in updated["statuses"]]
+        reordered = self.api.reorder_project_statuses(
+            self.blog.id, [custom["key"]] + keys[:-1]
+        )
+        self.assertEqual(reordered["statuses"][0]["key"], custom["key"])
+        bad_order = self.api.reorder_project_statuses(self.blog.id, keys[:-1])
+        self.assertEqual((bad_order["ok"], bad_order["field"]), (False, "keys"))
+
+        saved = self.api.save_work_item(
+            self.blog.id, {"title": "评审工单", "status": custom["key"], "type": "requirement"}
+        )
+        self.assertTrue(saved["ok"])
+        item = saved["item"]
+        self.assertEqual((item["status_label"], item["status_role"]), ("评审中", "todo"))
+
+        blocked = self.api.delete_project_status(self.blog.id, custom["key"])
+        self.assertEqual(
+            (blocked["ok"], blocked["kind"], blocked["field"]), (False, "validation", "key")
+        )
+        builtin_delete = self.api.delete_project_status(self.blog.id, "todo")
+        self.assertEqual((builtin_delete["ok"], builtin_delete["field"]), (False, "key"))
+
+        self.api.set_work_item_status(item["id"], "done")
+        removed = self.api.delete_project_status(self.blog.id, custom["key"])
+        self.assertTrue(removed["ok"])
+        self.assertEqual(len(removed["statuses"]), 4)
+        self.assertNotIn(custom["key"], [s["key"] for s in removed["statuses"]])
+
+    def test_custom_status_roles_drive_counts_and_overview(self):
+        custom = self.api.save_project_status(
+            self.blog.id, {"label": "已验收", "role": "done"}
+        )["status"]
+        saved = self.api.save_work_item(
+            self.blog.id, {"title": "验收通过", "status": custom["key"], "type": "requirement"}
+        )
+        self.assertTrue(saved["ok"])
+
+        listed = self.api.list_work_items(self.blog.id)
+        self.assertEqual(listed["statuses"][-1]["key"], custom["key"])
+        self.assertEqual(listed["statuses"][-1]["role"], "done")
+        self.assertEqual(listed["overall_stats"][custom["key"]], 1)
+        self.assertEqual(listed["project"]["done"], 1)
+
+        overview = self.api.projects_overview()["projects"][0]
+        self.assertEqual((overview["total"], overview["done"], overview["open"]), (2, 1, 1))
+        self.assertEqual(overview["percent"], 50)
+
+        filtered = self.api.list_work_items(self.blog.id, status=custom["key"])
+        self.assertEqual([r["title"] for r in filtered["items"]], ["验收通过"])
+        invalid = self.api.list_work_items(self.blog.id, status="ghost")
+        self.assertEqual(
+            (invalid["ok"], invalid["kind"], invalid["field"]), (False, "validation", "status")
+        )
+
+    def test_export_project_uses_project_status_labels(self):
+        custom = self.api.save_project_status(self.blog.id, {"label": "待评审"})["status"]
+        self.api.save_work_item(
+            self.blog.id, {"title": "评审工单", "status": custom["key"], "type": "requirement"}
+        )
+        document = self.api.export_project(self.blog.id)["content"]
+        self.assertIn("待评审 1", document)
+        self.assertIn("| REQ-002 | 评审工单 | 待评审 | 中 |", document)
 
 
 if __name__ == "__main__":
