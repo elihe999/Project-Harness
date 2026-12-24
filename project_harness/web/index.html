@@ -48,6 +48,7 @@
   <symbol id="i-list" viewBox="0 0 16 16"><path d="M5.4 4h8.2M5.4 8h8.2M5.4 12h8.2"/><circle cx="2.9" cy="4" r="1" fill="currentColor" stroke="none"/><circle cx="2.9" cy="8" r="1" fill="currentColor" stroke="none"/><circle cx="2.9" cy="12" r="1" fill="currentColor" stroke="none"/></symbol>
   <symbol id="i-layers" viewBox="0 0 16 16"><path d="m8 2.4 5.6 2.8L8 8 2.4 5.2z"/><path d="m2.4 8 5.6 2.8L13.6 8"/><path d="m2.4 10.8 5.6 2.8 5.6-2.8"/></symbol>
   <symbol id="i-sliders" viewBox="0 0 16 16"><path d="M2.4 5.4h11.2M2.4 10.6h11.2"/><circle cx="5.8" cy="5.4" r="1.9" fill="currentColor" stroke="none"/><circle cx="10.2" cy="10.6" r="1.9" fill="currentColor" stroke="none"/></symbol>
+  <symbol id="i-more" viewBox="0 0 16 16"><circle cx="3.4" cy="8" r="1.25" fill="currentColor" stroke="none"/><circle cx="8" cy="8" r="1.25" fill="currentColor" stroke="none"/><circle cx="12.6" cy="8" r="1.25" fill="currentColor" stroke="none"/></symbol>
 </svg>
 
 <div class="app" data-od-id="app">
@@ -62,6 +63,12 @@
     <button type="button" class="button button--new" id="new-project">
       <svg class="icon" aria-hidden="true"><use href="#i-plus"></use></svg>新建项目<kbd class="kbd">P</kbd>
     </button>
+
+    <nav class="sidebar__nav" aria-label="主导航">
+      <button type="button" class="button button--ghost sidebar__nav-item" id="open-overview" aria-pressed="false">
+        <svg class="icon" aria-hidden="true"><use href="#i-grid"></use></svg>总览
+      </button>
+    </nav>
 
     <div class="sidebar__heading"><span class="eyebrow">项目</span><span class="sidebar__count" id="project-count">0</span></div>
     <nav class="projects" id="project-list" aria-label="项目列表"></nav>
@@ -82,10 +89,6 @@
       <button type="button" class="button button--primary" id="fatal-retry">重试</button>
     </div>
 
-    <div class="tabs view-tabs" id="view-tabs" role="tablist" aria-label="视图" hidden>
-      <button type="button" class="tab" role="tab" id="view-tab-project" data-view="project" aria-controls="workspace" aria-selected="true">项目</button>
-      <button type="button" class="tab" role="tab" id="view-tab-overview" data-view="overview" aria-controls="overview-page" aria-selected="false">总览</button>
-    </div>
 
     <section class="blank" id="blank-projects" hidden data-od-id="blank-projects">
       <svg class="blank__art" viewBox="0 0 220 132" aria-hidden="true">
@@ -394,10 +397,7 @@
           <button type="button" data-view="board" aria-pressed="false">看板</button>
         </div>
         <div class="toolbar__end">
-          <button type="button" class="button button--ghost" id="toolbar-more" aria-haspopup="menu" aria-expanded="false" hidden>
-            <span class="button__label">更多</span>
-            <svg class="icon icon--end" aria-hidden="true"><use href="#i-chevron-down"></use></svg>
-          </button>
+
           <button type="button" class="button button--ghost" id="export-button" aria-haspopup="menu" aria-expanded="false">
             <svg class="icon" aria-hidden="true"><use href="#i-download"></use></svg>导出<svg class="icon icon--end" aria-hidden="true"><use href="#i-chevron-down"></use></svg>
           </button>
@@ -418,6 +418,7 @@
                 <th scope="col" class="col-status">状态</th>
                 <th scope="col" class="col-date">开始时间</th>
                 <th scope="col" class="col-date">结束时间</th>
+                <th scope="col" class="col-more">更多</th>
               </tr>
             </thead>
             <tbody id="item-rows"></tbody>
@@ -866,6 +867,13 @@
               <button type="submit" class="button button--primary" id="config-status-add">添加状态</button>
             </form>
             <p class="field__error" id="config-status-error" role="alert" hidden></p>
+          </section>
+
+          <section class="config-card" aria-labelledby="config-recycle-title">
+            <h2 class="config-card__title" id="config-recycle-title">回收站</h2>
+            <p class="config-card__hint">删掉的工单会先放进这里，可以恢复或彻底删除。每个项目有各自的回收站。</p>
+            <div class="recycle-list" id="recycle-list"></div>
+            <p class="config-card__empty" id="recycle-empty" hidden>回收站是空的。</p>
           </section>
         </div>
       </section>

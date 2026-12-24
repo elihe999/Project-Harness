@@ -105,7 +105,7 @@ class StoreSchemaTestCase(StoreTestCase):
         expected = {
             "id", "project_id", "type", "number", "title", "description", "outcome",
             "status", "priority", "start_at", "end_at", "created_at", "updated_at",
-            "iteration_id", "parent_id",
+            "iteration_id", "parent_id", "deleted_at",
         }
         self.assertEqual(columns, expected)
         self.assertIn("UNIQUE (project_id, type, number)", ddl)  # 编号只在同一个类型里不重复
@@ -538,12 +538,25 @@ class WorkItemTestCase(StoreTestCase):
         moved = self.store.update_work_item(item.id, end_at="2027-01-31")
         self.assertEqual((moved.start_at, moved.end_at), ("2026-12-01", "2027-01-31"))
 
-    def test_delete(self):
+    def test_delete_moves_item_to_recycle_bin(self):
         item = self.store.create_work_item(self.project.id, "用户登录")
         self.store.delete_work_item(item.id)
+        # 软删除：列表里看不到，但回收站里能查到；再删视为不存在
         self.assertEqual(self.store.list_work_items(self.project.id), [])
+        deleted = self.store.list_deleted_work_items(self.project.id)
+        self.assertEqual([row.id for row in deleted], [item.id])
+        self.assertTrue(deleted[0].deleted_at)
         with self.assertRaises(NotFoundError):
             self.store.delete_work_item(item.id)
+        # 恢复后重新回到工单列表
+        restored = self.store.restore_work_item(item.id)
+        self.assertEqual(restored.deleted_at, "")
+        self.assertEqual([row.id for row in self.store.list_work_items(self.project.id)], [item.id])
+        self.assertEqual(self.store.list_deleted_work_items(self.project.id), [])
+        # 彻底删除：物理移除，回收站也清空
+        self.store.delete_work_item(item.id)
+        self.store.purge_work_item(item.id)
+        self.assertEqual(self.store.list_deleted_work_items(self.project.id), [])
         with self.assertRaises(NotFoundError):
             self.store.get_work_item(item.id)
 
@@ -949,8 +962,8 @@ class TestManagementTestCase(unittest.TestCase):
         bug = self.store.create_work_item(self.project.id, "登录按钮无响应", type="bug")
         run = self.store.link_run_bug(plan.id, case.id, bug.id)
         self.assertEqual(run.bug_ref, bug.ref)
-        # 工单删掉时执行记录留着，只把引用清空
-        self.store.delete_work_item(bug.id)
+        # 工单彻底删除时执行记录留着，只把引用清空
+        self.store.purge_work_item(bug.id)
         self.assertEqual(self.store.get_test_run(plan.id, case.id).bug_ref, "")
         with self.assertRaises(NotFoundError):
             self.store.link_run_bug(plan.id, case.id, "nope")
@@ -1129,9 +1142,9 @@ class WorkItemClosureTestCase(unittest.TestCase):
         self.assertEqual(self.store.list_work_item_cases(self.item.id), [])
         # 幂等解除
         self.store.unlink_work_item_case(self.item.id, self.case.id)
-        # 删工单级联清理关联
+        # 彻底删除工单级联清理关联
         self.store.link_work_item_case(self.item.id, self.case.id)
-        self.store.delete_work_item(self.item.id)
+        self.store.purge_work_item(self.item.id)
         self.assertEqual(scalar(self.store.db_path, "SELECT COUNT(*) FROM work_item_cases"), 0)
         # 删用例同样级联清理
         item2 = self.store.create_work_item(self.project.id, "文章分页")
@@ -1173,8 +1186,8 @@ class WorkItemClosureTestCase(unittest.TestCase):
         with self.assertRaises(ValidationError) as ctx:
             self.store.append_item_run(self.item.id, "verify", result="ok")
         self.assertEqual(ctx.exception.field, "result")
-        # 删工单级联清理
-        self.store.delete_work_item(self.item.id)
+        # 彻底删除工单级联清理
+        self.store.purge_work_item(self.item.id)
         self.assertEqual(scalar(self.store.db_path, "SELECT COUNT(*) FROM item_runs"), 0)
         self.assertEqual(scalar(self.store.db_path, "SELECT COUNT(*) FROM item_verifications"), 0)
 
@@ -1305,14 +1318,14 @@ class ItemLinkTestCase(unittest.TestCase):
         # 父子环拒绝
         with self.assertRaises(ValidationError):
             self.store.update_work_item(self.a.id, parent_id=child.id)
-        # 删父 → 子保留、parent_id 清空
-        self.store.delete_work_item(self.a.id)
+        # 彻底删父 → 子保留、parent_id 清空
+        self.store.purge_work_item(self.a.id)
         child = self.store.get_work_item(child.id)
         self.assertEqual(child.parent_id, "")
 
     def test_link_cascades_on_delete(self):
         self.store.create_item_link(self.project.id, self.a.id, self.b.id, "blocks")
-        self.store.delete_work_item(self.a.id)
+        self.store.purge_work_item(self.a.id)
         self.assertEqual(scalar(self.store.db_path, "SELECT COUNT(*) FROM item_links"), 0)
 
 
@@ -1353,7 +1366,7 @@ class ActivityTestCase(unittest.TestCase):
 
     def test_cascade_on_item_delete(self):
         self.store.update_work_item(self.item.id, status="done")
-        self.store.delete_work_item(self.item.id)
+        self.store.purge_work_item(self.item.id)
         self.assertEqual(scalar(self.store.db_path, "SELECT COUNT(*) FROM activities"), 0)
 
     def test_snapshot_is_truncated(self):

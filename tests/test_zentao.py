@@ -118,7 +118,7 @@ class ZentaoStorageTestCase(unittest.TestCase):
         self.assertIsNotNone(link)
         self.assertEqual(link["zt_project_name"], "项目1")
         self.assertIn(item.id, self.store.zentao_links(self.project.id))
-        self.store.delete_work_item(item.id)
+        self.store.purge_work_item(item.id)
         self.assertIsNone(self.store.zentao_link(item.id))
 
     def test_password_sealed(self):

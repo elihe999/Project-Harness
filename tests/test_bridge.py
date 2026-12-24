@@ -18,7 +18,8 @@ from project_harness.storage import Store
 PUBLIC_METHODS = {
     "app_info", "list_projects", "projects_overview", "list_work_items", "build_prompt", "export_work_item",
     "export_project", "save_project", "delete_project", "save_work_item",
-    "set_work_item_status", "delete_work_item", "list_item_types", "save_item_type",
+    "set_work_item_status", "delete_work_item", "list_deleted_work_items",
+    "restore_work_item", "purge_work_item", "list_item_types", "save_item_type",
     "delete_item_type", "pick_folder", "pick_files", "pick_material_folder", "save_text",
     "list_project_statuses", "save_project_status", "delete_project_status",
     "reorder_project_statuses",
@@ -474,6 +475,23 @@ class ApiTestCase(unittest.TestCase):
         self.assertTrue(self.api.delete_work_item(self.login.id)["ok"])
         self.assertEqual(self.api.list_work_items(self.blog.id)["items"], [])
         self.assertEqual(self.api.delete_work_item(self.login.id)["kind"], "not_found")
+
+    def test_recycle_bin_restore_and_purge(self):
+        # 删除 → 进回收站，列表里看不到
+        self.assertTrue(self.api.delete_work_item(self.login.id)["ok"])
+        listed = self.api.list_deleted_work_items(self.blog.id)
+        self.assertEqual([row["ref"] for row in listed["items"]], [self.login.ref])
+        # 恢复 → 回到工单列表，回收站清空
+        restored = self.api.restore_work_item(self.login.id)
+        self.assertTrue(restored["ok"])
+        self.assertEqual(restored["item"]["deleted_at"], "")
+        self.assertEqual(self.api.list_deleted_work_items(self.blog.id)["items"], [])
+        self.assertTrue(any(row["id"] == self.login.id for row in self.api.list_work_items(self.blog.id)["items"]))
+        # 再删一次后彻底删除 → 回收站里也没有了
+        self.api.delete_work_item(self.login.id)
+        self.assertTrue(self.api.purge_work_item(self.login.id)["ok"])
+        self.assertEqual(self.api.list_deleted_work_items(self.blog.id)["items"], [])
+        self.assertEqual(self.api.purge_work_item(self.login.id)["kind"], "not_found")
 
     # ── 桌面能力 ─────────────────────────────────────────────
 

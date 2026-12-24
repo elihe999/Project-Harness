@@ -1072,6 +1072,26 @@ button {
   width: 88px;
 }
 
+/* 行内「更多」操作列：每行一个按钮，点开菜单 */
+.col-more {
+  width: 56px;
+}
+
+.item-table th.col-more,
+.item-table td.item__more-cell {
+  text-align: right;
+}
+
+.item-table td.item__more-cell {
+  overflow: visible;
+  vertical-align: middle;
+}
+
+.item__more {
+  padding: 0 var(--space-4);
+  color: var(--fg-2);
+}
+
 .item-table th {
   position: sticky;
   top: 0;
@@ -1958,6 +1978,24 @@ tr[data-role="cancelled"] .item__text {
   width: 100%;
   justify-content: flex-start;
   color: var(--fg-2);
+}
+
+.sidebar__nav {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+.sidebar__nav-item {
+  width: 100%;
+  justify-content: flex-start;
+  color: var(--fg-2);
+}
+
+.sidebar__nav-item[aria-pressed="true"] {
+  background: var(--surface-active);
+  color: var(--fg);
+  font-weight: var(--w-medium);
 }
 
 .type-list {
@@ -3143,13 +3181,7 @@ tr[data-tested='false'] .time {
   color: var(--fg-2);
 }
 
-/* ── 总览页（主视图页签之一） ───────────────────────────── */
-
-.view-tabs {
-  flex: none;
-  padding: 0 var(--space-24);
-  background: var(--bg);
-}
+/* ── 总览页（从侧栏导航进入） ───────────────────────────── */
 
 .overview-page {
   flex: 1;
@@ -3745,4 +3777,51 @@ tr[data-tested='false'] .time {
 .config-status-add__sep {
   color: var(--fg-2);
   font-size: var(--text-xs);
+}
+/* 回收站：删掉的工单先放这里，可恢复或彻底删除 */
+.config-card__empty {
+  color: var(--fg-2);
+  font-size: var(--text-xs);
+}
+
+.recycle-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-8);
+}
+
+.recycle-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-12);
+  padding: var(--space-8) var(--space-12);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg);
+}
+
+.recycle-row__info {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.recycle-row__title {
+  overflow: hidden;
+  color: var(--fg);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.recycle-row__meta {
+  color: var(--fg-2);
+  font-size: var(--text-xs);
+}
+
+.recycle-row__actions {
+  display: flex;
+  flex: none;
+  gap: var(--space-6);
 }

@@ -125,6 +125,7 @@ _WORK_ITEMS_TABLE = """CREATE TABLE IF NOT EXISTS work_items (
     end_at      TEXT NOT NULL DEFAULT '',
     created_at  TEXT NOT NULL,
     updated_at  TEXT NOT NULL,
+    deleted_at  TEXT NOT NULL DEFAULT '',
     UNIQUE (project_id, type, number)
 )"""
 
@@ -885,9 +886,9 @@ _LINK_SELECT = (
     "f.number AS from_number, ft.prefix AS from_prefix, f.title AS from_title, "
     "t.number AS to_number, tt.prefix AS to_prefix, t.title AS to_title "
     "FROM item_links l "
-    "JOIN work_items f ON f.id = l.from_item_id "
+    "JOIN work_items f ON f.id = l.from_item_id AND f.deleted_at = '' "
     "JOIN item_types ft ON ft.key = f.type "
-    "JOIN work_items t ON t.id = l.to_item_id "
+    "JOIN work_items t ON t.id = l.to_item_id AND t.deleted_at = '' "
     "JOIN item_types tt ON tt.key = t.type"
 )
 
@@ -937,6 +938,7 @@ class Store:
             self._conn.executescript(_SCHEMA)
             self._migrate_project_archived_at()
             self._migrate_work_item_planning()
+            self._migrate_work_item_softdelete()
             self._seed_item_types()
             self._migrate_requirements()
             self._seed_project_statuses()
@@ -1007,7 +1009,7 @@ class Store:
             "SELECT p.*, COUNT(w.id) AS total, "
             "COALESCE(SUM(COALESCE(ps.role, '') = 'done'), 0) AS done, "
             "COALESCE(SUM(COALESCE(ps.role, '') = 'cancelled'), 0) AS cancelled "
-            "FROM projects p LEFT JOIN work_items w ON w.project_id = p.id "
+            "FROM projects p LEFT JOIN work_items w ON w.project_id = p.id AND w.deleted_at = '' "
             "LEFT JOIN project_statuses ps ON ps.project_id = p.id AND ps.key = w.status "
             f"{where}GROUP BY p.id ORDER BY p.created_at, p.rowid"
         )
@@ -1049,6 +1051,14 @@ class Store:
                 self._conn.execute(
                     f"ALTER TABLE work_items ADD COLUMN {column} TEXT NOT NULL DEFAULT ''"
                 )
+
+    def _migrate_work_item_softdelete(self) -> None:
+        """给旧库补上 work_items.deleted_at（软删除标记，空串表示未删除）；已有列就跳过。"""
+        columns = {item["name"] for item in self._conn.execute("PRAGMA table_info(work_items)")}
+        if "deleted_at" not in columns:
+            self._conn.execute(
+                "ALTER TABLE work_items ADD COLUMN deleted_at TEXT NOT NULL DEFAULT ''"
+            )
 
     # ── 工单类型 ────────────────────────────────────────────
 
@@ -1459,7 +1469,7 @@ class Store:
         status / priority / type 为 None 或 "all" 表示不过滤；keyword 匹配标题 / 描述 / 第二段正文；
         iteration_id 为 None 表示不过滤，空串表示只要没有归属迭代的工单。
         """
-        clauses = ["w.project_id = ?"]
+        clauses = ["w.project_id = ?", "w.deleted_at = ''"]
         params: List[object] = [project_id]
         if iteration_id is not None:
             if iteration_id == "":
@@ -1524,7 +1534,41 @@ class Store:
 
     @_synchronized
     def delete_work_item(self, item_id: str) -> None:
-        """删除工单；子工单保留，父级引用清空（外键级联会一并清掉关系与运行记录）。"""
+        """把工单移入回收站（软删除）：只打 deleted_at 标记，不动关联数据，之后可恢复。"""
+        item = self.get_work_item(item_id)
+        if item.deleted_at:
+            raise NotFoundError("工单不存在或已被删除")
+        now = _now()
+        self._conn.execute(
+            "UPDATE work_items SET deleted_at = ?, updated_at = ? WHERE id = ?",
+            (now, now, item_id),
+        )
+
+    @_synchronized
+    def list_deleted_work_items(self, project_id: str) -> List[WorkItem]:
+        """项目回收站里的工单，按删除时间倒序（同一时刻再按编号）。"""
+        rows = self._conn.execute(
+            _ITEM_SELECT + " WHERE w.project_id = ? AND w.deleted_at != '' "
+            "ORDER BY w.deleted_at DESC, w.number",
+            (project_id,),
+        )
+        return [_item_from(row) for row in rows]
+
+    @_synchronized
+    def restore_work_item(self, item_id: str) -> WorkItem:
+        """从回收站恢复一条工单：清掉 deleted_at 标记，让它重新出现在工单列表里。"""
+        item = self.get_work_item(item_id)
+        if not item.deleted_at:
+            raise ValidationError("这条工单不在回收站里")
+        self._conn.execute(
+            "UPDATE work_items SET deleted_at = '', updated_at = ? WHERE id = ?",
+            (_now(), item_id),
+        )
+        return self.get_work_item(item_id)
+
+    @_synchronized
+    def purge_work_item(self, item_id: str) -> None:
+        """彻底删除工单（物理删除）：子工单保留、父级引用清空，外键级联清掉关系与运行记录。"""
         self._conn.execute(
             "UPDATE work_items SET parent_id = '' WHERE parent_id = ?", (item_id,)
         )
@@ -1533,7 +1577,7 @@ class Store:
     @_synchronized
     def item_stats(self, project_id: str, type: Optional[str] = None) -> Dict[str, int]:
         """项目里各状态的工单数量（没有的状态计 0）；type 用来只统计某一种类型。"""
-        where = "project_id = ?"
+        where = "project_id = ? AND deleted_at = ''"
         params: List[object] = [project_id]
         if type and type != "all":
             self._check_type(type)
@@ -1553,7 +1597,7 @@ class Store:
         """项目里每种类型各有多少条工单（不按状态筛选），没有的类型计 0。"""
         counts = {item_type.key: 0 for item_type in self.list_item_types()}
         rows = self._conn.execute(
-            "SELECT type, COUNT(*) AS n FROM work_items WHERE project_id = ? GROUP BY type",
+            "SELECT type, COUNT(*) AS n FROM work_items WHERE project_id = ? AND deleted_at = '' GROUP BY type",
             (project_id,),
         )
         for row in rows:
@@ -2219,8 +2263,8 @@ class Store:
     def list_case_work_items(self, case_id: str) -> List[WorkItem]:
         """用例侧反向展示：哪些工单把它当作覆盖用例，按编号排序。"""
         rows = self._conn.execute(
-            "SELECT l.item_id FROM work_item_cases l WHERE l.case_id = ? "
-            "ORDER BY l.created_at",
+            "SELECT l.item_id FROM work_item_cases l JOIN work_items w ON w.id = l.item_id "
+            "WHERE l.case_id = ? AND w.deleted_at = '' ORDER BY l.created_at",
             (case_id,),
         ).fetchall()
         return [self.get_work_item(row["item_id"]) for row in rows]
@@ -2411,7 +2455,7 @@ class Store:
                 "SELECT l.item_id, l.project_id, l.zt_project_id, l.zt_project_name, "
                 "l.object_type, l.object_id, l.object_title, l.created_at "
                 "FROM zentao_links l JOIN work_items w ON w.id = l.item_id "
-                "WHERE w.project_id = ? ORDER BY l.created_at DESC",
+                "WHERE w.project_id = ? AND w.deleted_at = '' ORDER BY l.created_at DESC",
                 (project_id,),
             )
         else:

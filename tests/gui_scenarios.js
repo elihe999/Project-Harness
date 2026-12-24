@@ -452,14 +452,15 @@ window.runScenarios = async function () {
     await until(() => state().keyword === '' && state().refs.length === 3, '清除筛选');
   });
 
-  await scenario('删除需求：需要确认，取消则不删', async () => {
+  await scenario('删除需求：确认后进回收站，取消则不删', async () => {
     row('REQ-003').click();
     await until(() => state().selectedRef === 'REQ-003', '选中 REQ-003');
     click('#delete-item');
     await until(() => dialogOpen('confirm-dialog'), '确认框打开');
     expect(text('#confirm-title') === '删除需求 REQ-003？', `确认框标题不对：${text('#confirm-title')}`);
     expect(text('#confirm-message').includes('评论点赞'), '确认框应点明删的是哪一条');
-    expect(text('#confirm-ok') === '删除', '确认按钮的文案不对');
+    expect(text('#confirm-message').includes('回收站'), '确认框应说明会进回收站');
+    expect(text('#confirm-ok') === '移入回收站', '确认按钮的文案不对');
     expect(document.activeElement === $('#confirm-cancel'), '确认框的默认焦点应在“取消”上');
     click('#confirm-cancel');
     await until(() => state().dialogs.length === 0, '确认框关闭');
@@ -468,13 +469,21 @@ window.runScenarios = async function () {
     await until(() => dialogOpen('confirm-dialog'), '确认框再次打开');
     click('#confirm-ok');
     await until(() => !state().refs.includes('REQ-003'), '需求被删除');
-    await expectToast('已删除需求 REQ-003');
+    await expectToast('已移入回收站 REQ-003');
     expect(state().refs.join() === 'REQ-002,REQ-001', `剩余的列表不对：${state().refs}`);
     expect(state().selectedRef !== null, '删除后应选中相邻的工单');
+    // 回收站在项目配置页签里能看到刚删的这条
+    click('#section-tab-config');
+    await until(() => (state().recycleRefs || []).includes('REQ-003'), '回收站里出现 REQ-003');
+    click('#section-tab-items');
+    await until(() => state().section === 'items', '回到工单页');
   });
 
   await scenario('归档与取消归档', async () => {
     click('#archive-project');
+    await until(() => dialogOpen('confirm-dialog'), '归档确认框打开');
+    expect(text('#confirm-title').includes('归档'), '归档确认框标题应说明归档');
+    click('#confirm-ok');
     await until(() => state().projects.length === 1, '归档后项目从侧栏消失');
     expect(state().projects[0][1] === '爬虫工具箱', '选中的应变成剩下的项目');
     await expectToast('「博客系统」已归档');
@@ -970,7 +979,7 @@ window.runScenarios = async function () {
     await until(() => dialogOpen('confirm-dialog'), '确认框再次打开');
     click('#confirm-ok');
     await until(() => !state().refs.includes('BUG-001'), '缺陷被删除');
-    await expectToast('已删除缺陷 BUG-001');
+    await expectToast('已移入回收站 BUG-001');
     expect(state().blank === '还没有缺陷', '删光后回到缺陷页的空状态');
     expect(tabCount('bug') === '0', '标签页上的数量应清零');
 
@@ -1075,7 +1084,7 @@ window.runScenarios = async function () {
     await expectToast('已保存类型「售后支持」');
     expect($$('#type-tabs [role="tab"]')[2].textContent.includes('售后支持'), '标签页上的名字应更新');
 
-    // 删掉工单之后，这个类型就可以删了
+    // 删掉工单先进入回收站；彻底删除后才能删这个类型
     await closeSettings();
     row('SUP-001').click();
     await until(() => state().selectedRef === 'SUP-001', '选中 SUP-001');
@@ -1083,6 +1092,20 @@ window.runScenarios = async function () {
     await until(() => dialogOpen('confirm-dialog'), '确认框打开');
     click('#confirm-ok');
     await until(() => !state().refs.includes('SUP-001'), '工单被删除');
+
+    // 进配置页的回收站，把这条彻底删除
+    click('#section-tab-config');
+    await until(() => (state().recycleRefs || []).includes('SUP-001'), '回收站里出现 SUP-001');
+    const recycleRow = $$('#recycle-list .recycle-row').find(
+      (node) => node.querySelector('.recycle-row__title').textContent.includes('SUP-001'),
+    );
+    expect(recycleRow, '回收站里应有 SUP-001 这一行');
+    clickNode(recycleRow.querySelector('[data-action="purge"]'), '回收站里 SUP-001 的彻底删除');
+    await until(() => dialogOpen('confirm-dialog'), '彻底删除确认框打开');
+    click('#confirm-ok');
+    await until(() => !(state().recycleRefs || []).includes('SUP-001'), 'SUP-001 被彻底删除');
+    click('#section-tab-items');
+    await until(() => state().section === 'items', '回到工单页');
 
     await openSettingsTab('types');
     clickNode(typeRow('售后支持').querySelector('[data-action="delete"]'), '“售后支持”的删除按钮');
@@ -1818,29 +1841,40 @@ window.runScenarios = async function () {
     click('#settings-back');
     await until(() => !shown('#settings-page'), '回到工单页');
 
-    // 侧边栏不再直接摆「推到 Todoist」，收进工单列表工具栏的「更多」；没配 token 时不显示 Todoist 项
+    // 侧边栏不再直接摆「推到 Todoist」；「更多」是工单列表每行的一列，不再放右上角工具栏
     expect(!$('#push-todoist'), '侧边栏不该直接展示「推到 Todoist」');
     expect(!$('#sync-todoist'), '项目头部不该有整项目同步按钮');
     expect(!$('#detail-more'), '详情底部不该再放「更多」按钮');
-    expect($('#toolbar-more'), '工单列表工具栏应有「更多」按钮');
+    expect(!$('#toolbar-more'), '右上角工具栏不该再有「更多」按钮');
     const ref = await addItem('更多菜单的演示单', 'todo');
     await until(() => state().selectedRef === ref, '演示单被选中');
-    expect(!state().toolbarMoreHidden, '待开始的工单应有「更多」按钮');
-    click('#toolbar-more');
+    const rowOf = () =>
+      $$('#item-rows tr').find((tr) => {
+        const text = tr.querySelector('.item__text');
+        return text && text.textContent === '更多菜单的演示单';
+      });
+    let row = rowOf();
+    expect(row, '列表里应出现演示单所在的行');
+    const moreTodo = row.querySelector('.item__more');
+    expect(moreTodo, '待开始的工单行内应有「更多」按钮');
+    clickNode(moreTodo, '行内「更多」按钮');
     await until(() => state().menuOpen, '「更多」菜单打开');
-    expect(state().toolbarMoreLabels.includes('开始'), `更多菜单应有「开始」：${state().toolbarMoreLabels}`);
+    expect(state().menuLabels.includes('开始'), `更多菜单应有「开始」：${state().menuLabels}`);
     expect(
-      !state().toolbarMoreLabels.some((label) => label.includes('Todoist')),
-      `没配 token 时不该出现 Todoist 项：${state().toolbarMoreLabels}`,
+      !state().menuLabels.some((label) => label.includes('Todoist')),
+      `没配 token 时不该出现 Todoist 项：${state().menuLabels}`,
     );
     const startItem = $$('#menu button').find((b) => b.textContent.includes('开始'));
     clickNode(startItem, '「开始」菜单项');
     await until(() => state().items.find((entry) => entry.ref === ref).status === 'in_progress', '状态改为进行中');
 
-    click('#toolbar-more');
+    row = rowOf();
+    const moreInProgress = row.querySelector('.item__more');
+    expect(moreInProgress, '进行中的工单行内应有「更多」按钮');
+    clickNode(moreInProgress, '进行中的行内「更多」按钮');
     await until(() => state().menuOpen, '「更多」菜单再次打开');
-    expect(state().toolbarMoreLabels.includes('完成'), `进行中应有「完成」：${state().toolbarMoreLabels}`);
-    expect(!state().toolbarMoreLabels.includes('开始'), '进行中不该再给「开始」');
+    expect(state().menuLabels.includes('完成'), `进行中应有「完成」：${state().menuLabels}`);
+    expect(!state().menuLabels.includes('开始'), '进行中不该再给「开始」');
     const doneItem = $$('#menu button').find((b) => b.textContent.includes('完成'));
     clickNode(doneItem, '「完成」菜单项');
     // 若完成门禁提示未通过项，确认后继续
@@ -1852,7 +1886,8 @@ window.runScenarios = async function () {
       click('#confirm-ok');
     }
     await until(() => state().items.find((entry) => entry.ref === ref).status === 'done', '状态改为已完成');
-    expect(state().toolbarMoreHidden, '已完成且未配 Todoist 时「更多」按钮隐藏');
+    row = rowOf();
+    expect(!row.querySelector('.item__more'), '已完成且未配 Todoist 时行内不该有「更多」按钮');
 
     // 收尾：删掉这条演示单，后面的场景还要用干净的数据
     click('#delete-item');
@@ -1871,18 +1906,19 @@ window.runScenarios = async function () {
     await addItem('总览没截止的单', 'in_progress');
     await addItem('总览待开始的单', 'todo');
 
-    // 总览不是弹窗，是右侧面板的一个页签
-    click('#view-tab-overview');
+    // 总览从侧边栏的「总览」入口进入，不是弹窗，也不是右侧页签
+    click('#open-overview');
     await until(() => state().view === 'overview', '切到总览页');
     await until(() => state().overviewActive.length >= 3, '进行中工单加载出来');
-    expect(shown('#overview-page'), '总览页应显示在右侧面板');
+    expect(shown('#overview-page'), '总览页应显示在主区域');
     expect(!shown('#workspace'), '切到总览页后项目工作区应收起');
     expect(!$('#overview-dialog') && !dialogOpen('overview-dialog'), '总览不该再是弹窗');
-    expect(!$('#open-overview'), '侧边栏不该再有「总览」按钮');
+    expect($('#open-overview'), '侧边栏应有「总览」入口');
     expect(
-      $('#view-tab-overview').getAttribute('aria-selected') === 'true',
-      '总览页签应处于选中态',
+      $('#open-overview').getAttribute('aria-pressed') === 'true',
+      '总览入口应处于选中态',
     );
+    expect(!$('#view-tabs'), '总览不再用右侧页签进入');
 
     // 上半区：进行中的工单，截止期近的排前面，没截止期的排最后
     const mine = state().overviewActive.filter((entry) => entry.project === '总览演示');
@@ -1937,7 +1973,7 @@ window.runScenarios = async function () {
     expect(!shown('#overview-page'), '总览页收起');
 
     // 再切回总览，点项目卡片上的进入按钮也能回到项目
-    click('#view-tab-overview');
+    click('#open-overview');
     await until(() => state().view === 'overview', '再次切到总览页');
     await until(() => state().overviewActive.length >= 3, '总览数据再次加载');
     const enterButton = $$('#overview-body [data-enter]').find((node) => {

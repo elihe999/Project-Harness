@@ -136,6 +136,7 @@ const state = {
   settingsTab: 'general', // general / types / tests / environment / archive / integrations：设置页里的分类
   density: 'comfortable', // comfortable / compact：工单列表的行高
   section: 'items', // items / tests / files / config：工作区分成工单、测试、资料、配置四块
+  recycleItems: [], // 当前项目回收站里的工单（软删除）
   files: [], // 项目资料（本机路径引用 + 虚拟路径）
   fileKeyword: '',
   fileSelectedId: null, // 资料详情右栏当前选中的资料 id
@@ -264,7 +265,7 @@ const el = {
   brandName: $('brand-name'),
   appFavicon: $('app-favicon'),
   newProject: $('new-project'),
-  viewTabs: $('view-tabs'),
+  openOverview: $('open-overview'),
   overviewPage: $('overview-page'),
   overviewViews: $('overview-views'),
   overviewStatus: $('overview-status'),
@@ -337,7 +338,7 @@ const el = {
   typeTabs: $('type-tabs'),
   search: $('search'),
   priorityFilter: $('priority-filter'),
-  toolbarMore: $('toolbar-more'),
+
   exportButton: $('export-button'),
   newItem: $('new-item'),
   newItemLabel: $('new-item-label'),
@@ -609,6 +610,8 @@ const el = {
   configStatusLabel: $('config-status-label'),
   configStatusRole: $('config-status-role'),
   configStatusError: $('config-status-error'),
+  recycleList: $('recycle-list'),
+  recycleEmpty: $('recycle-empty'),
   toasts: $('toasts'),
 };
 
@@ -1908,7 +1911,7 @@ function renderSidebar() {
         'aria-label',
         `${project.name}，${PROJECT_STATUS_LABELS[project.status] || project.status}，${open} 条未完成`,
       );
-      if (project.id === state.projectId) button.setAttribute('aria-current', 'true');
+      if (project.id === state.projectId && state.view === 'project') button.setAttribute('aria-current', 'true');
       return button;
     }),
   );
@@ -2168,26 +2171,30 @@ function renderDistribution() {
   );
 }
 
-function renderViewTabs() {
-  const active = state.view === 'overview' ? 'overview' : 'project';
-  Array.from(el.viewTabs.querySelectorAll('[role="tab"]')).forEach((tab) => {
-    const selected = tab.dataset.view === active;
-    tab.setAttribute('aria-selected', String(selected));
-    tab.tabIndex = selected ? 0 : -1;
+/** 更新侧栏「总览」入口的选中态，并让项目列表的高亮只在项目视图下出现。 */
+function renderViewNav() {
+  const inOverview = state.page !== 'settings' && state.view === 'overview';
+  if (el.openOverview) el.openOverview.setAttribute('aria-pressed', String(inOverview));
+  const highlightProject = state.page !== 'settings' && state.view === 'project';
+  Array.from(el.projectList.querySelectorAll('.project')).forEach((button) => {
+    if (highlightProject && button.dataset.id === state.projectId) {
+      button.setAttribute('aria-current', 'true');
+    } else {
+      button.removeAttribute('aria-current');
+    }
   });
 }
 
-/** 项目工作区 / 总览页 / 设置页三选一；设置页整页替换时顶上的视图页签也一起收起来。 */
+/** 项目工作区 / 总览页 / 设置页三选一。 */
 function renderPage() {
   const inSettings = state.page === 'settings';
   const inOverview = !inSettings && state.view === 'overview';
   el.settingsPage.hidden = !inSettings;
   el.overviewPage.hidden = !inOverview;
-  el.viewTabs.hidden = inSettings;
   el.workspace.hidden = inSettings || inOverview || !state.projectId;
   el.blankProjects.hidden = inSettings || inOverview || Boolean(state.projects.length);
   el.openSettings.setAttribute('aria-pressed', String(inSettings));
-  renderViewTabs();
+  renderViewNav();
   renderSection();
 }
 
@@ -2417,6 +2424,12 @@ function renderList() {
       row.dataset.role = statusRole(item.status);
       row.setAttribute('aria-current', String(item.id === state.selectedId));
       row.tabIndex = item.id === state.selectedId ? 0 : -1;
+      const moreActions = toolbarMoreItems(item);
+      const moreCell = moreActions.length
+        ? html`<button type="button" class="button button--tiny button--ghost item__more"
+            aria-haspopup="menu" aria-expanded="false" aria-label="更多" title="更多"
+            ><svg class="icon" aria-hidden="true"><use href="#i-more"></use></svg></button>`
+        : '';
       row.innerHTML = String(
         html`<td class="item__ref">${item.ref}</td>
           <td>
@@ -2430,7 +2443,8 @@ function renderList() {
             >
           </td>
           <td class="time">${formatDate(item.start_at)}</td>
-          <td class="time">${formatDate(item.end_at)}</td>`,
+          <td class="time">${formatDate(item.end_at)}</td>
+          <td class="item__more-cell">${moreCell}</td>`,
       );
       return row;
     }),
@@ -2453,7 +2467,7 @@ function formatDate(value) {
 
 let copiedRef = null;
 
-/** 工单列表工具栏「更多」下拉里的动作，按当前选中工单的状态和 Todoist 配置决定。 */
+/** 工单列表每行「更多」菜单里的动作，按该行工单的状态和 Todoist 配置决定。 */
 function toolbarMoreItems(item) {
   if (!item) return [];
   const items = [];
@@ -2487,9 +2501,6 @@ function toolbarMoreItems(item) {
   return items;
 }
 
-function renderToolbarMore() {
-  el.toolbarMore.hidden = toolbarMoreItems(currentItem()).length === 0;
-}
 
 function renderDetail() {
   const item = currentItem();
@@ -2546,7 +2557,6 @@ function renderDetail() {
   el.statusButton.dataset.role = statusRole(item.status);
   el.statusButton.setAttribute('aria-label', `状态：${statusLabel(item.status)}，点击修改`);
 
-  renderToolbarMore();
 
   if (copiedRef !== item.id) {
     el.copyLabel.textContent = '复制 AI 提示词';
@@ -4102,6 +4112,89 @@ function renderConfig() {
     showConfigStatusError('');
   }
   renderConfigStatuses();
+  refreshRecycleBin().catch(() => {});
+}
+
+/** 拉取当前项目回收站里的工单并渲染；项目切走时丢弃过期结果。 */
+async function refreshRecycleBin() {
+  const projectId = state.projectId;
+  if (!projectId) {
+    state.recycleItems = [];
+    renderRecycleBin([]);
+    return;
+  }
+  const result = await call('list_deleted_work_items', projectId);
+  if (state.projectId !== projectId) return;
+  state.recycleItems = result.ok ? result.items || [] : [];
+  renderRecycleBin(state.recycleItems);
+}
+
+function renderRecycleBin(items) {
+  if (!el.recycleList) return;
+  el.recycleEmpty.hidden = items.length > 0;
+  el.recycleList.replaceChildren(
+    ...items.map((item) => {
+      const row = document.createElement('div');
+      row.className = 'recycle-row';
+      row.dataset.id = item.id;
+      const info = document.createElement('div');
+      info.className = 'recycle-row__info';
+      const title = document.createElement('span');
+      title.className = 'recycle-row__title';
+      title.textContent = `${item.ref} ${item.title}`;
+      const meta = document.createElement('span');
+      meta.className = 'recycle-row__meta';
+      meta.textContent = `${item.type_name} · 删除于 ${item.deleted_at || '—'}`;
+      info.append(title, meta);
+      const actions = document.createElement('div');
+      actions.className = 'recycle-row__actions';
+      const restore = document.createElement('button');
+      restore.type = 'button';
+      restore.className = 'button button--tiny button--ghost';
+      restore.dataset.action = 'restore';
+      restore.dataset.id = item.id;
+      restore.textContent = '恢复';
+      const purge = document.createElement('button');
+      purge.type = 'button';
+      purge.className = 'button button--tiny button--danger-text';
+      purge.dataset.action = 'purge';
+      purge.dataset.id = item.id;
+      purge.textContent = '彻底删除';
+      actions.append(restore, purge);
+      row.append(info, actions);
+      return row;
+    }),
+  );
+}
+
+async function restoreRecycledItem(itemId) {
+  const result = await call('restore_work_item', itemId);
+  if (!result.ok) {
+    toast(result.error || '恢复失败', 'error');
+    return;
+  }
+  toast(`已恢复 ${result.item.ref}`);
+  await loadProjects();
+  await refreshRecycleBin();
+}
+
+async function purgeRecycledItem(itemId) {
+  const item = (state.recycleItems || []).find((entry) => entry.id === itemId);
+  const label = item ? `${item.ref} ${item.title}` : '这条工单';
+  const confirmed = await confirmDialog({
+    title: '彻底删除工单？',
+    message: `「${label}」会被永久删除，无法恢复。`,
+    okLabel: '彻底删除',
+  });
+  if (!confirmed) return;
+  const result = await call('purge_work_item', itemId);
+  if (!result.ok) {
+    toast(result.error || '彻底删除失败', 'error');
+    return;
+  }
+  toast('已彻底删除');
+  await loadProjects();
+  await refreshRecycleBin();
 }
 
 async function saveConfigBasic(event) {
@@ -4644,6 +4737,14 @@ async function toggleArchive() {
   const project = currentProject();
   if (!project) return;
   const next = project.status === 'archived' ? 'active' : 'archived';
+  if (next === 'archived') {
+    const confirmed = await confirmDialog({
+      title: `归档项目「${project.name}」？`,
+      message: '归档后项目会收进「已归档」，可以随时在设置页里恢复。',
+      okLabel: '归档',
+    });
+    if (!confirmed) return;
+  }
   const result = await call('save_project', { id: project.id, status: next });
   if (!result.ok) {
     toast(result.error || '状态没有改成', 'error');
@@ -4787,8 +4888,8 @@ async function askDeleteItem(itemId) {
   const name = typeName(item.type);
   const confirmed = await confirmDialog({
     title: `删除${name} ${item.ref}？`,
-    message: `「${item.title}」会被删掉，之后无法恢复。`,
-    okLabel: '删除',
+    message: `「${item.title}」会被移到本项目的回收站，可以在「配置 → 回收站」里恢复。`,
+    okLabel: '移入回收站',
   });
   if (!confirmed) return false;
   const index = state.items.findIndex((entry) => entry.id === itemId);
@@ -4804,7 +4905,7 @@ async function askDeleteItem(itemId) {
   }
   await loadProjects();
   await reloadAndRender();
-  toast(`已删除${name} ${item.ref}`);
+  toast(`已移入回收站 ${item.ref}`);
   return true;
 }
 
@@ -5372,21 +5473,7 @@ function bind() {
 
   el.openSettings.addEventListener('click', () => openSettingsPage());
   el.settingsBack.addEventListener('click', () => closeSettingsPage());
-  el.viewTabs.addEventListener('click', (event) => {
-    const tab = event.target.closest('[role="tab"]');
-    if (tab) guard(setView)(tab.dataset.view);
-  });
-  el.viewTabs.addEventListener('keydown', (event) => {
-    if (event.key !== 'ArrowRight' && event.key !== 'ArrowLeft') return;
-    event.preventDefault();
-    const views = ['project', 'overview'];
-    const current = state.view === 'overview' ? 'overview' : 'project';
-    const step = event.key === 'ArrowRight' ? 1 : -1;
-    const next = views[(views.indexOf(current) + step + views.length) % views.length];
-    guard(setView)(next);
-    const tab = el.viewTabs.querySelector(`[data-view="${next}"]`);
-    if (tab) tab.focus();
-  });
+  el.openOverview.addEventListener('click', () => guard(setView)('overview'));
   el.overviewViews.addEventListener('click', (event) => {
     const button = event.target.closest('[data-overview-view]');
     if (!button) return;
@@ -5893,10 +5980,25 @@ function bind() {
 
   // 列表
   el.itemRows.addEventListener('click', (event) => {
+    const more = event.target.closest('.item__more');
+    if (more) {
+      event.stopPropagation();
+      const row = more.closest('tr[data-id]');
+      const item = row ? state.items.find((entry) => String(entry.id) === row.dataset.id) : null;
+      if (!item) return;
+      if (!el.menu.hidden && menuAnchor === more) {
+        closeMenu();
+        return;
+      }
+      const entries = toolbarMoreItems(item);
+      if (entries.length) openMenu(more, entries);
+      return;
+    }
     const row = event.target.closest('tr[data-id]');
     if (row) selectItem(row.dataset.id);
   });
   el.itemRows.addEventListener('dblclick', (event) => {
+    if (event.target.closest('.item__more')) return;
     const row = event.target.closest('tr[data-id]');
     if (row) openItemDialog(row.dataset.id);
   });
@@ -6004,21 +6106,19 @@ function bind() {
       })),
     );
   });
-  el.toolbarMore.addEventListener('click', () => {
-    const item = currentItem();
-    if (!item) return;
-    if (!el.menu.hidden && menuAnchor === el.toolbarMore) {
-      closeMenu();
-      return;
-    }
-    const entries = toolbarMoreItems(item);
-    if (entries.length) openMenu(el.toolbarMore, entries);
-  });
+
 
   // 项目配置页
   el.configBasicForm.addEventListener('submit', guard(saveConfigBasic));
   el.configStatusForm.addEventListener('submit', guard(addConfigStatus));
   el.configStatuses.addEventListener('click', guard(handleConfigStatusClick));
+  el.recycleList.addEventListener('click', (event) => {
+    const button = event.target.closest('[data-action]');
+    if (!button) return;
+    const itemId = button.dataset.id;
+    if (button.dataset.action === 'restore') guard(restoreRecycledItem)(itemId);
+    else if (button.dataset.action === 'purge') guard(purgeRecycledItem)(itemId);
+  });
 
   // 项目对话框
   el.projectForm.addEventListener(
@@ -6314,6 +6414,7 @@ window.harness = {
     })),
     selectedId: state.selectedId,
     selectedRef: currentItem() ? currentItem().ref : null,
+    recycleRefs: (state.recycleItems || []).map((item) => item.ref),
     todoistHasToken: state.todoist.hasToken,
     todoistLinks: Object.keys(state.todoist.links),
     todoistProjects: state.todoist.projects.map((project) => project.name),
@@ -6438,8 +6539,7 @@ window.harness = {
     detailPlanning: el.detailPlanning ? el.detailPlanning.textContent : null,
     activityExpanded: state.ui.activityExpanded,
     runsExpanded: state.ui.runsExpanded,
-    toolbarMoreHidden: el.toolbarMore.hidden,
-    toolbarMoreLabels: !el.menu.hidden && menuAnchor === el.toolbarMore
+    menuLabels: !el.menu.hidden
       ? Array.from(el.menu.querySelectorAll('[role="menuitem"]')).map((button) => button.textContent.trim())
       : [],
     boardStatuses: state.itemView === 'board'
@@ -6472,9 +6572,7 @@ window.harness = {
     overviewProjects: state.overviewProjects.map((project) => project.name),
     overviewView: state.overviewView,
     overviewStatus: state.overviewStatus,
-    viewTab: (el.viewTabs.querySelector('[role="tab"][aria-selected="true"]') || {}).dataset
-      ? el.viewTabs.querySelector('[role="tab"][aria-selected="true"]').dataset.view
-      : null,
+    viewTab: state.page === 'settings' ? null : state.view,
   }),
   selectItemByRef(refKey) {
     const item = findItem(refKey);

@@ -879,6 +879,24 @@ class Api:
         self._store.delete_work_item(item_id)
         return {}
 
+    @_endpoint()
+    def list_deleted_work_items(self, project_id: str) -> Dict[str, Any]:
+        """项目回收站里的工单（已软删除），按删除时间倒序。"""
+        items = self._store.list_deleted_work_items(project_id)
+        return {"items": [_item_json(item) for item in items]}
+
+    @_endpoint()
+    def restore_work_item(self, item_id: str) -> Dict[str, Any]:
+        """把回收站里的工单恢复到工单列表。"""
+        item = self._store.restore_work_item(item_id)
+        return {"item": _item_json(item)}
+
+    @_endpoint()
+    def purge_work_item(self, item_id: str) -> Dict[str, Any]:
+        """彻底删除一条工单（不可恢复）。"""
+        self._store.purge_work_item(item_id)
+        return {}
+
     # ── 测试用例 ────────────────────────────────────────────
 
     @_endpoint()
