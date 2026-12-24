@@ -32,6 +32,9 @@ CODING_TOOLS: tuple = (
         "executable": "opencode",
         "prompt_args": ("--prompt", "{prompt}"),
         "interactive": True,
+        # opencode 的 TUI 把 --prompt 里的换行当成回车，只会把第一行当首条消息发出去，
+        # 所以展开提示词前要先把多行压成一行，整段作为一条消息交过去。
+        "join_prompt_lines": True,
         "hint": "opencode 交互式终端：带首条提示词进入会话，可继续对话与确认。",
     },
     {
@@ -171,6 +174,17 @@ def _build_argv(exe: str, args: Sequence[str], prompt: str) -> List[str]:
     return [exe, *expanded]
 
 
+def _expand_prompt(tool: Dict[str, object], prompt: str) -> str:
+    """按工具要求处理提示词。
+
+    有的 TUI（如 opencode）把命令行参数里的换行当成回车，只会把第一行当首条消息发出去，
+    后面几行丢失。给这类工具标了 join_prompt_lines，这里就把多行折叠成一行再交给它。
+    """
+    if tool.get("join_prompt_lines"):
+        return " ".join(prompt.split())
+    return prompt
+
+
 def resolve(
     tool_key: str,
     prompt: str,
@@ -191,7 +205,7 @@ def resolve(
             "error": f"没有检测到 {tool['name']}，请先安装它并确认在 PATH 里",
             "kind": "not_found",
         }
-    argv = _build_argv(exe, tool["prompt_args"], text)  # type: ignore[arg-type]
+    argv = _build_argv(exe, tool["prompt_args"], _expand_prompt(tool, text))  # type: ignore[arg-type]
     return {"ok": True, "tool": tool, "exe": exe, "argv": argv}
 
 

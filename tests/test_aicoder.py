@@ -109,6 +109,30 @@ class LaunchTestCase(unittest.TestCase):
         aicoder.launch("aider", str(self.root), "修复分页", which=lambda n: "aider", popen=popen)
         self.assertEqual(captured["args"], ["--message", "修复分页"])
 
+    def test_opencode_multiline_prompt_is_collapsed_to_one_line(self):
+        # opencode 的 TUI 把换行当回车、只发第一行，所以多行提示词必须先压成一行
+        captured = {}
+
+        def popen(exe, args, cwd):
+            captured["args"] = list(args)
+
+        prompt = "请按下面完成开发：\n工单：REQ-001 登录\n\n验收标准：\n能进入首页"
+        aicoder.launch("opencode", str(self.root), prompt, which=lambda n: "opencode", popen=popen)
+        expected = "请按下面完成开发： 工单：REQ-001 登录 验收标准： 能进入首页"
+        self.assertEqual(captured["args"], ["--prompt", expected])
+        self.assertNotIn("\n", captured["args"][1])
+
+    def test_aider_keeps_multiline_prompt(self):
+        # 没标 join_prompt_lines 的工具（aider 的 --message 一次性执行）保留原始换行
+        captured = {}
+
+        def popen(exe, args, cwd):
+            captured["args"] = list(args)
+
+        prompt = "第一行\n第二行"
+        aicoder.launch("aider", str(self.root), prompt, which=lambda n: "aider", popen=popen)
+        self.assertEqual(captured["args"], ["--message", "第一行\n第二行"])
+
     def test_unknown_tool_is_rejected(self):
         result = aicoder.launch("nope", str(self.root), "x", which=lambda n: "nope", popen=lambda *a: None)
         self.assertFalse(result["ok"])
