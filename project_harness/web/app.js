@@ -4021,18 +4021,24 @@ function renderConfigStatuses() {
       labelInput.dataset.statusLabel = entry.key;
       labelInput.setAttribute('aria-label', '状态名称');
 
-      const roleSelect = document.createElement('select');
-      roleSelect.className = 'field__input field__input--sm config-status__role';
-      roleSelect.dataset.statusRole = entry.key;
-      roleSelect.setAttribute('aria-label', '状态类别');
+      // 内置状态的类别固定不可改，这里禁用下拉并用样式渲染成只读文字（见 CSS），
+      // 避免被当成可选项；自定义状态则用这个下拉选择它归属的业务类别。
+      const roleControl = document.createElement('select');
+      roleControl.className = 'field__input field__input--sm config-status__role';
+      roleControl.dataset.statusRole = entry.key;
+      roleControl.setAttribute('aria-label', '状态类别');
       STATUS_ROLES.forEach((role) => {
         const option = document.createElement('option');
         option.value = role;
         option.textContent = DEFAULT_STATUS_LABELS[role] || role;
         option.selected = role === entry.role;
-        roleSelect.append(option);
+        roleControl.append(option);
       });
-      roleSelect.disabled = Boolean(entry.builtin);
+      if (entry.builtin) {
+        roleControl.disabled = true;
+        roleControl.classList.add('config-status__role--static');
+        roleControl.title = '内置状态的类别固定，不能修改';
+      }
 
       const kind = document.createElement('span');
       kind.className = 'config-status__kind';
@@ -4052,7 +4058,7 @@ function renderConfigStatuses() {
       row.append(
         dot,
         labelInput,
-        roleSelect,
+        roleControl,
         kind,
         makeButton('up', '上移', index === 0),
         makeButton('down', '下移', index === statuses.length - 1),

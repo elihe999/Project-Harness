@@ -3715,6 +3715,17 @@ tr[data-tested='false'] .time {
   width: 120px;
 }
 
+/* 内置状态类别：禁用下拉，渲染成只读文字（去掉边框、背景与下拉箭头） */
+.config-status__role--static:disabled {
+  appearance: none;
+  -webkit-appearance: none;
+  border-color: transparent;
+  background: transparent;
+  color: var(--fg-2);
+  opacity: 1;
+  cursor: default;
+}
+
 .config-status__kind {
   min-width: 48px;
   color: var(--fg-2);
@@ -3730,4 +3741,8 @@ tr[data-tested='false'] .time {
 
 .config-status-add .field__input {
   width: 150px;
+}
+.config-status-add__sep {
+  color: var(--fg-2);
+  font-size: var(--text-xs);
 }

@@ -488,6 +488,7 @@ window.runScenarios = async function () {
     await until(() => $('.project[aria-current="true"] .project__name').textContent === '博客系统', '选中已归档的项目');
     expect(shown('#project-status') && text('#project-status') === '已归档', '已归档的项目应挂状态标签');
     expect(text('#archive-project') === '恢复', '归档后按钮应变成“恢复”');
+    await until(() => state().refs.join() === 'REQ-002,REQ-001', '已归档项目的工单应重新加载');
     expect(state().refs.join() === 'REQ-002,REQ-001', '归档不影响工单');
     click('#archive-project');
     await until(() => project('博客系统')[2] === 'active', '取消归档');
