@@ -101,10 +101,13 @@ class WebApp:
     def _static(self, start_response, path: str) -> list:
         target = self._static_dir / ("index.html" if path in ("", "/") else path.lstrip("/"))
         try:
-            inside = target.resolve().parent == self._static_dir.resolve()
-        except OSError:
+            resolved = target.resolve()
+            resolved.relative_to(self._static_dir.resolve())  # 允许子目录（如 vendor/），但必须仍在 web/ 内
+            inside = resolved.is_file()
+            target = resolved
+        except (OSError, ValueError):
             inside = False
-        if not inside or not target.is_file():
+        if not inside:
             return self._send(start_response, "404 Not Found", "找不到这个文件。")
         body = target.read_bytes()
         if target.suffix == ".html":

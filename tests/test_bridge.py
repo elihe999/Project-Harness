@@ -37,6 +37,7 @@ PUBLIC_METHODS = {
     "list_item_links", "save_item_link", "delete_item_link", "list_activities",
     "scan_code_tests", "run_code_tests", "detect_runners", "check_environment",
     "list_coding_tools", "coding_prompt", "start_vibe_coding",
+    "start_terminal", "read_terminal", "write_terminal", "resize_terminal", "close_terminal",
     "todoist_status", "todoist_projects", "push_to_todoist",
     "zentao_status", "zentao_save_config", "zentao_clear_config", "zentao_projects",
     "zentao_stories", "zentao_tests", "zentao_object_detail", "zentao_create_item",

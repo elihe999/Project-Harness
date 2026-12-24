@@ -30,9 +30,9 @@ CODING_TOOLS: tuple = (
         "key": "opencode",
         "name": "opencode",
         "executable": "opencode",
-        "prompt_args": ("run", "{prompt}"),
-        "interactive": False,
-        "hint": "opencode 命令行编程智能体，run 子命令直接按提示词执行开发。",
+        "prompt_args": ("--prompt", "{prompt}"),
+        "interactive": True,
+        "hint": "opencode 交互式终端：带首条提示词进入会话，可继续对话与确认。",
     },
     {
         "key": "claude",
@@ -171,6 +171,30 @@ def _build_argv(exe: str, args: Sequence[str], prompt: str) -> List[str]:
     return [exe, *expanded]
 
 
+def resolve(
+    tool_key: str,
+    prompt: str,
+    which: Optional[Callable[[str], Optional[str]]] = None,
+) -> Dict[str, object]:
+    """校验工具与提示词，返回可直接启动的 exe + argv（不检查项目目录）。"""
+    tool = find_tool(tool_key)
+    if tool is None:
+        return {"ok": False, "error": "未知的 AI 开发工具", "kind": "validation"}
+    text = _clean(prompt)
+    if not text:
+        return {"ok": False, "error": "提示词是空的，没法启动", "kind": "validation"}
+    finder = which or shutil.which
+    exe = finder(str(tool["executable"]))
+    if not exe:
+        return {
+            "ok": False,
+            "error": f"没有检测到 {tool['name']}，请先安装它并确认在 PATH 里",
+            "kind": "not_found",
+        }
+    argv = _build_argv(exe, tool["prompt_args"], text)  # type: ignore[arg-type]
+    return {"ok": True, "tool": tool, "exe": exe, "argv": argv}
+
+
 def _popen(exe: str, args: Sequence[str], cwd: Path) -> None:
     """在新终端窗口里启动工具。
 
@@ -195,34 +219,21 @@ def launch(
     which: Optional[Callable[[str], Optional[str]]] = None,
     popen: Optional[Callable[[str, Sequence[str], Path], None]] = None,
 ) -> Dict[str, object]:
-    """在项目目录里启动选中的工具并带上提示词。
+    """在项目目录里启动选中的工具并带上提示词（外部终端窗口）。
 
     失败一律用 {ok: False, error, kind} 表达，不抛异常；调用方（bridge）原样回给前端。
     """
-    tool = find_tool(tool_key)
-    if tool is None:
-        return {"ok": False, "error": "未知的 AI 开发工具", "kind": "validation"}
     path = _clean(project_path)
     root = Path(path).expanduser()
     if not path or not root.is_dir():
         return {"ok": False, "error": "项目目录不存在，去项目设置里改一下路径", "kind": "info"}
-    text = _clean(prompt)
-    if not text:
-        return {"ok": False, "error": "提示词是空的，没法启动", "kind": "validation"}
-
-    finder = which or shutil.which
-    exe = finder(str(tool["executable"]))
-    if not exe:
-        return {
-            "ok": False,
-            "error": f"没有检测到 {tool['name']}，请先安装它并确认在 PATH 里",
-            "kind": "not_found",
-        }
-
-    argv = _build_argv(exe, tool["prompt_args"], text)  # type: ignore[arg-type]
+    resolved = resolve(tool_key, prompt, which=which)
+    if not resolved["ok"]:
+        return resolved
+    argv = resolved["argv"]
     runner = popen or _popen
     try:
-        runner(argv[0], argv[1:], root)
+        runner(argv[0], argv[1:], root)  # type: ignore[index]
     except OSError as exc:
         return {"ok": False, "error": f"启动失败：{exc}", "kind": "io"}
-    return {"ok": True, "tool": tool_key, "command": exe, "cwd": str(root)}
+    return {"ok": True, "tool": tool_key, "command": resolved["exe"], "cwd": str(root)}

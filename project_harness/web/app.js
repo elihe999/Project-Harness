@@ -139,6 +139,9 @@ const state = {
   recycleItems: [], // 当前项目回收站里的工单（软删除）
   vibeItemId: null, // 「自动 vibe coding」对话框当前针对的工单
   vibeTools: [], // 检测到的 AI 开发工具（含是否安装）
+  termSessionId: null, // 内嵌终端会话 id
+  termTerminal: null, // xterm.js 实例
+  termPollTimer: null, // 轮询输出用的定时器
   files: [], // 项目资料（本机路径引用 + 虚拟路径）
   fileKeyword: '',
   fileSelectedId: null, // 资料详情右栏当前选中的资料 id
@@ -580,6 +583,10 @@ const el = {
   vibeError: $('vibe-error'),
   vibeContext: $('vibe-context'),
   vibeStart: $('vibe-start'),
+  terminalDialog: $('terminal-dialog'),
+  terminalHost: $('terminal-host'),
+  terminalContext: $('terminal-context'),
+  terminalStatus: $('terminal-status'),
   planningDialog: $('planning-dialog'),
   planningForm: $('planning-form'),
   planningIteration: $('planning-iteration'),
@@ -2831,16 +2838,131 @@ async function startVibeCoding(event) {
     return;
   }
   const prompt = el.vibePrompt.value.trim();
+  const toolName = (state.vibeTools.find((tool) => tool.key === toolKey) || {}).name || toolKey;
   const result = await busy(el.vibeStart, '启动中…', () =>
-    call('start_vibe_coding', itemId, toolKey, prompt),
+    call('start_terminal', itemId, toolKey, prompt, 120, 30),
   );
-  if (!result.ok) {
-    showVibeError(result.error || '启动失败');
+  if (result.ok) {
+    closeDialog(el.vibeDialog);
+    openTerminal(result.session_id, result.title || '', toolName);
     return;
   }
-  const toolName = (state.vibeTools.find((tool) => tool.key === toolKey) || {}).name || toolKey;
-  closeDialog(el.vibeDialog);
-  toast(`已在 ${toolName} 里开始开发`);
+  if (result.kind === 'unsupported') {
+    // 本机没有内嵌终端能力时退回“外部终端窗口”启动
+    const ext = await call('start_vibe_coding', itemId, toolKey, prompt);
+    if (!ext.ok) {
+      showVibeError(ext.error || '启动失败');
+      return;
+    }
+    closeDialog(el.vibeDialog);
+    toast(`已在外部终端里用 ${toolName} 启动开发`);
+    return;
+  }
+  showVibeError(result.error || '启动失败');
+}
+
+// ── 内嵌终端（ConPTY + xterm.js） ─────────────────────────
+
+function measureTerminal() {
+  const host = el.terminalHost;
+  const width = (host && host.clientWidth) || 800;
+  const height = (host && host.clientHeight) || 400;
+  const cols = Math.max(20, Math.floor((width - 16) / 8));
+  const rows = Math.max(6, Math.floor((height - 16) / 17));
+  return { cols, rows };
+}
+
+function openTerminal(sessionId, title, toolName) {
+  state.termSessionId = sessionId;
+  el.terminalContext.textContent = [title, toolName].filter(Boolean).join(' · ');
+  el.terminalStatus.textContent = '运行中…';
+  openDialog(el.terminalDialog);
+  stopTerminalPolling();
+  if (state.termTerminal) {
+    try {
+      state.termTerminal.dispose();
+    } catch (error) {
+      /* 已经销毁也无所谓 */
+    }
+    state.termTerminal = null;
+  }
+  el.terminalHost.replaceChildren();
+  if (!window.Terminal) {
+    el.terminalStatus.textContent = '终端组件没有加载出来';
+    return;
+  }
+  const term = new window.Terminal({
+    fontFamily: 'Consolas, "Courier New", monospace',
+    fontSize: 13,
+    cursorBlink: true,
+    theme: { background: '#1e1e1e' },
+  });
+  term.open(el.terminalHost);
+  state.termTerminal = term;
+  const { cols, rows } = measureTerminal();
+  try {
+    term.resize(cols, rows);
+  } catch (error) {
+    /* 忽略尺寸计算的抖动 */
+  }
+  call('resize_terminal', sessionId, cols, rows);
+  term.onData((data) => {
+    call('write_terminal', sessionId, data);
+  });
+  pollTerminal(sessionId);
+  term.focus();
+}
+
+function pollTerminal(sessionId) {
+  state.termPollTimer = setTimeout(async () => {
+    if (state.termSessionId !== sessionId) return;
+    const result = await call('read_terminal', sessionId);
+    if (state.termSessionId !== sessionId) return;
+    if (!result.ok) {
+      el.terminalStatus.textContent = '终端已结束';
+      return;
+    }
+    if (result.data && state.termTerminal) state.termTerminal.write(result.data);
+    if (result.alive) {
+      pollTerminal(sessionId);
+      return;
+    }
+    el.terminalStatus.textContent = '进程已结束';
+  }, 40);
+}
+
+function stopTerminalPolling() {
+  if (state.termPollTimer) {
+    clearTimeout(state.termPollTimer);
+    state.termPollTimer = null;
+  }
+}
+
+function closeTerminalSession() {
+  stopTerminalPolling();
+  const sessionId = state.termSessionId;
+  state.termSessionId = null;
+  if (sessionId) call('close_terminal', sessionId);
+  if (state.termTerminal) {
+    try {
+      state.termTerminal.dispose();
+    } catch (error) {
+      /* 忽略 */
+    }
+    state.termTerminal = null;
+  }
+  el.terminalHost.replaceChildren();
+}
+
+function resizeTerminal() {
+  if (!el.terminalDialog.open || !state.termTerminal) return;
+  const { cols, rows } = measureTerminal();
+  try {
+    state.termTerminal.resize(cols, rows);
+  } catch (error) {
+    /* 忽略 */
+  }
+  if (state.termSessionId) call('resize_terminal', state.termSessionId, cols, rows);
 }
 
 async function openPlanningDialog() {
@@ -6161,6 +6283,8 @@ function bind() {
   el.editPlanning.addEventListener('click', guard(openPlanningDialog));
   el.planningForm.addEventListener('submit', guard(savePlanning));
   el.vibeForm.addEventListener('submit', guard(startVibeCoding));
+  el.terminalDialog.addEventListener('close', closeTerminalSession);
+  window.addEventListener('resize', resizeTerminal);
   el.addLink.addEventListener('click', guard(openLinkDialog));
   el.linkForm.addEventListener('submit', guard(saveLink));
   el.manageIterations.addEventListener('click', guard(openIterationDialog));

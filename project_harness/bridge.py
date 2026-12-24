@@ -21,14 +21,16 @@ import inspect
 import os
 import subprocess
 import sys
+import threading
 import time
+import uuid
 from dataclasses import asdict
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Dict, Optional
 from urllib.parse import urlparse
 
-from . import __version__, aicoder, codetests, environment, export, secrets, todoist, zentao
+from . import __version__, aicoder, codetests, environment, export, secrets, terminal, todoist, zentao
 from .models import (
     ITERATION_KIND_LABELS,
     LINK_RELATION_LABELS,
@@ -297,6 +299,9 @@ class Api:
         self._dialogs = None  # attach_dialogs() 注入；浏览器模式下没有原生对话框
         # 最近一次代码扫描的结果，按项目 id 记着：运行时靠它拿「这个源文件对应哪些测试文件」
         self._code_scan: Dict[str, Dict[str, Any]] = {}
+        # 内嵌终端会话：会话 id -> TermSession；后台线程读伪终端，前端轮询取增量
+        self._terminals: Dict[str, "terminal.TermSession"] = {}
+        self._terminal_lock = threading.RLock()
 
     def _attach_dialogs(self, dialogs) -> None:
         self._dialogs = dialogs
@@ -1268,6 +1273,85 @@ class Api:
         project, item = self._pair(item_id)
         text = (prompt or "").strip() or aicoder.build_prompt(item)
         return aicoder.launch(tool_key, project.path or "", text)
+
+    # ── 内嵌终端（ConPTY + xterm.js） ──────────────────────
+
+    def _term(self, session_id: str) -> Optional["terminal.TermSession"]:
+        with self._terminal_lock:
+            return self._terminals.get(session_id)
+
+    @_endpoint()
+    def start_terminal(
+        self, item_id: str, tool_key: str, prompt: str = "", cols: int = 120, rows: int = 30
+    ) -> Dict[str, Any]:
+        """在项目目录的伪终端里启动工具，返回会话 id 供前端 xterm.js 显示与输入。"""
+        project, item = self._pair(item_id)
+        path = (project.path or "").strip()
+        if not path:
+            return _fail("这个项目还没有设置项目路径，点「编辑」补上。", kind="info")
+        if not Path(path).expanduser().is_dir():
+            return _fail(f"找不到项目目录：{path}", kind="info")
+        if not terminal.available():
+            return _fail("当前环境不支持内嵌终端（需要 Windows 10+ 与 pywinpty）", kind="unsupported")
+        text = (prompt or "").strip() or aicoder.build_prompt(item)
+        resolved = aicoder.resolve(tool_key, text)
+        if not resolved["ok"]:
+            return resolved
+        try:
+            cols_i, rows_i = int(cols) or 120, int(rows) or 30
+        except (TypeError, ValueError):
+            cols_i, rows_i = 120, 30
+        try:
+            session = terminal.spawn(resolved["argv"], Path(path).expanduser(), cols=cols_i, rows=rows_i)
+        except terminal.TerminalError as exc:
+            return _fail(str(exc), kind="unsupported")
+        session_id = uuid.uuid4().hex
+        with self._terminal_lock:
+            self._terminals[session_id] = session
+        return {
+            "ok": True,
+            "session_id": session_id,
+            "title": f"{item.ref} {item.title}",
+            "tool": resolved["tool"]["name"],
+        }
+
+    @_endpoint()
+    def read_terminal(self, session_id: str) -> Dict[str, Any]:
+        """取走会话累计的终端输出，并告知是否还活着（前端轮询调用）。"""
+        session = self._term(session_id)
+        if session is None:
+            return _fail("终端会话已结束", kind="not_found")
+        data, alive = session.drain()
+        return {"ok": True, "data": data, "alive": alive}
+
+    @_endpoint()
+    def write_terminal(self, session_id: str, data: str = "") -> Dict[str, Any]:
+        """把前端键盘输入写进伪终端。"""
+        session = self._term(session_id)
+        if session is None:
+            return _fail("终端会话已结束", kind="not_found")
+        if isinstance(data, str) and data:
+            session.write(data)
+        return {"ok": True}
+
+    @_endpoint()
+    def resize_terminal(self, session_id: str, cols: int = 120, rows: int = 30) -> Dict[str, Any]:
+        session = self._term(session_id)
+        if session is None:
+            return _fail("终端会话已结束", kind="not_found")
+        try:
+            session.resize(int(cols), int(rows))
+        except (TypeError, ValueError):
+            pass
+        return {"ok": True}
+
+    @_endpoint()
+    def close_terminal(self, session_id: str) -> Dict[str, Any]:
+        with self._terminal_lock:
+            session = self._terminals.pop(session_id, None)
+        if session is not None:
+            session.close()
+        return {"ok": True}
 
     # ── Todoist ────────────────────────────────────────────
 

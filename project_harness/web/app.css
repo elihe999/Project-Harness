@@ -2657,6 +2657,21 @@ tr[data-role="cancelled"] .item__text {
   width: min(720px, calc(100vw - 48px));
 }
 
+/* 内嵌终端：对话框加宽，终端区域占大半屏 */
+.dialog--terminal {
+  width: min(1000px, calc(100vw - 48px));
+}
+
+.terminal-host {
+  height: min(60vh, 520px);
+  min-height: 320px;
+  margin: 0 var(--space-20);
+  padding: var(--space-8);
+  overflow: hidden;
+  border-radius: var(--radius-md);
+  background: #1e1e1e;
+}
+
 /* ── 代码测试：没测试的文件行、用例清单、运行结果 ─────────── */
 
 tr[data-tested='false'] .item__text,

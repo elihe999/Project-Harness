@@ -97,7 +97,8 @@ class LaunchTestCase(unittest.TestCase):
         )
         self.assertTrue(result["ok"])
         self.assertEqual(captured["cwd"], self.root)
-        self.assertEqual(captured["args"], ["run", "做个登录页"])
+        # opencode 用 --prompt 进入交互式 TUI（不再用一次性的 run 子命令）
+        self.assertEqual(captured["args"], ["--prompt", "做个登录页"])
 
     def test_aider_uses_message_flag(self):
         captured = {}
