@@ -2662,14 +2662,63 @@ tr[data-role="cancelled"] .item__text {
   width: min(1000px, calc(100vw - 48px));
 }
 
-.terminal-host {
+.terminal-body {
+  display: flex;
+  gap: var(--space-12);
   height: min(60vh, 520px);
   min-height: 320px;
   margin: 0 var(--space-20);
+}
+
+.terminal-host {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
   padding: var(--space-8);
   overflow: hidden;
   border-radius: var(--radius-md);
   background: #1e1e1e;
+}
+
+/* 顶部工单条：标题 · 工具 + 状态 pill */
+.terminal-topbar {
+  display: flex;
+  align-items: center;
+  gap: var(--space-8);
+  justify-content: space-between;
+}
+
+.terminal-topbar__status {
+  flex: none;
+}
+
+/* 侧边工单面板：随时改状态 / 提缺陷 */
+.terminal-side {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-12);
+  width: 240px;
+  min-height: 0;
+  padding: var(--space-8) 0;
+  overflow-y: auto;
+}
+
+.terminal-side__section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-8);
+}
+
+.terminal-side__label {
+  font-size: var(--text-sm);
+  color: var(--fg-2);
+}
+
+.terminal-side__result {
+  margin: 0;
+  font-size: var(--text-sm);
+  color: var(--ok);
 }
 
 /* 设置页 · 终端外观：实时预览 + 配色网格 */

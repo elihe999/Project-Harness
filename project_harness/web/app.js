@@ -142,6 +142,7 @@ const state = {
   termSessionId: null, // 内嵌终端会话 id
   termTerminal: null, // xterm.js 实例
   termPollTimer: null, // 轮询输出用的定时器
+  terminalItemId: null, // 内嵌终端当前对应的工单 id（回填面板用）
   files: [], // 项目资料（本机路径引用 + 虚拟路径）
   fileKeyword: '',
   fileSelectedId: null, // 资料详情右栏当前选中的资料 id
@@ -598,6 +599,13 @@ const el = {
   terminalHost: $('terminal-host'),
   terminalContext: $('terminal-context'),
   terminalStatus: $('terminal-status'),
+  terminalItemStatus: $('terminal-item-status'),
+  terminalStatusSelect: $('terminal-status-select'),
+  terminalSide: $('terminal-side'),
+  terminalBugTitle: $('terminal-bug-title'),
+  terminalBugDesc: $('terminal-bug-desc'),
+  terminalBugSubmit: $('terminal-bug-submit'),
+  terminalBugResult: $('terminal-bug-result'),
   planningDialog: $('planning-dialog'),
   planningForm: $('planning-form'),
   planningIteration: $('planning-iteration'),
@@ -3072,7 +3080,7 @@ async function startVibeCoding(event) {
   );
   if (result.ok) {
     closeDialog(el.vibeDialog);
-    openTerminal(result.session_id, result.title || '', toolName);
+    openTerminal(result.session_id, result.title || '', toolName, itemId);
     return;
   }
   if (result.kind === 'unsupported') {
@@ -3100,10 +3108,16 @@ function measureTerminal() {
   return { cols, rows };
 }
 
-function openTerminal(sessionId, title, toolName) {
+function openTerminal(sessionId, title, toolName, itemId) {
   state.termSessionId = sessionId;
+  state.terminalItemId = itemId || null;
   el.terminalContext.textContent = [title, toolName].filter(Boolean).join(' · ');
   el.terminalStatus.textContent = '运行中…';
+  el.terminalBugTitle.value = '';
+  el.terminalBugDesc.value = '';
+  el.terminalBugResult.hidden = true;
+  el.terminalBugResult.textContent = '';
+  renderTerminalPanel();
   openDialog(el.terminalDialog);
   stopTerminalPolling();
   if (state.termTerminal) {
@@ -3192,6 +3206,77 @@ function resizeTerminal() {
     /* 忽略 */
   }
   if (state.termSessionId) call('resize_terminal', state.termSessionId, cols, rows);
+}
+
+/** 终端侧栏：显示当前工单状态 pill，并把工单的改状态 / 提缺陷回填到侧栏。 */
+function renderTerminalPanel() {
+  const item = state.terminalItemId ? findItem(state.terminalItemId) : null;
+  if (item) {
+    el.terminalItemStatus.innerHTML = String(
+      html`<span class="status" data-status="${item.status}" data-role="${statusRole(item.status)}"
+        >${icon(statusIcon(item.status))}${statusLabel(item.status)}</span
+      >`,
+    );
+    el.terminalItemStatus.hidden = false;
+  } else {
+    el.terminalItemStatus.textContent = '';
+    el.terminalItemStatus.hidden = true;
+  }
+  // 没有具体工单时不显示回填面板
+  el.terminalSide.hidden = !item;
+  if (!item) return;
+  el.terminalStatusSelect.replaceChildren(
+    ...(state.statuses || []).map(
+      (entry) => new Option(entry.label, entry.key, false, entry.key === item.status),
+    ),
+  );
+}
+
+/** 终端侧栏改状态：复用列表同一套逻辑（含完成前门禁），改完刷新 pill 与下拉。 */
+async function onTerminalStatusChange() {
+  const item = state.terminalItemId ? findItem(state.terminalItemId) : null;
+  if (!item) return;
+  const next = el.terminalStatusSelect.value;
+  if (!next || next === item.status) return;
+  await changeStatus(item.id, next);
+  renderTerminalPanel();
+}
+
+/** 终端侧栏提缺陷：在项目里建一条缺陷工单，并关联到当前工单。 */
+async function submitTerminalBug() {
+  const item = state.terminalItemId ? findItem(state.terminalItemId) : null;
+  if (!item) return;
+  const title = el.terminalBugTitle.value.trim();
+  if (!title) {
+    el.terminalBugTitle.focus();
+    toast('缺陷标题不能为空', 'error');
+    return;
+  }
+  const description = el.terminalBugDesc.value.trim();
+  const created = await busy(el.terminalBugSubmit, '提交中…', () =>
+    call('save_work_item', item.project_id, {
+      type: 'bug',
+      title,
+      description,
+      priority: 'medium',
+    }),
+  );
+  if (!created.ok) {
+    toast(created.error || '缺陷没有提成功', 'error');
+    return;
+  }
+  const bug = created.item;
+  const linked = await call('save_item_link', item.project_id, item.id, bug.id, 'relates');
+  el.terminalBugTitle.value = '';
+  el.terminalBugDesc.value = '';
+  el.terminalBugResult.hidden = false;
+  el.terminalBugResult.textContent = linked.ok
+    ? `已提缺陷 ${bug.ref}，并关联到 ${item.ref}`
+    : `已提缺陷 ${bug.ref}（关联到 ${item.ref} 失败，可在工单详情里手动关联）`;
+  toast(`已提缺陷 ${bug.ref}`);
+  await loadProjects();
+  await reloadAndRender();
+  renderTerminalPanel();
 }
 
 async function openPlanningDialog() {
@@ -6530,6 +6615,8 @@ function bind() {
   el.planningForm.addEventListener('submit', guard(savePlanning));
   el.vibeForm.addEventListener('submit', guard(startVibeCoding));
   el.terminalDialog.addEventListener('close', closeTerminalSession);
+  el.terminalStatusSelect.addEventListener('change', guard(onTerminalStatusChange));
+  el.terminalBugSubmit.addEventListener('click', guard(submitTerminalBug));
   window.addEventListener('resize', resizeTerminal);
   el.addLink.addEventListener('click', guard(openLinkDialog));
   el.linkForm.addEventListener('submit', guard(saveLink));

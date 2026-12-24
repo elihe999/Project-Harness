@@ -1466,8 +1466,26 @@
         <svg class="icon" aria-hidden="true"><use href="#i-close"></use></svg>
       </button>
     </header>
-    <p class="dialog__hint" id="terminal-context"></p>
-    <div class="terminal-host" id="terminal-host"></div>
+    <p class="dialog__hint terminal-topbar">
+      <span id="terminal-context"></span>
+      <span class="terminal-topbar__status" id="terminal-item-status" hidden></span>
+    </p>
+    <div class="terminal-body">
+      <div class="terminal-host" id="terminal-host"></div>
+      <aside class="terminal-side" id="terminal-side" hidden>
+        <div class="terminal-side__section">
+          <label class="terminal-side__label" for="terminal-status-select">工单状态</label>
+          <select class="field__input" id="terminal-status-select"></select>
+        </div>
+        <div class="terminal-side__section">
+          <span class="terminal-side__label">提缺陷</span>
+          <input class="field__input" id="terminal-bug-title" type="text" maxlength="200" autocomplete="off" placeholder="缺陷标题">
+          <textarea class="field__input field__input--area" id="terminal-bug-desc" rows="3" placeholder="复现步骤 / 现象（可留空）"></textarea>
+          <button type="button" class="button button--ghost" id="terminal-bug-submit">提一条缺陷并关联</button>
+          <p class="terminal-side__result" id="terminal-bug-result" hidden></p>
+        </div>
+      </aside>
+    </div>
     <footer class="dialog__actions">
       <span class="dialog__context" id="terminal-status"></span>
       <button type="button" class="button button--ghost" data-close>关闭</button>
