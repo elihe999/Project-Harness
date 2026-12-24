@@ -137,6 +137,8 @@ const state = {
   density: 'comfortable', // comfortable / compact：工单列表的行高
   section: 'items', // items / tests / files / config：工作区分成工单、测试、资料、配置四块
   recycleItems: [], // 当前项目回收站里的工单（软删除）
+  vibeItemId: null, // 「自动 vibe coding」对话框当前针对的工单
+  vibeTools: [], // 检测到的 AI 开发工具（含是否安装）
   files: [], // 项目资料（本机路径引用 + 虚拟路径）
   fileKeyword: '',
   fileSelectedId: null, // 资料详情右栏当前选中的资料 id
@@ -571,6 +573,13 @@ const el = {
   iterationStart: $('iteration-start'),
   iterationEnd: $('iteration-end'),
   iterationSubmit: $('iteration-submit'),
+  vibeDialog: $('vibe-dialog'),
+  vibeForm: $('vibe-form'),
+  vibeTools: $('vibe-tools'),
+  vibePrompt: $('vibe-prompt'),
+  vibeError: $('vibe-error'),
+  vibeContext: $('vibe-context'),
+  vibeStart: $('vibe-start'),
   planningDialog: $('planning-dialog'),
   planningForm: $('planning-form'),
   planningIteration: $('planning-iteration'),
@@ -2498,6 +2507,11 @@ function toolbarMoreItems(item) {
       onSelect: () => guard(pushTodoistItem)(item),
     });
   }
+  items.push({
+    label: '自动 vibe coding',
+    icon: 'i-spark',
+    onSelect: () => guard(openVibeDialog)(item.id),
+  });
   return items;
 }
 
@@ -2733,6 +2747,100 @@ async function deleteIteration(iterationId, name) {
   await openIterationDialog();
   await refreshPlanning();
   await reloadAndRender();
+}
+
+// ── 自动 vibe coding ──────────────────────────────────────
+
+/** 打开「自动 vibe coding」对话框：检测本机工具、预填提示词。 */
+async function openVibeDialog(itemId) {
+  const item = findItem(itemId) || currentItem();
+  if (!item) return;
+  state.vibeItemId = item.id;
+  el.vibeContext.textContent = `${item.ref} ${item.title}`;
+  el.vibePrompt.value = '';
+  showVibeError('');
+  const loading = document.createElement('li');
+  loading.className = 'pick-empty';
+  loading.textContent = '正在检测本机的 AI 开发工具…';
+  el.vibeTools.replaceChildren(loading);
+  openDialog(el.vibeDialog);
+  const [toolsResult, promptResult] = await Promise.all([
+    call('list_coding_tools'),
+    call('coding_prompt', item.id),
+  ]);
+  state.vibeTools = toolsResult.ok ? toolsResult.tools : [];
+  el.vibePrompt.value = promptResult.ok ? promptResult.prompt : '';
+  renderVibeTools(state.vibeTools);
+}
+
+function renderVibeTools(tools) {
+  const list = tools || [];
+  if (!list.length) {
+    const empty = document.createElement('li');
+    empty.className = 'pick-empty';
+    empty.textContent = '没有检测到可用的 AI 开发工具，先安装一个（如 opencode）再试。';
+    el.vibeTools.replaceChildren(empty);
+    return;
+  }
+  el.vibeTools.replaceChildren(
+    ...list.map((tool) => {
+      const li = document.createElement('li');
+      const label = document.createElement('label');
+      label.className = 'vibe-tool';
+      const radio = document.createElement('input');
+      radio.type = 'radio';
+      radio.name = 'vibe-tool';
+      radio.value = tool.key;
+      radio.disabled = !tool.installed;
+      const name = document.createElement('span');
+      name.className = 'vibe-tool__name';
+      name.textContent = tool.name;
+      const meta = document.createElement('span');
+      meta.className = 'pick-meta';
+      meta.textContent = tool.installed ? tool.version || tool.path || '已安装' : '未安装';
+      label.append(radio, name, meta);
+      li.append(label);
+      return li;
+    }),
+  );
+  const firstInstalled = list.find((tool) => tool.installed);
+  if (firstInstalled) {
+    const radio = el.vibeTools.querySelector(`input[value="${firstInstalled.key}"]`);
+    if (radio) radio.checked = true;
+  }
+}
+
+function selectedVibeTool() {
+  const radio = el.vibeTools.querySelector('input[name="vibe-tool"]:checked');
+  return radio ? radio.value : '';
+}
+
+function showVibeError(message) {
+  if (!el.vibeError) return;
+  el.vibeError.textContent = message || '';
+  el.vibeError.hidden = !message;
+}
+
+async function startVibeCoding(event) {
+  event.preventDefault();
+  const itemId = state.vibeItemId;
+  if (!itemId) return;
+  const toolKey = selectedVibeTool();
+  if (!toolKey) {
+    showVibeError('请选择一个已安装的工具');
+    return;
+  }
+  const prompt = el.vibePrompt.value.trim();
+  const result = await busy(el.vibeStart, '启动中…', () =>
+    call('start_vibe_coding', itemId, toolKey, prompt),
+  );
+  if (!result.ok) {
+    showVibeError(result.error || '启动失败');
+    return;
+  }
+  const toolName = (state.vibeTools.find((tool) => tool.key === toolKey) || {}).name || toolKey;
+  closeDialog(el.vibeDialog);
+  toast(`已在 ${toolName} 里开始开发`);
 }
 
 async function openPlanningDialog() {
@@ -6052,6 +6160,7 @@ function bind() {
   // P1：规划 / 依赖 / 看板 / 迭代
   el.editPlanning.addEventListener('click', guard(openPlanningDialog));
   el.planningForm.addEventListener('submit', guard(savePlanning));
+  el.vibeForm.addEventListener('submit', guard(startVibeCoding));
   el.addLink.addEventListener('click', guard(openLinkDialog));
   el.linkForm.addEventListener('submit', guard(saveLink));
   el.manageIterations.addEventListener('click', guard(openIterationDialog));
@@ -6415,6 +6524,7 @@ window.harness = {
     selectedId: state.selectedId,
     selectedRef: currentItem() ? currentItem().ref : null,
     recycleRefs: (state.recycleItems || []).map((item) => item.ref),
+    vibeTools: (state.vibeTools || []).map((tool) => [tool.key, tool.installed]),
     todoistHasToken: state.todoist.hasToken,
     todoistLinks: Object.keys(state.todoist.links),
     todoistProjects: state.todoist.projects.map((project) => project.name),

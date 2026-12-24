@@ -36,6 +36,7 @@ PUBLIC_METHODS = {
     "save_iteration", "list_iterations", "delete_iteration",
     "list_item_links", "save_item_link", "delete_item_link", "list_activities",
     "scan_code_tests", "run_code_tests", "detect_runners", "check_environment",
+    "list_coding_tools", "coding_prompt", "start_vibe_coding",
     "todoist_status", "todoist_projects", "push_to_todoist",
     "zentao_status", "zentao_save_config", "zentao_clear_config", "zentao_projects",
     "zentao_stories", "zentao_tests", "zentao_object_detail", "zentao_create_item",
@@ -492,6 +493,19 @@ class ApiTestCase(unittest.TestCase):
         self.assertTrue(self.api.purge_work_item(self.login.id)["ok"])
         self.assertEqual(self.api.list_deleted_work_items(self.blog.id)["items"], [])
         self.assertEqual(self.api.purge_work_item(self.login.id)["kind"], "not_found")
+
+    def test_coding_tools_prompt_and_unknown_tool(self):
+        tools = self.api.list_coding_tools()
+        self.assertTrue(any(row["key"] == "opencode" for row in tools["tools"]))
+        # 提示词带上工单编号与标题
+        prompt = self.api.coding_prompt(self.login.id)
+        self.assertTrue(prompt["ok"])
+        self.assertIn(self.login.ref, prompt["prompt"])
+        self.assertIn(self.login.title, prompt["prompt"])
+        # 未加入白名单的工具直接拒绝，不会去启动任何进程
+        bad = self.api.start_vibe_coding(self.login.id, "definitely-not-a-tool", "x")
+        self.assertFalse(bad["ok"])
+        self.assertEqual(bad["kind"], "validation")
 
     # ── 桌面能力 ─────────────────────────────────────────────
 

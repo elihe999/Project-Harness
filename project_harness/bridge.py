@@ -28,7 +28,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Optional
 from urllib.parse import urlparse
 
-from . import __version__, codetests, environment, export, secrets, todoist, zentao
+from . import __version__, aicoder, codetests, environment, export, secrets, todoist, zentao
 from .models import (
     ITERATION_KIND_LABELS,
     LINK_RELATION_LABELS,
@@ -1245,6 +1245,29 @@ class Api:
     def check_environment(self) -> Dict[str, Any]:
         """环境监测：本机有没有装 Git、npm、openspec（看 PATH，并取版本号）。"""
         return {"tools": environment.probe_tools()}
+
+    # ── 自动 vibe coding ───────────────────────────────────
+
+    @_endpoint()
+    def list_coding_tools(self) -> Dict[str, Any]:
+        """检测本机装了哪些 AI 开发命令行工具（看 PATH，并取版本号）。"""
+        return {"tools": aicoder.probe_tools()}
+
+    @_endpoint()
+    def coding_prompt(self, item_id: str) -> Dict[str, Any]:
+        """给一条工单拼出默认提示词（编号 + 名称 + 功能描述 + 验收标准），供对话框预览。"""
+        _project, item = self._pair(item_id)
+        return {"prompt": aicoder.build_prompt(item), "ref": item.ref, "title": item.title}
+
+    @_endpoint()
+    def start_vibe_coding(self, item_id: str, tool_key: str, prompt: str = "") -> Dict[str, Any]:
+        """在项目目录里用选中的工具、带着提示词启动开发。
+
+        提示词为空时用默认拼好的那份；工具只能从白名单里选，命令与参数都由后端决定。
+        """
+        project, item = self._pair(item_id)
+        text = (prompt or "").strip() or aicoder.build_prompt(item)
+        return aicoder.launch(tool_key, project.path or "", text)
 
     # ── Todoist ────────────────────────────────────────────
 

@@ -1887,7 +1887,20 @@ window.runScenarios = async function () {
     }
     await until(() => state().items.find((entry) => entry.ref === ref).status === 'done', '状态改为已完成');
     row = rowOf();
-    expect(!row.querySelector('.item__more'), '已完成且未配 Todoist 时行内不该有「更多」按钮');
+    // 「更多」现在每行都有（含自动 vibe coding），已完成的行也给「更多」，只是不再有开始/完成
+    const moreDone = row.querySelector('.item__more');
+    expect(moreDone, '已完成的行内仍应有「更多」按钮');
+    clickNode(moreDone, '已完成的行内「更多」按钮');
+    await until(() => state().menuOpen, '「更多」菜单打开');
+    expect(
+      state().menuLabels.some((label) => label.includes('vibe coding')),
+      `「更多」里应有「自动 vibe coding」：${state().menuLabels}`,
+    );
+    expect(
+      !state().menuLabels.includes('完成') && !state().menuLabels.includes('开始'),
+      `已完成不该再给开始/完成：${state().menuLabels}`,
+    );
+    clickNode(moreDone, '再点一次关闭「更多」菜单');
 
     // 收尾：删掉这条演示单，后面的场景还要用干净的数据
     click('#delete-item');

@@ -3045,6 +3045,28 @@ tr[data-tested='false'] .time {
   font-size: var(--text-sm);
 }
 
+/* 「自动 vibe coding」对话框里的工具选项 */
+.vibe-tools li {
+  padding: 0;
+}
+
+.vibe-tool {
+  display: flex;
+  align-items: center;
+  gap: var(--space-8);
+  width: 100%;
+  padding: var(--space-6) var(--space-8);
+  cursor: pointer;
+}
+
+.vibe-tool input {
+  flex: none;
+}
+
+.vibe-tool__name {
+  font-weight: var(--w-medium);
+}
+
 
 /* ── P1：迭代筛选 / 看板 / 依赖 / 活动流 ─────────────────── */
 

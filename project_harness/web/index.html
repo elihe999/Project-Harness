@@ -1390,6 +1390,32 @@
   </form>
 </dialog>
 
+<dialog class="dialog dialog--wide" id="vibe-dialog" aria-labelledby="vibe-dialog-title">
+  <form method="dialog" class="dialog__form" id="vibe-form">
+    <header class="dialog__head">
+      <h2 class="dialog__title" id="vibe-dialog-title">自动 vibe coding</h2>
+      <button type="button" class="icon-button" data-close aria-label="关闭对话框">
+        <svg class="icon" aria-hidden="true"><use href="#i-close"></use></svg>
+      </button>
+    </header>
+    <p class="dialog__hint">选一个本机已安装的 AI 开发工具，确认后会打开项目目录、把下面的提示词交给它开始开发。</p>
+    <div class="field">
+      <span class="field__label">选择工具</span>
+      <ul class="pick-list vibe-tools" id="vibe-tools"></ul>
+    </div>
+    <div class="field">
+      <label class="field__label" for="vibe-prompt">提示词</label>
+      <textarea class="field__input field__input--area" id="vibe-prompt" rows="8"></textarea>
+    </div>
+    <p class="field__error" id="vibe-error" role="alert" hidden></p>
+    <footer class="dialog__actions">
+      <span class="dialog__context" id="vibe-context"></span>
+      <button type="button" class="button button--ghost" data-close>取消</button>
+      <button type="submit" class="button button--primary" id="vibe-start">开始开发</button>
+    </footer>
+  </form>
+</dialog>
+
 <dialog class="dialog dialog--confirm" id="confirm-dialog" role="alertdialog" aria-modal="true" aria-labelledby="confirm-title" aria-describedby="confirm-message">
   <div class="confirm">
     <span class="confirm__icon" aria-hidden="true"><svg class="icon"><use href="#i-warning"></use></svg></span>
