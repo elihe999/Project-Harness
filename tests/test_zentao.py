@@ -88,6 +88,30 @@ class ZentaoClientTestCase(unittest.TestCase):
             zentao.object_detail("http://h", "t", "1", "bug", "2")
         self.assertEqual(ctx.exception.kind, "config")
 
+    def test_object_detail_uses_top_level_paths(self):
+        # 需求 / 测试单详情都是顶级资源路径，不挂在 /projects/{project_id} 下
+        captured = {}
+
+        def fake_urlopen(req, timeout=None):
+            captured["url"] = req.full_url
+            return _response({"id": 5, "title": "需求A", "spec": "d", "verify": "v"})
+
+        with mock.patch("urllib.request.urlopen", side_effect=fake_urlopen):
+            out = zentao.object_detail("http://h", "tok", "7", "story", "5")
+        self.assertEqual(captured["url"], "http://h/api.php/v1/stories/5")
+        self.assertEqual(
+            (out["title"], out["description"], out["outcome"]), ("需求A", "d", "v")
+        )
+
+        def fake_urlopen_test(req, timeout=None):
+            captured["url"] = req.full_url
+            return _response({"id": 9, "name": "测试单A", "desc": "步骤"})
+
+        with mock.patch("urllib.request.urlopen", side_effect=fake_urlopen_test):
+            out = zentao.object_detail("http://h", "tok", "7", "test", "9")
+        self.assertEqual(captured["url"], "http://h/api.php/v1/testtasks/9")
+        self.assertEqual((out["title"], out["description"]), ("测试单A", "步骤"))
+
     def test_projects_parses_rows(self):
         resp = _response({"projects": [{"id": 7, "name": "研发"}]})
         with mock.patch("urllib.request.urlopen", return_value=resp):

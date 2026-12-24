@@ -245,15 +245,17 @@ def object_detail(
     timeout: int = TIMEOUT,
 ) -> Dict[str, str]:
     """读取单条需求 / 测试的详情，补齐长文本。"""
+    # 详情接口是禅道 REST v1 的顶级资源路径（/stories/{id}、/testtasks/{id}），
+    # 不挂在 /projects/{project_id} 下；拼成嵌套路径会 404，表现成「需求不存在」。
     if object_type == "story":
         data = request(
-            base, "GET", f"/projects/{project_id}/stories/{object_id}",
+            base, "GET", f"/stories/{object_id}",
             token=token, timeout=timeout,
         )
         return _normalize_story(_first(data, "story"))
     if object_type == "test":
         data = request(
-            base, "GET", f"/projects/{project_id}/testtasks/{object_id}",
+            base, "GET", f"/testtasks/{object_id}",
             token=token, timeout=timeout,
         )
         return _normalize_test(_first(data, "testtask"))
