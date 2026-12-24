@@ -778,7 +778,7 @@ class TestApiTests(unittest.TestCase):
         probe.assert_called_once_with(str(root))
 
     def test_check_environment_returns_tool_statuses(self):
-        """环境监测把 Git / npm / openspec 的安装与版本原样带回前端。"""
+        """环境监测把 Git / npm / openspec / Go / PHP / Java 的安装与版本原样带回前端。"""
         payload = [
             {"key": "git", "name": "Git", "installed": True, "version": "git version 2.55.0",
              "path": "C:/Git/git.exe", "hint": "版本控制命令行"},

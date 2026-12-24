@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""environment 探测模块的单元测试：Git / npm / openspec 是否安装、版本号、Windows .cmd 启动。"""
+"""environment 探测模块的单元测试：Git / npm / openspec / Go / PHP / Java 是否安装、版本号、Windows .cmd 启动。"""
 import unittest
 from unittest import mock
 
@@ -61,6 +61,49 @@ class ProbeToolTestCase(unittest.TestCase):
                 ["C:/node/npm.cmd", "--version"],
             )
 
+    def test_go_and_java_use_their_own_version_commands(self):
+        """Go 用 `go version`、Java 用 `java -version`，不能都按 --version 处理。"""
+        seen = {}
+
+        def run(cmd):
+            seen[cmd[0]] = list(cmd)
+            return "1.2.3"
+
+        by_key = {tool["key"]: tool for tool in environment.TOOLS}
+        environment.probe_tool(
+            by_key["go"], which=lambda name: "C:/Go/bin/go.exe", run=run
+        )
+        environment.probe_tool(
+            by_key["java"], which=lambda name: "C:/Java/bin/java.exe", run=run
+        )
+        self.assertEqual(seen["C:/Go/bin/go.exe"], ["C:/Go/bin/go.exe", "version"])
+        self.assertEqual(seen["C:/Java/bin/java.exe"], ["C:/Java/bin/java.exe", "-version"])
+
+    def test_version_falls_back_to_stderr_for_java(self):
+        """java -version 把版本号打到 stderr，stdout 为空时要回落取 stderr。"""
+        done = mock.Mock(returncode=0, stdout="", stderr='openjdk version "17.0.2" 2022-01-18\n')
+        with mock.patch.object(environment.subprocess, "run", return_value=done):
+            self.assertEqual(
+                environment._run_version(["java", "-version"]),
+                'openjdk version "17.0.2" 2022-01-18',
+            )
+
+    def test_version_skips_java_tool_options_notice(self):
+        """带 JAVA_TOOL_OPTIONS 时首行是提示，版本号要跳过提示行取真正的那一行。"""
+        done = mock.Mock(
+            returncode=0,
+            stdout="",
+            stderr=(
+                "Picked up JAVA_TOOL_OPTIONS: -Dfile.encoding=UTF-8\n"
+                'openjdk version "17.0.2" 2022-01-18\n'
+            ),
+        )
+        with mock.patch.object(environment.subprocess, "run", return_value=done):
+            self.assertEqual(
+                environment._run_version(["java", "-version"]),
+                'openjdk version "17.0.2" 2022-01-18',
+            )
+
     def test_probe_tools_keeps_builtin_tools_in_order(self):
         found = {
             "git": "C:/Git/git.exe",
@@ -71,10 +114,15 @@ class ProbeToolTestCase(unittest.TestCase):
             which=lambda name: found.get(name),
             run=lambda cmd: "1.2.3",
         )
-        self.assertEqual([tool["key"] for tool in tools], ["git", "npm", "openspec"])
-        self.assertEqual([tool["installed"] for tool in tools], [True, True, True])
         self.assertEqual(
-            [tool["version"] for tool in tools], ["1.2.3", "1.2.3", "1.2.3"]
+            [tool["key"] for tool in tools],
+            ["git", "npm", "openspec", "go", "php", "java"],
+        )
+        self.assertEqual(
+            [tool["installed"] for tool in tools], [True, True, True, False, False, False]
+        )
+        self.assertEqual(
+            [tool["version"] for tool in tools], ["1.2.3", "1.2.3", "1.2.3", "", "", ""]
         )
 
     def test_probe_tools_survives_missing_one_tool(self):
@@ -91,7 +139,10 @@ class ProbeToolTestCase(unittest.TestCase):
     def test_live_probe_lists_all_tools_shape(self):
         # 不假设当前机器装没装：只检查列表结构齐全
         tools = environment.probe_tools()
-        self.assertEqual([tool["key"] for tool in tools], ["git", "npm", "openspec"])
+        self.assertEqual(
+            [tool["key"] for tool in tools],
+            ["git", "npm", "openspec", "go", "php", "java"],
+        )
         for tool in tools:
             self.assertIsInstance(tool["installed"], bool)
             self.assertIsInstance(tool["version"], str)

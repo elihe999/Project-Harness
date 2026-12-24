@@ -1249,7 +1249,7 @@ class Api:
 
     @_endpoint()
     def check_environment(self) -> Dict[str, Any]:
-        """环境监测：本机有没有装 Git、npm、openspec（看 PATH，并取版本号）。"""
+        """环境监测：本机有没有装 Git、npm、openspec、Go、PHP、Java（看 PATH，并取版本号）。"""
         return {"tools": environment.probe_tools()}
 
     # ── 自动 vibe coding ───────────────────────────────────

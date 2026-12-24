@@ -702,7 +702,7 @@ window.runScenarios = async function () {
       }
     }
 
-    // 环境监测在「环境」分类：切过去自动检测 Git 与 npm、openspec，展示安装状态和版本
+    // 环境监测在「环境」分类：切过去自动检测 Git 与 npm、openspec、Go、PHP、Java，展示安装状态和版本
     click('#settings-tab-environment');
     await until(
       () => state().settingsTab === 'environment' && shown('#settings-panel-environment'),
@@ -714,10 +714,10 @@ window.runScenarios = async function () {
       20000,
     );
     const environment = state().environment;
-    expect(Array.isArray(environment.tools) && environment.tools.length === 3, '应监测 Git、npm、openspec 三项');
-    expect(environment.tools.map((tool) => tool.key).join() === 'git,npm,openspec', '监测项应是 Git、npm 和 openspec');
+    expect(Array.isArray(environment.tools) && environment.tools.length === 6, '应监测 Git、npm、openspec、Go、PHP、Java 六项');
+    expect(environment.tools.map((tool) => tool.key).join() === 'git,npm,openspec,go,php,java', '监测项应是 Git、npm、openspec、Go、PHP、Java');
     const envRows = $$('#settings-environment-list .environment-row');
-    expect(envRows.length === 3, '列表应有三行');
+    expect(envRows.length === 6, '列表应有六行');
     for (const tool of environment.tools) {
       const row = envRows.find((node) => node.dataset.tool === tool.key);
       expect(row, `缺少 ${tool.key} 的监测结果`);
@@ -743,7 +743,7 @@ window.runScenarios = async function () {
       '重新检测给出结果',
       20000,
     );
-    expect($$('#settings-environment-list .environment-row').length === 3, '重新检测后列表仍有三项');
+    expect($$('#settings-environment-list .environment-row').length === 6, '重新检测后列表仍有六项');
 
     // 键盘左右方向键也能在分类间移动
     press($('#settings-tab-environment'), 'ArrowLeft');

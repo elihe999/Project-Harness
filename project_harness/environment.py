@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""本机开发工具监测：Git、npm、openspec 有没有安装。
+"""本机开发工具监测：Git、npm、openspec、Go、PHP、Java 有没有安装。
 
 设置页「环境」分类的「环境监测」用：只看环境、不写设置、不改文件。
-先用 `shutil.which` 在 PATH 里找可执行文件，再跑 `--version` 取版本号。
+先用 `shutil.which` 在 PATH 里找可执行文件，再跑版本命令取版本号
+（多数工具是 `--version`，Go 用 `go version`，Java 用 `java -version`）。
 Windows 上 npm / openspec 是 `*.cmd`，CreateProcess 不认 .cmd，需要经 `cmd /c` 启动。
 """
 from __future__ import annotations
@@ -37,6 +38,28 @@ TOOLS: tuple = (
         "executable": "openspec",
         "hint": "规格驱动开发命令行工具，生成规格、校验变更时要用到。",
     },
+    {
+        "key": "go",
+        "name": "Go",
+        "executable": "go",
+        "hint": "Go 语言工具链，编译运行 Go 程序、执行 go test 都要用到。",
+        # go 没有 --version，只有 go version
+        "args": ("version",),
+    },
+    {
+        "key": "php",
+        "name": "PHP",
+        "executable": "php",
+        "hint": "PHP 解释器，运行 PHP 脚本、执行 PHPUnit 都要用到。",
+    },
+    {
+        "key": "java",
+        "name": "Java",
+        "executable": "java",
+        "hint": "Java 运行时，运行 JVM 程序与构建 Java 项目都要用到。",
+        # java -version 把版本号打到 stderr
+        "args": ("-version",),
+    },
 )
 
 
@@ -48,7 +71,11 @@ def _command_for(executable: str, args: Sequence[str] = ("--version",)) -> List[
 
 
 def _run_version(cmd: Sequence[str], timeout: int = 10) -> str:
-    """跑一次 --version，成功返回首行输出（版本号）；失败或超时返回空串。"""
+    """跑一次版本命令，成功返回首行输出（版本号）；失败或超时返回空串。
+
+    多数工具把版本打到 stdout，但 `java -version` 打到 stderr，所以 stdout 为空时
+    再回落到 stderr，否则 Java 的版本号会永远显示成「版本未知」。
+    """
     try:
         done = subprocess.run(
             list(cmd),
@@ -63,8 +90,16 @@ def _run_version(cmd: Sequence[str], timeout: int = 10) -> str:
         return ""
     if done.returncode != 0:
         return ""
-    lines = [line.strip() for line in (done.stdout or "").splitlines() if line.strip()]
-    return lines[0][:120] if lines else ""
+    for stream in (done.stdout, done.stderr):
+        for line in (stream or "").splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            # 有的环境会先打一行 JVM 参数提示，真正的版本号在下一行，跳过它
+            if line.startswith("Picked up JAVA_TOOL_OPTIONS"):
+                continue
+            return line[:120]
+    return ""
 
 
 def probe_tool(
@@ -89,7 +124,7 @@ def probe_tool(
         "key": tool["key"],
         "name": tool["name"],
         "installed": True,
-        "version": runner(_command_for(executable)),
+        "version": runner(_command_for(executable, tool.get("args", ("--version",)))),
         "path": executable,
         "hint": tool["hint"],
     }
@@ -99,5 +134,5 @@ def probe_tools(
     which: Optional[Callable[[str], Optional[str]]] = None,
     run: Optional[Callable[[Sequence[str]], str]] = None,
 ) -> List[Dict[str, object]]:
-    """探测「环境监测」列出的全部工具（Git、npm）。"""
+    """探测「环境监测」列出的全部工具（Git、npm、openspec、Go、PHP、Java）。"""
     return [probe_tool(tool, which=which, run=run) for tool in TOOLS]
