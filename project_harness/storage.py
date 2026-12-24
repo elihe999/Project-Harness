@@ -273,6 +273,7 @@ _ITERATIONS_TABLE = """CREATE TABLE IF NOT EXISTS iterations (
     kind        TEXT NOT NULL DEFAULT 'iteration',
     start_at    TEXT NOT NULL DEFAULT '',
     end_at      TEXT NOT NULL DEFAULT '',
+    description TEXT NOT NULL DEFAULT '',
     created_at  TEXT NOT NULL,
     updated_at  TEXT NOT NULL,
     UNIQUE (project_id, name)
@@ -368,6 +369,8 @@ _RUN_SNAPSHOT_MAX = 4000
 _ACTIVITY_SNAPSHOT_MAX = 200
 # 迭代名称长度上限
 _ITERATION_NAME_MAX = 100
+# 迭代备注（描述）长度上限
+_ITERATION_DESCRIPTION_MAX = 500
 # 状态名称长度上限
 _STATUS_NAME_MAX = 12
 _VPATH_UNSAFE = '<>:"|?*'
@@ -798,6 +801,9 @@ def _validate_iteration(fields: Dict[str, object]) -> None:
         _check_length(fields["name"], "迭代名称", "name", _ITERATION_NAME_MAX)
     if "kind" in fields and fields["kind"] not in ITERATION_KINDS:
         raise ValidationError("无效的时间盒类型", field="kind")
+    if "description" in fields:
+        fields["description"] = _clean(fields["description"])
+        _check_length(fields["description"], "迭代备注", "description", _ITERATION_DESCRIPTION_MAX)
     for key, label in (("start_at", "开始时间"), ("end_at", "结束时间")):
         if key in fields:
             _check_date(fields, key, label)
@@ -1004,6 +1010,7 @@ class Store:
             self._migrate_project_archived_at()
             self._migrate_work_item_planning()
             self._migrate_work_item_softdelete()
+            self._migrate_iteration_description()
             self._seed_item_types()
             self._migrate_requirements()
             self._seed_project_statuses()
@@ -1123,6 +1130,14 @@ class Store:
         if "deleted_at" not in columns:
             self._conn.execute(
                 "ALTER TABLE work_items ADD COLUMN deleted_at TEXT NOT NULL DEFAULT ''"
+            )
+
+    def _migrate_iteration_description(self) -> None:
+        """给旧库补上 iterations.description（备注）；已有列就跳过。"""
+        columns = {item["name"] for item in self._conn.execute("PRAGMA table_info(iterations)")}
+        if "description" not in columns:
+            self._conn.execute(
+                "ALTER TABLE iterations ADD COLUMN description TEXT NOT NULL DEFAULT ''"
             )
 
     # ── 工单类型 ────────────────────────────────────────────
@@ -1672,9 +1687,11 @@ class Store:
     # ── 迭代（P1-R01） ──────────────────────────────────────
 
     @_synchronized
-    def create_iteration(self, project_id, name, kind="iteration", start_at="", end_at="") -> Iteration:
+    def create_iteration(self, project_id, name, kind="iteration", start_at="", end_at="", description="") -> Iteration:
         """在项目下新建一个时间盒；名称在项目内唯一。"""
-        fields: Dict[str, object] = {"name": name, "kind": kind, "start_at": start_at, "end_at": end_at}
+        fields: Dict[str, object] = {
+            "name": name, "kind": kind, "start_at": start_at, "end_at": end_at, "description": description,
+        }
         _validate_iteration(fields)
         _check_date_order(fields["start_at"], fields["end_at"])
         if not self._exists("projects", project_id):
@@ -1687,9 +1704,10 @@ class Store:
         iteration_id = uuid.uuid4().hex
         now = _now()
         self._conn.execute(
-            "INSERT INTO iterations (id, project_id, name, kind, start_at, end_at, created_at, updated_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-            (iteration_id, project_id, fields["name"], fields["kind"], fields["start_at"], fields["end_at"], now, now),
+            "INSERT INTO iterations (id, project_id, name, kind, start_at, end_at, description, created_at, updated_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (iteration_id, project_id, fields["name"], fields["kind"], fields["start_at"], fields["end_at"],
+             fields["description"], now, now),
         )
         return self.get_iteration(iteration_id)
 
@@ -1709,7 +1727,7 @@ class Store:
 
     @_synchronized
     def update_iteration(self, iteration_id: str, **fields) -> Iteration:
-        self._check_fields("迭代", fields, ("name", "kind", "start_at", "end_at"))
+        self._check_fields("迭代", fields, ("name", "kind", "start_at", "end_at", "description"))
         _validate_iteration(fields)
         current = self.get_iteration(iteration_id)
         changes = {key: value for key, value in fields.items() if value != getattr(current, key)}

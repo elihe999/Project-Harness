@@ -153,6 +153,7 @@ const state = {
   verification: null, // 当前工单的验收命令配置
   iterations: [], // 项目下的时间盒
   iterationFilter: '', // '' = 全部；'none' = 无归属；其余是迭代 id
+  iterationEditingId: null, // 正在编辑的时间盒 id（null = 新建）
   itemView: 'list', // list / board：工单区的两种视图
   itemLinks: { outgoing: [], incoming: [] }, // 当前工单的依赖关系
   itemActivities: [], // 当前工单的活动流（只读）
@@ -583,6 +584,8 @@ const el = {
   iterationKind: $('iteration-kind'),
   iterationStart: $('iteration-start'),
   iterationEnd: $('iteration-end'),
+  iterationDescription: $('iteration-description'),
+  iterationCancelEdit: $('iteration-cancel-edit'),
   iterationSubmit: $('iteration-submit'),
   vibeDialog: $('vibe-dialog'),
   vibeForm: $('vibe-form'),
@@ -2904,10 +2907,31 @@ function renderActivities() {
 async function openIterationDialog() {
   const result = await call('list_iterations', state.projectId);
   state.iterations = result.ok ? result.iterations : [];
+  cancelIterationEdit();
   renderIterationRows();
-  el.iterationForm.reset();
   openDialog(el.iterationDialog);
   el.iterationName.focus();
+}
+
+function startEditIteration(iterationId) {
+  const it = state.iterations.find((entry) => entry.id === iterationId);
+  if (!it) return;
+  state.iterationEditingId = iterationId;
+  el.iterationName.value = it.name;
+  el.iterationKind.value = it.kind;
+  el.iterationStart.value = it.start_at || '';
+  el.iterationEnd.value = it.end_at || '';
+  el.iterationDescription.value = it.description || '';
+  el.iterationSubmit.textContent = '保存修改';
+  el.iterationCancelEdit.hidden = false;
+  el.iterationName.focus();
+}
+
+function cancelIterationEdit() {
+  state.iterationEditingId = null;
+  el.iterationForm.reset();
+  el.iterationSubmit.textContent = '新建时间盒';
+  el.iterationCancelEdit.hidden = true;
 }
 
 function renderIterationRows() {
@@ -2922,15 +2946,21 @@ function renderIterationRows() {
     ...state.iterations.map((it) => {
       const li = document.createElement('li');
       const text = document.createElement('span');
-      text.textContent = `${it.kind_label}｜${it.name}` + (it.start_at ? `（${it.start_at} → ${it.end_at || '未定'}）` : '');
-      li.append(text);
+      const head = `${it.kind_label}｜${it.name}` + (it.start_at ? `（${it.start_at} → ${it.end_at || '未定'}）` : '');
+      text.textContent = it.description ? `${head} · ${it.description}` : head;
+      const edit = document.createElement('button');
+      edit.type = 'button';
+      edit.className = 'button button--tiny button--ghost';
+      edit.setAttribute('data-edit-iteration', it.id);
+      edit.textContent = '编辑';
+      edit.addEventListener('click', () => guard(startEditIteration)(it.id));
       const remove = document.createElement('button');
       remove.type = 'button';
       remove.className = 'chip__remove';
       remove.setAttribute('aria-label', `删除 ${it.name}`);
       remove.textContent = '×';
       remove.addEventListener('click', () => guard(deleteIteration)(it.id, it.name));
-      li.append(remove);
+      li.append(text, edit, remove);
       return li;
     }),
   );
@@ -6513,24 +6543,28 @@ function bind() {
         toast('时间盒名称不能为空', 'error');
         return;
       }
+      const editingId = state.iterationEditingId;
+      const payload = {
+        name,
+        kind: el.iterationKind.value,
+        start_at: el.iterationStart.value,
+        end_at: el.iterationEnd.value,
+        description: el.iterationDescription.value,
+      };
+      if (editingId) payload.id = editingId;
       const result = await busy(el.iterationSubmit, '保存中…', () =>
-        call('save_iteration', state.projectId, {
-          name,
-          kind: el.iterationKind.value,
-          start_at: el.iterationStart.value,
-          end_at: el.iterationEnd.value,
-        }),
+        call('save_iteration', state.projectId, payload),
       );
       if (!result.ok) {
-        toast(result.error || '新建失败', 'error');
+        toast(result.error || (editingId ? '保存失败' : '新建失败'), 'error');
         return;
       }
-      el.iterationForm.reset();
-      toast('已新建时间盒');
+      toast(editingId ? '已保存修改' : '已新建时间盒');
       await openIterationDialog();
       await refreshPlanning();
     }),
   );
+  el.iterationCancelEdit.addEventListener('click', guard(cancelIterationEdit));
   el.iterationFilter.addEventListener('change', () => {
     guard(setIterationFilter)(el.iterationFilter.value);
   });
@@ -6976,7 +7010,7 @@ window.harness = {
     verifyOutput: el.verifyOutput.hidden ? null : el.verifyOutput.textContent,
     itemView: state.itemView,
     iterationFilter: state.iterationFilter,
-    iterations: state.iterations.map((it) => ({ id: it.id, name: it.name, kind: it.kind })),
+    iterations: state.iterations.map((it) => ({ id: it.id, name: it.name, kind: it.kind, description: it.description })),
     itemLinks: {
       outgoing: state.itemLinks.outgoing.map((link) => link.to_ref),
       incoming: state.itemLinks.incoming.map((link) => link.from_ref),

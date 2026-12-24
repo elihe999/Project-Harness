@@ -63,7 +63,7 @@ WORK_ITEM_FIELDS = (
     "id", "type", "title", "description", "outcome", "status", "priority", "start_at", "end_at",
     "iteration_id", "parent_id",
 )
-ITERATION_FIELDS = ("id", "name", "kind", "start_at", "end_at")
+ITERATION_FIELDS = ("id", "name", "kind", "start_at", "end_at", "description")
 ITEM_TYPE_FIELDS = ("key", "name", "prefix", "detail_title", "extra_title")
 ITEM_STATUS_FIELDS = ("key", "label", "role")
 
@@ -714,6 +714,7 @@ class Api:
             kind=fields.get("kind", "iteration"),
             start_at=fields.get("start_at", ""),
             end_at=fields.get("end_at", ""),
+            description=fields.get("description", ""),
         )
         return {"iteration": _iteration_json(iteration), "created": True}
 

@@ -437,6 +437,7 @@ class Iteration:
     kind: str = "iteration"
     start_at: str = ""
     end_at: str = ""
+    description: str = ""
     created_at: str = ""
     updated_at: str = ""
 

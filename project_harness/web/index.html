@@ -1305,7 +1305,12 @@
         <input class="field__input" id="iteration-end" type="date">
       </div>
     </div>
+    <div class="field">
+      <label class="field__label" for="iteration-description">备注</label>
+      <textarea class="field__input" id="iteration-description" rows="2" maxlength="500" placeholder="可选：这个时间盒的目标或说明"></textarea>
+    </div>
     <footer class="dialog__actions">
+      <button type="button" class="button button--ghost" id="iteration-cancel-edit" hidden>取消编辑</button>
       <button type="button" class="button button--ghost" data-close>关闭</button>
       <button type="submit" class="button button--primary" id="iteration-submit">新建时间盒</button>
     </footer>

@@ -1056,17 +1056,22 @@ class PlanningApiTestCase(ApiTestCase):
         saved = self.api.save_iteration(self.blog.id, {
             "name": "Sprint 1", "kind": "iteration",
             "start_at": "2026-12-01", "end_at": "2026-12-14",
+            "description": "首个迭代",
         })
         self.assertTrue(saved["ok"])
         self.assertTrue(saved["created"])
         iteration = saved["iteration"]
         self.assertEqual(iteration["kind_label"], "迭代")
+        self.assertEqual(iteration["description"], "首个迭代")
         listed = self.api.list_iterations(self.blog.id)
         self.assertEqual([it["id"] for it in listed["iterations"]], [iteration["id"]])
         # 修改
-        updated = self.api.save_iteration(self.blog.id, {"id": iteration["id"], "name": "Sprint 1a"})
+        updated = self.api.save_iteration(self.blog.id, {
+            "id": iteration["id"], "name": "Sprint 1a", "description": "改过的备注",
+        })
         self.assertFalse(updated["created"])
         self.assertEqual(updated["iteration"]["name"], "Sprint 1a")
+        self.assertEqual(updated["iteration"]["description"], "改过的备注")
         # 重名
         dup = self.api.save_iteration(self.blog.id, {"name": "Sprint 1a"})
         self.assertFalse(dup["ok"])
@@ -1076,6 +1081,31 @@ class PlanningApiTestCase(ApiTestCase):
         self.api.delete_iteration(iteration["id"])
         self.assertEqual(self.store.get_work_item(item.id).iteration_id, "")
         self.assertEqual(self.api.list_iterations(self.blog.id)["iterations"], [])
+
+    def test_iteration_description_survives_create_and_update(self):
+        """回归：save_iteration 的字段白名单必须带上 description，创建/更新/部分更新都不能丢。
+
+        曾经漏把 description 放进 ITERATION_FIELDS，导致创建和更新都被 _fields 静默过滤掉、
+        备注永远是空——这个用例从库里重新读取，直接盯住这条透传链路。
+        """
+        created = self.api.save_iteration(self.blog.id, {
+            "name": "带备注", "description": "这行备注不能被白名单丢掉",
+        })
+        self.assertTrue(created["ok"])
+        iteration_id = created["iteration"]["id"]
+        # 从库里重新读，确认真的落盘（而不是只停留在创建返回值里）
+        stored = next(
+            it for it in self.api.list_iterations(self.blog.id)["iterations"]
+            if it["id"] == iteration_id
+        )
+        self.assertEqual(stored["description"], "这行备注不能被白名单丢掉")
+        # 只改名称、不带 description：备注应原样保留，不被清空
+        renamed = self.api.save_iteration(self.blog.id, {"id": iteration_id, "name": "改了名"})
+        self.assertEqual(renamed["iteration"]["description"], "这行备注不能被白名单丢掉")
+        # 只改备注、不带名称：名称保持不变，备注更新
+        noted = self.api.save_iteration(self.blog.id, {"id": iteration_id, "description": "换一条备注"})
+        self.assertEqual(noted["iteration"]["name"], "改了名")
+        self.assertEqual(noted["iteration"]["description"], "换一条备注")
 
     def test_link_cycle_rejected(self):
         a = self.store.create_work_item(self.blog.id, "A")

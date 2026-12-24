@@ -1245,8 +1245,10 @@ class IterationTestCase(unittest.TestCase):
 
     def test_create_assign_and_delete_clears(self):
         it = self.store.create_iteration(self.project.id, "Sprint 1", kind="iteration",
-                                         start_at="2026-12-01", end_at="2026-12-14")
+                                         start_at="2026-12-01", end_at="2026-12-14",
+                                         description="首个迭代，交付登录")
         self.assertEqual(it.kind_label, "迭代")
+        self.assertEqual(it.description, "首个迭代，交付登录")
         item = self.store.create_work_item(self.project.id, "用户登录", iteration_id=it.id)
         self.assertEqual(item.iteration_id, it.id)
         # 名称唯一
@@ -1257,6 +1259,41 @@ class IterationTestCase(unittest.TestCase):
         item = self.store.get_work_item(item.id)
         self.assertEqual(item.iteration_id, "")
         self.assertEqual(self.store.list_iterations(self.project.id), [])
+
+    def test_update_iteration_fields(self):
+        it = self.store.create_iteration(self.project.id, "Sprint 1")
+        updated = self.store.update_iteration(
+            it.id, name="Sprint 1 改", start_at="2026-12-01", end_at="2026-12-20",
+            description="补充备注",
+        )
+        self.assertEqual(updated.name, "Sprint 1 改")
+        self.assertEqual(updated.start_at, "2026-12-01")
+        self.assertEqual(updated.end_at, "2026-12-20")
+        self.assertEqual(updated.description, "补充备注")
+
+    def test_old_iterations_get_description_column(self):
+        # 旧库：手动建不含 description 的 iterations，再打开应补上该列
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        db = Path(tmp.name) / "legacy_iter.db"
+        conn = sqlite3.connect(str(db))
+        conn.execute(
+            "CREATE TABLE iterations ("
+            "id TEXT PRIMARY KEY, project_id TEXT NOT NULL, name TEXT NOT NULL, "
+            "kind TEXT NOT NULL DEFAULT 'iteration', "
+            "start_at TEXT NOT NULL DEFAULT '', end_at TEXT NOT NULL DEFAULT '', "
+            "created_at TEXT NOT NULL, updated_at TEXT NOT NULL, UNIQUE (project_id, name))"
+        )
+        conn.commit()
+        conn.close()
+        store = Store(db)
+        self.addCleanup(store.close)
+        conn = sqlite3.connect(str(db))
+        try:
+            columns = {row[1] for row in conn.execute("PRAGMA table_info(iterations)")}
+        finally:
+            conn.close()
+        self.assertIn("description", columns)
 
     def test_iteration_ref_validation(self):
         other = self.store.create_project("另一个项目")

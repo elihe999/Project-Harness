@@ -527,14 +527,15 @@ window.runScenarios = async function () {
     expect(!shown('#workspace'), '设置页打开时工单页应收起来');
     expect($('#open-settings').getAttribute('aria-pressed') === 'true', '侧栏里的设置按钮应处于按下态');
     expect(document.activeElement === $('#settings-title'), '焦点应落在设置页标题上');
-    // 五个分类齐全，默认停在“常规”，只有一个面板显示
+    // 七个分类齐全，默认停在“常规”，只有一个面板显示
     const settingTabs = $$('#settings-tabs [role="tab"]');
-    expect(settingTabs.length === 5, '设置页应有五个分类');
-    expect(settingTabs.map((node) => node.textContent.trim()).join() === '常规,类型,测试,环境,集成',
+    expect(settingTabs.length === 7, '设置页应有七个分类');
+    expect(settingTabs.map((node) => node.textContent.trim()).join() === '常规,终端,类型,测试,环境,归档,集成',
       `分类名称不对：${settingTabs.map((node) => node.textContent.trim())}`);
     expect(state().settingsTab === 'general', '默认应停在“常规”分类');
-    expect(shown('#settings-panel-general') && !shown('#settings-panel-types') &&
-      !shown('#settings-panel-tests') && !shown('#settings-panel-environment') &&
+    expect(shown('#settings-panel-general') && !shown('#settings-panel-terminal') &&
+      !shown('#settings-panel-types') && !shown('#settings-panel-tests') &&
+      !shown('#settings-panel-environment') && !shown('#settings-panel-archive') &&
       !shown('#settings-panel-integrations'),
       '只应显示当前分类的面板');
     expect(
@@ -742,7 +743,7 @@ window.runScenarios = async function () {
       '重新检测给出结果',
       20000,
     );
-    expect($$('#settings-environment-list .environment-row').length === 2, '重新检测后列表仍有两项');
+    expect($$('#settings-environment-list .environment-row').length === 3, '重新检测后列表仍有三项');
 
     // 键盘左右方向键也能在分类间移动
     press($('#settings-tab-environment'), 'ArrowLeft');
@@ -750,6 +751,8 @@ window.runScenarios = async function () {
     press($('#settings-tab-tests'), 'ArrowLeft');
     await until(() => state().settingsTab === 'types', '左方向键切到“类型”分类');
     press($('#settings-tab-types'), 'ArrowLeft');
+    await until(() => state().settingsTab === 'terminal', '左方向键切到“终端”分类');
+    press($('#settings-tab-terminal'), 'ArrowLeft');
     await until(() => state().settingsTab === 'general', '再按一次回到“常规”分类');
 
     // 切回舒适：设置清掉，行高回到 40px；Esc 也能从设置页退回
@@ -1545,9 +1548,17 @@ window.runScenarios = async function () {
     click('#manage-iterations');
     await until(() => dialogOpen('iteration-dialog'), '迭代管理对话框打开');
     type('#iteration-name', 'Sprint 1');
+    type('#iteration-description', '首个迭代');
     click('#iteration-submit');
-    await until(() => state().iterations.length >= 1, '时间盒创建成功');
-    expect(state().iterations[0].name === 'Sprint 1', `时间盒名称不对：${JSON.stringify(state().iterations)}`);
+    await until(() => state().iterations.some((it) => it.name === 'Sprint 1'), '时间盒创建成功');
+    const sprint = () => state().iterations.find((it) => it.name === 'Sprint 1');
+    expect(sprint() && sprint().description === '首个迭代', `备注没存上：${JSON.stringify(state().iterations)}`);
+    // 编辑刚建的迭代：改备注后保存（按 id 定位编辑按钮，避免多时间盒时点到别的）
+    const sprintId = sprint().id;
+    click(`#iteration-dialog [data-edit-iteration="${sprintId}"]`);
+    type('#iteration-description', '改过的备注');
+    click('#iteration-submit');
+    await until(() => sprint() && sprint().description === '改过的备注', '迭代备注已更新');
     click('#iteration-dialog [data-close]');
     await until(() => !dialogOpen('iteration-dialog'), '迭代对话框关闭');
 
