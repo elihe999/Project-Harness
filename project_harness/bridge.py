@@ -500,6 +500,20 @@ class Api:
         }
 
     @_endpoint()
+    def list_global_prompts(self) -> Dict[str, Any]:
+        """全局默认提示词（需求默认 / 缺陷默认），无项目时在侧栏管理；新建项目时套用。"""
+        return {
+            "templates": self._store.list_global_prompt_templates(),
+            "variables": [{"name": name, "hint": hint} for name, hint in export.PROMPT_VARIABLES],
+        }
+
+    @_endpoint()
+    def save_global_prompt(self, key: str, content: str = "") -> Dict[str, Any]:
+        """改全局默认提示词的正文（只允许内置两条，新建项目时套用）。"""
+        template = self._store.save_global_prompt_template(key, content)
+        return {"template": template}
+
+    @_endpoint()
     def save_prompt_template(
         self, project_id: str, template_id: str = "", name: str = "", content: str = "",
     ) -> Dict[str, Any]:

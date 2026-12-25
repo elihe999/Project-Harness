@@ -373,8 +373,24 @@ _PROJECT_PROMPT_VARIABLES_TABLE = """CREATE TABLE IF NOT EXISTS project_prompt_v
     PRIMARY KEY (project_id, var_key)
 )"""
 
+# 全局默认提示词：与项目无关的一套“默认模板”，无项目时在侧栏管理，新建项目时套用。
+# key 固定为内置类型（requirement / bug），只允许改内容，不允许删除或新增。
+_GLOBAL_PROMPT_TEMPLATES_TABLE = """CREATE TABLE IF NOT EXISTS global_prompt_templates (
+    key        TEXT PRIMARY KEY,
+    name       TEXT NOT NULL,
+    content    TEXT NOT NULL DEFAULT '',
+    position   INTEGER NOT NULL DEFAULT 0,
+    updated_at TEXT NOT NULL DEFAULT ''
+)"""
+
+# 全局默认提示词的内置两条：(key, 显示名, 默认正文)。
+_GLOBAL_PROMPT_DEFAULTS = (
+    ("requirement", "需求默认", export.DEFAULT_REQUIREMENT_PROMPT),
+    ("bug", "缺陷默认", export.DEFAULT_BUG_PROMPT),
+)
+
 # 新建项目时自动灌入的两条内置提示词：(显示名, 默认正文, 对应的工单类型 key)。
-# 类型 key 只用于「工单没显式选用时按类型回退」，不是强绑定。
+# 类型 key 只用于「工单没显式选用时按类型回退」，不是强绑定；正文优先取全局默认（可在侧栏改）。
 _BUILTIN_PROMPT_TEMPLATES = (
     ("需求默认", export.DEFAULT_REQUIREMENT_PROMPT, "requirement"),
     ("缺陷默认", export.DEFAULT_BUG_PROMPT, "bug"),
@@ -411,6 +427,7 @@ _SCHEMA = "\n".join(
         _PROJECT_PROMPT_VARIABLES_TABLE,
         _PROMPT_TEMPLATES_TABLE,
         *_PROMPT_TEMPLATES_INDEX,
+        _GLOBAL_PROMPT_TEMPLATES_TABLE,
     )
 )
 
@@ -1131,6 +1148,7 @@ class Store:
             self._migrate_requirements()
             self._seed_project_statuses()
             self._seed_project_paths()
+            self._seed_global_prompt_templates()
             self._seed_prompt_templates()
         except BaseException:
             self._conn.close()  # 打开或升级失败时不留下占着数据库文件的连接
@@ -1699,7 +1717,7 @@ class Store:
         position = 0
         for name, default_content, type_key in _BUILTIN_PROMPT_TEMPLATES:
             if name not in existing:
-                content = overrides.get(type_key, default_content)
+                content = overrides.get(type_key) or self._global_default_content(type_key) or default_content
                 self._conn.execute(
                     "INSERT INTO prompt_templates "
                     "(id, project_id, name, content, builtin, position, created_at, updated_at) "
@@ -1731,6 +1749,75 @@ class Store:
                     if (row["content"] or "").strip():
                         overrides[row["type_key"]] = row["content"]
             self._seed_prompt_templates_for(project_id, overrides)
+
+    def _global_default_content(self, type_key: str) -> str:
+        """全局默认里某类型的正文；没有就回退到内置常量。"""
+        row = self._conn.execute(
+            "SELECT content FROM global_prompt_templates WHERE key = ?", (type_key,)
+        ).fetchone()
+        if row is not None and (row["content"] or "").strip():
+            return row["content"]
+        for key, _name, default in _GLOBAL_PROMPT_DEFAULTS:
+            if key == type_key:
+                return default
+        return ""
+
+    def _seed_global_prompt_templates(self) -> None:
+        """灌入全局默认的两条提示词（需求默认 / 缺陷默认）；已存在则跳过。"""
+        now = _now()
+        for position, (key, name, default) in enumerate(_GLOBAL_PROMPT_DEFAULTS):
+            exists = self._conn.execute(
+                "SELECT 1 FROM global_prompt_templates WHERE key = ?", (key,)
+            ).fetchone()
+            if exists is None:
+                self._conn.execute(
+                    "INSERT INTO global_prompt_templates (key, name, content, position, updated_at) "
+                    "VALUES (?, ?, ?, ?, ?)",
+                    (key, name, default, position, now),
+                )
+
+    @staticmethod
+    def _global_prompt_json(row) -> Dict[str, object]:
+        return {
+            "id": row["key"],
+            "key": row["key"],
+            "name": row["name"],
+            "content": row["content"],
+            "builtin": True,
+            "position": row["position"],
+            "updated_at": row["updated_at"],
+        }
+
+    @_synchronized
+    def list_global_prompt_templates(self) -> List[Dict[str, object]]:
+        """全局默认提示词（需求默认 / 缺陷默认），无项目时在侧栏管理。"""
+        rows = self._conn.execute(
+            "SELECT * FROM global_prompt_templates ORDER BY position, rowid"
+        ).fetchall()
+        return [self._global_prompt_json(row) for row in rows]
+
+    @_synchronized
+    def get_global_prompt_template(self, key: str) -> Optional[Dict[str, object]]:
+        row = self._conn.execute(
+            "SELECT * FROM global_prompt_templates WHERE key = ?", (key,)
+        ).fetchone()
+        return self._global_prompt_json(row) if row is not None else None
+
+    @_synchronized
+    def save_global_prompt_template(self, key: str, content: str) -> Dict[str, object]:
+        """改全局默认提示词的正文（只允许内置两条，不能新增 / 删除）。"""
+        key = _clean(key)
+        row = self._conn.execute(
+            "SELECT 1 FROM global_prompt_templates WHERE key = ?", (key,)
+        ).fetchone()
+        if row is None:
+            raise NotFoundError("全局提示词不存在")
+        text = content if isinstance(content, str) else ""
+        self._conn.execute(
+            "UPDATE global_prompt_templates SET content = ?, updated_at = ? WHERE key = ?",
+            (text, _now(), key),
+        )
+        return self.get_global_prompt_template(key)
 
     def _migrate_prompt_templates_builtin(self) -> None:
         """给旧库的 prompt_templates 补上 builtin / position 列。"""

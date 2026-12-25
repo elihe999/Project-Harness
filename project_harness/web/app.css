@@ -5,6 +5,33 @@
  * 字体用系统自带的 Segoe UI（西文）和 Microsoft YaHei UI / Noto Sans SC（中文），只用三档字重 400 / 500 / 600。
  * 可调的值都放在 :root 的自定义属性里；暗色主题只是另一组取值。 */
 
+/* 等宽字体随应用打包（SIL OFL 1.1，见 web/fonts/JetBrainsMono-OFL.txt）：只带拉丁字形，
+ * 约 21 KB / 字重，保证没装 Cascadia / JetBrains 的机器上编号、代码路径和终端长得一样。
+ * 它没有汉字，所以 --font-mono 后面紧跟微软雅黑接住中文。 */
+@font-face {
+  font-family: "JetBrains Mono";
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url("fonts/jetbrains-mono-latin-400-normal.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "JetBrains Mono";
+  font-style: normal;
+  font-weight: 500;
+  font-display: swap;
+  src: url("fonts/jetbrains-mono-latin-500-normal.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "JetBrains Mono";
+  font-style: normal;
+  font-weight: 600;
+  font-display: swap;
+  src: url("fonts/jetbrains-mono-latin-600-normal.woff2") format("woff2");
+}
+
 :root {
   color-scheme: light;
 
@@ -40,12 +67,13 @@
   --focus: #5f6368;
   --backdrop: rgba(40, 42, 48, 0.45);
 
-  /* 字体：固定字族，避免 Windows WebView2 下可变字体的光学尺寸导致中文发虚 */
-  --font-sans: "Segoe UI", "Microsoft YaHei UI", "Noto Sans SC", "PingFang SC", system-ui, sans-serif;
-  --font-display: "Segoe UI", "Noto Sans SC", "PingFang SC", "Microsoft YaHei UI", sans-serif;
-  --font-mono: "Cascadia Mono", "JetBrains Mono", ui-monospace, Consolas, Menlo, monospace;
+  /* 字体：固定字族，避免 Windows WebView2 下可变字体的光学尺寸导致中文发虚。
+   * 正文和标题的中文都用微软雅黑：混用雅黑与 Noto Sans SC 会让同一屏出现两种汉字骨架，
+   * 笔画粗细对不上，看上去更糊。等宽的拉丁字形来自打包的 JetBrains Mono，汉字交给雅黑。 */
+  --font-sans: "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", "Noto Sans SC", "PingFang SC", system-ui, sans-serif;
+  --font-display: "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", "Noto Sans SC", "PingFang SC", sans-serif;
+  --font-mono: "JetBrains Mono", "Cascadia Mono", "Microsoft YaHei UI", ui-monospace, Consolas, monospace;
   --text-xs: 12px;
-  --text-sm: 13px;
   --text-base: 14px;
   --text-xl: 20px;
   --w-regular: 400;
@@ -145,7 +173,7 @@ body {
   margin: 0;
   background: var(--bg);
   color: var(--fg);
-  font: var(--w-regular) var(--text-sm) / 20px var(--font-sans);
+  font: var(--w-regular) var(--text-base) / 22px var(--font-sans);
   letter-spacing: 0;
   text-rendering: auto;
   font-optical-sizing: none;
@@ -1229,7 +1257,7 @@ tr[data-role="cancelled"] .item__text {
 
 .detail__title {
   overflow-wrap: anywhere;
-  font: var(--w-semibold) var(--text-base) / 20px var(--font-sans);
+  font: var(--w-semibold) var(--text-base) / 22px var(--font-sans);
   letter-spacing: 0;
 }
 
@@ -1288,7 +1316,7 @@ tr[data-role="cancelled"] .item__text {
 }
 
 .spec__text[data-empty="true"] {
-  font-size: var(--text-sm);
+  font-size: var(--text-base);
   line-height: 20px;
   color: var(--fg-2);
 }
@@ -1321,7 +1349,7 @@ tr[data-role="cancelled"] .item__text {
 .checklist li.is-empty {
   grid-template-columns: minmax(0, 1fr);
   color: var(--fg-2);
-  font-size: var(--text-sm);
+  font-size: var(--text-base);
   line-height: 20px;
 }
 
@@ -1718,7 +1746,7 @@ tr[data-role="cancelled"] .item__text {
   align-items: baseline;
   padding: 0;
   color: var(--fg);
-  font-size: var(--text-sm);
+  font-size: var(--text-base);
   font-weight: var(--w-medium);
   letter-spacing: 0.02em;
 }
@@ -1856,7 +1884,7 @@ tr[data-role="cancelled"] .item__text {
   background: var(--surface-inverse);
   color: var(--on-inverse);
   box-shadow: var(--shadow-menu);
-  font-size: var(--text-sm);
+  font-size: var(--text-base);
   text-align: center;
   overflow-wrap: anywhere;
   pointer-events: auto;
@@ -1952,7 +1980,7 @@ tr[data-role="cancelled"] .item__text {
   }
 
   .detail__title {
-    font-size: var(--text-sm);
+    font-size: var(--text-base);
   }
 }
 
@@ -2305,7 +2333,7 @@ tr[data-role="cancelled"] .item__text {
 .setting__hint {
   margin-top: var(--space-2);
   color: var(--fg-2);
-  font-size: var(--text-sm);
+  font-size: var(--text-base);
 }
 
 .setting__control {
@@ -2340,13 +2368,13 @@ tr[data-role="cancelled"] .item__text {
 
 .setting__field-label {
   color: var(--fg-2);
-  font-size: var(--text-sm);
+  font-size: var(--text-base);
 }
 
 .setting__control--stack .field__input {
   width: 100%;
   font-family: var(--font-mono);
-  font-size: var(--text-sm);
+  font-size: var(--text-base);
 }
 
 /* 应用名称是给人看的普通文字，不用路径那样的等宽字体 */
@@ -2443,7 +2471,7 @@ tr[data-role="cancelled"] .item__text {
 .steps li.is-empty {
   grid-template-columns: minmax(0, 1fr);
   color: var(--fg-2);
-  font-size: var(--text-sm);
+  font-size: var(--text-base);
 }
 
 .steps li.is-empty::before {
@@ -2454,7 +2482,7 @@ tr[data-role="cancelled"] .item__text {
   display: block;
   margin-top: var(--space-2);
   color: var(--fg-2);
-  font-size: var(--text-sm);
+  font-size: var(--text-base);
 }
 
 /* 状态与结果：颜色只借已有的语义令牌 */
@@ -2510,7 +2538,7 @@ tr[data-role="cancelled"] .item__text {
 /* 计划详情：进度那行数字用等宽对齐 */
 .progress-line {
   color: var(--fg-2);
-  font-size: var(--text-sm);
+  font-size: var(--text-base);
   font-variant-numeric: tabular-nums;
 }
 
@@ -2554,7 +2582,7 @@ tr[data-role="cancelled"] .item__text {
 
 .run-row__title {
   overflow: hidden;
-  font-size: var(--text-sm);
+  font-size: var(--text-base);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -2646,7 +2674,7 @@ tr[data-role="cancelled"] .item__text {
   gap: var(--space-8);
   padding: var(--space-6) var(--space-8);
   border-radius: var(--radius-sm);
-  font-size: var(--text-sm);
+  font-size: var(--text-base);
   cursor: pointer;
 }
 
@@ -2681,7 +2709,7 @@ tr[data-role="cancelled"] .item__text {
 .pick--empty {
   padding: var(--space-8);
   color: var(--fg-2);
-  font-size: var(--text-sm);
+  font-size: var(--text-base);
   cursor: default;
 }
 
@@ -2749,13 +2777,13 @@ tr[data-role="cancelled"] .item__text {
 }
 
 .terminal-side__label {
-  font-size: var(--text-sm);
+  font-size: var(--text-base);
   color: var(--fg-2);
 }
 
 .terminal-side__result {
   margin: 0;
-  font-size: var(--text-sm);
+  font-size: var(--text-base);
   color: var(--ok);
 }
 
@@ -2899,7 +2927,7 @@ tr[data-role="cancelled"] .item__text {
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
-  font-size: var(--text-sm);
+  font-size: var(--text-base);
 }
 
 .prompt-list__badge {
@@ -3046,7 +3074,7 @@ tr[data-role="cancelled"] .item__text {
   display: flex;
   align-items: center;
   gap: var(--space-8);
-  font-size: var(--text-sm);
+  font-size: var(--text-base);
   color: var(--fg-2);
 }
 
@@ -3122,7 +3150,7 @@ tr[data-tested='false'] .time {
   padding: var(--space-6) var(--space-8);
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
-  font-size: var(--text-sm);
+  font-size: var(--text-base);
   overflow-wrap: anywhere;
 }
 
@@ -3150,7 +3178,7 @@ tr[data-tested='false'] .time {
   gap: var(--space-4) var(--space-8);
   padding: var(--space-6) 0;
   border-bottom: 1px solid var(--border);
-  font-size: var(--text-sm);
+  font-size: var(--text-base);
   overflow-wrap: anywhere;
 }
 
@@ -3187,7 +3215,7 @@ tr[data-tested='false'] .time {
 
 .code-output {
   margin-top: var(--space-12);
-  font-size: var(--text-sm);
+  font-size: var(--text-base);
 }
 
 .code-output summary {
@@ -3221,7 +3249,7 @@ tr[data-tested='false'] .time {
 
 .setting__status {
   margin: 0;
-  font-size: var(--text-sm);
+  font-size: var(--text-base);
   color: var(--fg-2);
 }
 
@@ -3456,7 +3484,7 @@ tr[data-tested='false'] .time {
   gap: var(--space-4);
   padding: var(--space-6) var(--space-4);
   border-bottom: 1px solid var(--border-2);
-  font-size: var(--text-sm);
+  font-size: var(--text-base);
 }
 
 .pick-list li:last-child {
@@ -3472,7 +3500,7 @@ tr[data-tested='false'] .time {
 .pick-list .pick-empty {
   padding: var(--space-6);
   color: var(--fg-2);
-  font-size: var(--text-sm);
+  font-size: var(--text-base);
 }
 
 /* 「自动 vibe coding」对话框里的工具选项 */
@@ -3506,7 +3534,7 @@ tr[data-tested='false'] .time {
 
 .path-editor__empty {
   color: var(--fg-2);
-  font-size: var(--text-sm);
+  font-size: var(--text-base);
 }
 
 .path-editor__move {
@@ -3546,7 +3574,7 @@ tr[data-tested='false'] .time {
   width: auto;
   min-width: 8rem;
   padding: var(--space-4) var(--space-2);
-  font-size: var(--text-sm);
+  font-size: var(--text-base);
 }
 
 /* 看板：按项目状态配置的列横向排列，列多时横向滚动，而不是写死四列把后加的列挤爆 */
@@ -3581,7 +3609,7 @@ tr[data-tested='false'] .time {
   gap: var(--space-2);
   padding: var(--space-2) var(--space-6);
   border-bottom: 1px solid var(--border-2);
-  font-size: var(--text-sm);
+  font-size: var(--text-base);
   font-weight: 600;
 }
 
@@ -3637,7 +3665,7 @@ tr[data-tested='false'] .time {
 .board__card-title {
   display: block;
   margin-top: 2px;
-  font-size: var(--text-sm);
+  font-size: var(--text-base);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -3695,7 +3723,7 @@ tr[data-tested='false'] .time {
 
 .overview-page__text {
   color: var(--fg-2);
-  font-size: var(--text-sm);
+  font-size: var(--text-base);
 }
 
 .overview-section {
@@ -3798,7 +3826,7 @@ tr[data-tested='false'] .time {
 .overview__empty {
   padding: var(--space-32) var(--space-20);
   color: var(--fg-2);
-  font-size: var(--text-sm);
+  font-size: var(--text-base);
   line-height: 20px;
   text-align: center;
 }
@@ -3840,7 +3868,7 @@ tr[data-tested='false'] .time {
   min-width: 0;
   overflow: hidden;
   color: var(--fg);
-  font-size: var(--text-sm);
+  font-size: var(--text-base);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -3914,7 +3942,7 @@ tr[data-tested='false'] .time {
   align-items: center;
   gap: var(--space-8);
   min-width: 0;
-  font: var(--w-semibold) var(--text-base) / 20px var(--font-sans);
+  font: var(--w-semibold) var(--text-base) / 22px var(--font-sans);
   letter-spacing: 0;
 }
 
@@ -4007,7 +4035,7 @@ tr[data-tested='false'] .time {
   grid-column: 1;
   grid-row: 1;
   min-width: 0;
-  font: var(--w-medium) var(--text-sm) / 20px var(--font-sans);
+  font: var(--w-medium) var(--text-base) / 22px var(--font-sans);
   letter-spacing: 0;
 }
 

@@ -177,6 +177,21 @@ window.runScenarios = async function () {
     expect(text('#project-count') === '0', '侧栏的项目数应为 0');
   });
 
+  await scenario('侧栏：没有项目时也能管理全局默认提示词', async () => {
+    click('#sidebar-prompts');
+    await until(() => dialogOpen('prompt-dialog'), '打开管理 AI 提示词');
+    expect(text('#prompt-context').includes('全局默认'), `应提示在管理全局默认：${text('#prompt-context')}`);
+    expect(
+      text('#prompt-list').includes('需求默认') && text('#prompt-list').includes('缺陷默认'),
+      '全局默认列表应有需求默认/缺陷默认',
+    );
+    expect($('#prompt-new-tools').hidden, '全局模式下不应出现“新建提示词”');
+    expect($('#prompt-vars-manage').hidden, '全局模式下不应出现“管理变量”');
+    expect($('#prompt-template').value.length > 0, '默认提示词内容应非空');
+    cancelDialog('prompt-dialog');
+    await until(() => !dialogOpen('prompt-dialog'), '关闭管理 AI 提示词');
+  });
+
   await scenario('新建项目：必填校验与保存', async () => {
     click('#new-project');
     await until(() => dialogOpen('project-dialog'), '新建项目对话框打开');

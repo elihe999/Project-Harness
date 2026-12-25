@@ -80,6 +80,9 @@
     <nav class="projects" id="project-list" aria-label="项目列表"></nav>
 
     <div class="sidebar__footer">
+      <button type="button" class="button button--ghost sidebar__manage" id="sidebar-prompts">
+        <svg class="icon" aria-hidden="true"><use href="#i-spark"></use></svg>管理 AI 提示词
+      </button>
       <button type="button" class="button button--ghost sidebar__manage" id="open-settings" aria-pressed="false">
         <svg class="icon" aria-hidden="true"><use href="#i-sliders"></use></svg>设置
       </button>
@@ -1471,7 +1474,7 @@
     </div>
     <div class="prompt-config">
       <div class="prompt-config__list">
-        <div class="prompt-tools">
+        <div class="prompt-tools" id="prompt-new-tools">
           <input class="field__input" id="prompt-new-name" type="text" maxlength="100" autocomplete="off" placeholder="新提示词名称">
           <button type="button" class="button button--ghost" id="prompt-create-template">新建</button>
         </div>
@@ -1490,13 +1493,13 @@
             <ul class="prompt-var-suggest" id="prompt-var-suggest" hidden></ul>
           </div>
         </div>
-        <div class="prompt-vars-manage">
+        <div class="prompt-vars-manage" id="prompt-vars-manage">
           <span class="field__hint" id="prompt-vars-count">项目级变量：0 个</span>
           <button type="button" class="button button--ghost" id="prompt-manage-variables">管理变量</button>
         </div>
       </div>
       <div class="prompt-config__preview">
-        <span class="field__label">预览（针对当前工单）</span>
+        <span class="field__label" id="prompt-preview-label">预览（针对当前工单）</span>
         <pre class="prompt-preview" id="prompt-preview"></pre>
       </div>
     </div>

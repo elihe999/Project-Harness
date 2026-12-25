@@ -20,6 +20,7 @@ PUBLIC_METHODS = {
     "preview_item_prompt",
     "get_project_variables", "save_project_variables", "save_project_prompt_path",
     "list_prompt_templates", "save_prompt_template", "delete_prompt_template", "set_item_prompt_template",
+    "list_global_prompts", "save_global_prompt",
     "export_project", "save_project", "delete_project", "save_work_item",
     "set_work_item_status", "delete_work_item", "list_deleted_work_items",
     "restore_work_item", "purge_work_item", "list_item_types", "save_item_type",
@@ -383,6 +384,22 @@ class ApiTestCase(unittest.TestCase):
         preview = self.api.preview_item_prompt(self.login.id)
         self.assertIn("你好", preview["content"])
         self.assertIn("用户登录", preview["content"])
+
+    def test_global_prompts_seeded_and_editable(self):
+        got = self.api.list_global_prompts()
+        names = [t["name"] for t in got["templates"]]
+        self.assertIn("需求默认", names)
+        self.assertIn("缺陷默认", names)
+        saved = self.api.save_global_prompt("requirement", "全局需求 {{ref}}")
+        self.assertEqual(saved["template"]["content"], "全局需求 {{ref}}")
+
+    def test_new_project_copies_global_prompt(self):
+        self.api.save_global_prompt("requirement", "全局需求 {{ref}}")
+        project = self.store.create_project("全局套用")
+        tpl = next(
+            t for t in self.api.list_prompt_templates(project.id)["templates"] if t["name"] == "需求默认"
+        )
+        self.assertEqual(tpl["content"], "全局需求 {{ref}}")
 
     def test_exports(self):
         titled = self.store.create_work_item(self.blog.id, "带/斜杠:的名字")

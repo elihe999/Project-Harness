@@ -79,9 +79,9 @@ project-harness 界面的设计系统，机器可读版：`design-lint.mjs` 读�
 
 | Token | Value | Use |
 | --- | --- | --- |
-| `--font-sans` | `"Segoe UI", "Microsoft YaHei UI", "Noto Sans SC", "PingFang SC", system-ui, sans-serif` | 界面正文（13px / 14px） |
-| `--font-display` | `"Segoe UI", "Noto Sans SC", "PingFang SC", "Microsoft YaHei UI", sans-serif` | 标题（20px，字距 -0.02em） |
-| `--font-mono` | `"Cascadia Mono", "JetBrains Mono", ui-monospace, Consolas, Menlo, monospace` | 需求编号 REQ-001、快捷键提示 |
+| `--font-sans` | `"Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", "Noto Sans SC", "PingFang SC", system-ui, sans-serif` | 界面正文（14px / 行高 22px） |
+| `--font-display` | `"Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", "Noto Sans SC", "PingFang SC", sans-serif` | 标题（20px，字距 -0.02em）；中文与正文同一套字形 |
+| `--font-mono` | `"JetBrains Mono", "Cascadia Mono", "Microsoft YaHei UI", ui-monospace, Consolas, monospace` | 需求编号 REQ-001、代码路径、终端；拉丁字形来自打包的 `web/fonts/*.woff2`（SIL OFL 1.1），汉字回落到雅黑 |
 
 ## Spacing
 
@@ -119,7 +119,7 @@ project-harness 界面的设计系统，机器可读版：`design-lint.mjs` 读�
 - 语义色各有唯一用途：`--ok` 已完成、`--busy` 进行中 / 已暂停、`--urgent` 高优先级、`--danger*` 破坏性操作与错误。
   不要把它们当作装饰色。
 - 对比度门槛由 `tests/test_design_tokens.py` 强制：文字 ≥ 4.5:1，图标与控件边界 ≥ 3:1，浅色、深色两套都要过。
-- 字重只用三档：400（正文）、500（按钮、选中的行、标签）、600（标题）。字号只用 12 / 13 / 14 / 20px。
+- 字重只用三档：400（正文）、500（按钮、选中的行、标签）、600（标题）。字号只用 12 / 14 / 20px。
 - 不用纯黑 `#000` 和纯白 `#ffffff` 作大面积底色；阴影只用于对话框、菜单、提示条这些浮层。
 - 图标一律用 `index.html` 里的 SVG symbol（1.6px 描边的单线图标），不用 emoji。
 - 动效：即时反馈 80ms、确认 150ms、进场 220ms，缓动 `cubic-bezier(0.2, 0, 0, 1)`；

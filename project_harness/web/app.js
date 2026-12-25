@@ -154,8 +154,10 @@ const state = {
   fileEditingId: null, // 正在编辑的资料 id（null = 手工登记新资料）
   itemCases: [], // 当前工单覆盖的用例
   itemRuns: [], // 当前工单的运行记录（只读时间线）
-  promptItemId: null, // 「管理 AI 提示词」对话框当前针对的工单
+  promptItemId: null, // 「管理 AI 提示词」对话框当前用于预览的工单
   promptSelectedId: '', // 当前选中的提示词模板 id
+  promptGlobal: false, // true＝正在管理「全局默认提示词」（没有项目时）
+  promptProjectId: '', // 当前管理的项目 id（全局模式为空串）
   promptTemplates: [], // 当前项目的提示词池（内置 + 自定义）
   promptBuiltinVariables: [], // 内置变量清单（渲染变量按钮用）
   promptCustomVariables: [], // 项目级自定义变量（行式：{key,value,remark}）
@@ -411,6 +413,10 @@ const el = {
   promptNewName: $('prompt-new-name'),
   promptCreateTemplate: $('prompt-create-template'),
   promptDeleteTemplate: $('prompt-delete-template'),
+  promptNewTools: $('prompt-new-tools'),
+  promptVarsManage: $('prompt-vars-manage'),
+  promptPreviewLabel: $('prompt-preview-label'),
+  sidebarPrompts: $('sidebar-prompts'),
   promptSource: $('prompt-source'),
   promptSave: $('prompt-save'),
   promptVarSuggest: $('prompt-var-suggest'),
@@ -1099,9 +1105,10 @@ const TERMINAL_COLOR_FIELDS = [
   { key: 'brightWhite', label: '亮白' },
 ];
 
-// 内置默认外观：一套高对比的深色主题，命令行的灰色提示文字也看得清
+// 内置默认外观：一套高对比的深色主题，命令行的灰色提示文字也看得清。
+// 等宽只带拉丁字形，后面的雅黑接住中文输出，免得终端里的汉字掉到别的字族。
 const DEFAULT_TERMINAL = {
-  fontFamily: 'Consolas, "Courier New", monospace',
+  fontFamily: '"JetBrains Mono", Consolas, "Microsoft YaHei UI", monospace',
   fontSize: 13,
   theme: {
     background: '#1e1e1e',
@@ -5604,32 +5611,93 @@ async function askDeleteItem(itemId) {
 }
 
 /** 打开「管理 AI 提示词」：管理项目提示词池，并按当前工单实时预览。 */
+/** 详情底部按钮：针对当前工单打开提示词管理（预览用这条工单）。 */
 async function openPromptConfigDialog() {
   const item = currentItem();
   if (!item) return;
-  state.promptItemId = item.id;
-  el.promptContext.textContent = `${item.ref} ${item.title}`;
+  await openPromptManager(item.project_id, item.id, item.prompt_template_id || '');
+}
+
+/** 侧栏按钮：有当前项目就管理它，没有项目就管理全局默认提示词。 */
+async function openPromptFromSidebar() {
+  const project = currentProject();
+  if (!project) {
+    await openPromptManager('', '', '');
+    return;
+  }
+  let itemId = '';
+  const selected = state.selectedId ? findItem(state.selectedId) : null;
+  if (selected && selected.project_id === project.id) {
+    itemId = selected.id;
+  } else if (state.items && state.items.length) {
+    itemId = state.items[0].id;
+  }
+  await openPromptManager(project.id, itemId, '');
+}
+
+/**
+ * 打开提示词管理。projectId 为空＝管理全局默认提示词（没有项目时）。
+ * itemId 只用于预览；为空时预览区显示原文。
+ */
+async function openPromptManager(projectId, itemId, preferId) {
+  state.promptGlobal = !projectId;
+  state.promptProjectId = projectId || '';
+  state.promptItemId = itemId || '';
+  state.promptCustomVariables = [];
+  state.promptBuiltinVariables = [];
   el.promptError.hidden = true;
   el.promptNewName.value = '';
-  const listResult = await call('list_prompt_templates', item.project_id);
+  let listResult;
+  if (state.promptGlobal) {
+    listResult = await call('list_global_prompts');
+  } else {
+    listResult = await call('list_prompt_templates', projectId);
+  }
   if (!listResult.ok) {
     toast(listResult.error || '提示词没有读出来', 'error');
     return;
   }
   state.promptTemplates = listResult.templates || [];
   state.promptBuiltinVariables = listResult.variables || [];
-  syncPromptPathSelect(listResult);
-  const varsResult = await call('get_project_variables', item.project_id);
-  state.promptCustomVariables = varsResult.ok ? (varsResult.variables || []) : [];
+  if (state.promptGlobal) {
+    syncPromptPathSelect({ paths: [] });
+  } else {
+    syncPromptPathSelect(listResult);
+    const varsResult = await call('get_project_variables', projectId);
+    state.promptCustomVariables = varsResult.ok ? (varsResult.variables || []) : [];
+  }
+  applyPromptMode();
   updatePromptVarsCount();
   renderPromptVars(promptVariableOptions());
-  let selected = item.prompt_template_id || defaultPromptTemplateId(item.type);
+  if (state.promptGlobal) {
+    el.promptContext.textContent = '全局默认提示词（新建项目时套用）';
+  } else {
+    const preview = itemId ? findItem(itemId) : null;
+    el.promptContext.textContent = preview ? `${preview.ref} ${preview.title}` : '';
+  }
+  let selected = preferId || '';
+  if (!selected && !state.promptGlobal && state.promptItemId) {
+    const preview = findItem(state.promptItemId);
+    if (preview) selected = defaultPromptTemplateId(preview.type);
+  }
   if (!state.promptTemplates.some((t) => t.id === selected)) {
     selected = state.promptTemplates.length ? state.promptTemplates[0].id : '';
   }
   renderPromptList(selected);
   selectPromptTemplate(selected);
   openDialog(el.promptDialog);
+}
+
+/** 按是否全局模式，切换对话框里“新建 / 变量管理 / 预览标题”的显示。 */
+function applyPromptMode() {
+  const global = state.promptGlobal;
+  if (el.promptNewTools) el.promptNewTools.hidden = global;
+  if (el.promptVarsManage) el.promptVarsManage.hidden = global;
+  if (el.promptPreviewLabel) {
+    el.promptPreviewLabel.textContent = global
+      ? '预览（原始文本，未套用工单变量）'
+      : '预览（针对当前工单）';
+  }
 }
 
 /** 按工单类型找默认提示词（需求→需求默认，缺陷→缺陷默认），找不到就取第一条。 */
@@ -5903,8 +5971,8 @@ function updatePromptVarsCount() {
 }
 
 function openPromptVarsDialog() {
-  const item = state.promptItemId ? findItem(state.promptItemId) : null;
-  if (!item) return;
+  const projectId = state.promptProjectId;
+  if (state.promptGlobal || !projectId) return;
   el.promptVarsError.hidden = true;
   renderPromptVarsRows(state.promptCustomVariables || []);
   openDialog(el.promptVarsDialog);
@@ -5960,8 +6028,8 @@ function collectPromptVarsRows() {
 
 async function savePromptVars(event) {
   event.preventDefault();
-  const item = state.promptItemId ? findItem(state.promptItemId) : null;
-  if (!item) return;
+  const projectId = state.promptProjectId;
+  if (state.promptGlobal || !projectId) return;
   const rows = collectPromptVarsRows();
   const invalid = rows.find((row) => !/^[A-Za-z_][A-Za-z0-9_]*$/.test(row.key));
   if (invalid) {
@@ -5971,7 +6039,7 @@ async function savePromptVars(event) {
   }
   el.promptVarsError.hidden = true;
   const result = await busy(el.promptVarsSave, '保存中…', () =>
-    call('save_project_variables', item.project_id, rows),
+    call('save_project_variables', projectId, rows),
   );
   if (!result.ok) {
     el.promptVarsError.textContent = result.error || '变量保存失败';
@@ -5987,13 +6055,18 @@ async function savePromptVars(event) {
 
 let promptPreviewTimer = null;
 
-/** 防抖后用当前草稿提示词 + 草稿变量渲染一次预览。 */
+/** 防抖后用当前草稿提示词渲染预览；没工单（或全局模式）时直接显示原文。 */
 function renderPromptPreview() {
   if (promptPreviewTimer) clearTimeout(promptPreviewTimer);
   promptPreviewTimer = setTimeout(async () => {
+    if (!el.promptDialog.open) return;
+    const content = el.promptTemplate.value;
     const itemId = state.promptItemId;
-    if (!itemId || !el.promptDialog.open) return;
-    const result = await call('preview_item_prompt', itemId, el.promptTemplate.value, promptVariablesMap());
+    if (state.promptGlobal || !itemId) {
+      el.promptPreview.textContent = content || '（提示词为空）';
+      return;
+    }
+    const result = await call('preview_item_prompt', itemId, content, promptVariablesMap());
     if (!result.ok) {
       el.promptPreview.textContent = result.error || '预览失败';
       return;
@@ -6020,10 +6093,20 @@ async function reloadPromptTemplates(projectId, selectId) {
   selectPromptTemplate(target);
 }
 
+async function reloadPromptGlobal(selectId) {
+  const listResult = await call('list_global_prompts');
+  state.promptTemplates = listResult.ok ? (listResult.templates || []) : [];
+  state.promptBuiltinVariables = listResult.ok ? (listResult.variables || []) : [];
+  let target = selectId || '';
+  if (!state.promptTemplates.some((t) => t.id === target)) {
+    target = state.promptTemplates.length ? state.promptTemplates[0].id : '';
+  }
+  renderPromptList(target);
+  selectPromptTemplate(target);
+}
+
 async function savePromptConfig(event) {
   event.preventDefault();
-  const item = state.promptItemId ? findItem(state.promptItemId) : null;
-  if (!item) return;
   const name = el.promptTemplateName.value.trim();
   if (!name) {
     showPromptError('请填写提示词名称');
@@ -6032,23 +6115,37 @@ async function savePromptConfig(event) {
   }
   el.promptError.hidden = true;
   const content = el.promptTemplate.value;
+  if (state.promptGlobal) {
+    const globalResult = await busy(el.promptSave, '保存中…', () =>
+      call('save_global_prompt', state.promptSelectedId || '', content),
+    );
+    if (!globalResult.ok) {
+      showPromptError(globalResult.error || '保存失败');
+      return;
+    }
+    toast('全局默认提示词已保存');
+    await reloadPromptGlobal(state.promptSelectedId);
+    return;
+  }
+  const projectId = state.promptProjectId;
+  if (!projectId) return;
   const result = await busy(el.promptSave, '保存中…', () =>
-    call('save_prompt_template', item.project_id, state.promptSelectedId || '', name, content),
+    call('save_prompt_template', projectId, state.promptSelectedId || '', name, content),
   );
   if (!result.ok) {
     showPromptError(result.error || '保存失败');
     return;
   }
-
   if (result.template && result.template.file_error) toast(result.template.file_error, 'error');
   toast('提示词已保存');
-  await reloadPromptTemplates(item.project_id, result.template ? result.template.id : '');
+  await reloadPromptTemplates(projectId, result.template ? result.template.id : '');
 }
 
 /** 用输入框里的名称新建一条自定义提示词，并切到它继续编辑。 */
 async function createPromptTemplate() {
-  const item = state.promptItemId ? findItem(state.promptItemId) : null;
-  if (!item) return;
+  if (state.promptGlobal) return;
+  const projectId = state.promptProjectId;
+  if (!projectId) return;
   const name = el.promptNewName.value.trim();
   if (!name) {
     el.promptNewName.focus();
@@ -6056,7 +6153,7 @@ async function createPromptTemplate() {
     return;
   }
   const result = await busy(el.promptCreateTemplate, '创建中…', () =>
-    call('save_prompt_template', item.project_id, '', name, el.promptTemplate.value),
+    call('save_prompt_template', projectId, '', name, el.promptTemplate.value),
   );
   if (!result.ok) {
     toast(result.error || '创建失败', 'error');
@@ -6064,14 +6161,15 @@ async function createPromptTemplate() {
   }
   el.promptNewName.value = '';
   toast(`已创建提示词「${result.template.name}」`);
-  await reloadPromptTemplates(item.project_id, result.template.id);
+  await reloadPromptTemplates(projectId, result.template.id);
 }
 
 /** 删除当前选中项（内置不可删）；引用它的工单会回退到按类型默认。 */
 async function deletePromptTemplate() {
-  const item = state.promptItemId ? findItem(state.promptItemId) : null;
+  if (state.promptGlobal) return;
+  const projectId = state.promptProjectId;
   const template = currentPromptTemplate();
-  if (!item || !template) return;
+  if (!projectId || !template) return;
   if (template.builtin) {
     toast('内置提示词不能删除', 'error');
     return;
@@ -6087,7 +6185,7 @@ async function deletePromptTemplate() {
     return;
   }
   toast('已删除该提示词');
-  await reloadPromptTemplates(item.project_id, defaultPromptTemplateId(item.type));
+  await reloadPromptTemplates(projectId, '');
 }
 
 async function writeClipboard(text) {
@@ -7419,6 +7517,7 @@ function bind() {
     el.detailActivityToggle.setAttribute('aria-expanded', String(state.ui.activityExpanded));
   });
   el.copyPrompt.addEventListener('click', guard(openPromptConfigDialog));
+  el.sidebarPrompts.addEventListener('click', guard(openPromptFromSidebar));
   el.promptForm.addEventListener('submit', guard(savePromptConfig));
   el.promptTemplate.addEventListener('input', () => {
     renderPromptPreview();
