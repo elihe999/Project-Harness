@@ -2744,6 +2744,18 @@ tr[data-role="cancelled"] .item__text {
   background: var(--surface-hover);
 }
 
+.prompt-tools {
+  display: flex;
+  gap: var(--space-8);
+  flex-wrap: wrap;
+  align-items: center;
+}
+
+.prompt-tools .field__input {
+  flex: 1;
+  min-width: 160px;
+}
+
 .prompt-preview {
   margin: 0;
   padding: var(--space-8) var(--space-10);

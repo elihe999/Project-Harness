@@ -177,6 +177,7 @@ class WorkItem:
     end_at: str = ""
     iteration_id: str = ""
     parent_id: str = ""
+    prompt_template_id: str = ""
     deleted_at: str = ""
     status_label: str = ""
     status_role: str = ""

@@ -545,9 +545,48 @@ class Api:
             extra = custom_variables if isinstance(custom_variables, dict) else None
         else:
             # 用已保存的模板：自定义变量也要跟着已保存的那份，真实生成（vibe 预填）才不会丢变量
-            content, _source, saved_vars = self._resolve_project_prompt(project.id, item.type)
+            content, _source, saved_vars = self._resolve_item_prompt(project.id, item)
             extra = custom_variables if isinstance(custom_variables, dict) else saved_vars
         return {"content": export.render_prompt(content, project, item, extra), "ref": item.ref, "title": item.title}
+
+    def _resolve_item_prompt(self, project_id: str, item) -> tuple:
+        """工单最终生效的模板：选用的命名模板优先，否则按 类型→通用→默认。"""
+        template_id = (getattr(item, "prompt_template_id", "") or "").strip()
+        if template_id:
+            template = self._store.get_prompt_template(template_id)
+            if template is not None and template["project_id"] == project_id:
+                return template["content"], "template", template.get("variables") or {}
+        return self._resolve_project_prompt(project_id, item.type)
+
+    @_endpoint()
+    def list_prompt_templates(self, project_id: str) -> Dict[str, Any]:
+        """项目下所有命名提示词模板。"""
+        return {"templates": self._store.list_prompt_templates(project_id)}
+
+    @_endpoint()
+    def save_prompt_template(
+        self, project_id: str, template_id: str = "", name: str = "",
+        content: str = "", custom_variables: Optional[Dict[str, str]] = None,
+    ) -> Dict[str, Any]:
+        """新建或更新一套命名模板；名称在项目内唯一。"""
+        if custom_variables is not None and not isinstance(custom_variables, dict):
+            raise ValidationError("自定义变量必须是一组名称和值", field="custom_variables")
+        template = self._store.save_prompt_template(
+            project_id, template_id, name, content, custom_variables
+        )
+        return {"template": template}
+
+    @_endpoint()
+    def delete_prompt_template(self, template_id: str) -> Dict[str, Any]:
+        """删掉一套命名模板；引用它的工单回退到自动按类型。"""
+        self._store.delete_prompt_template(template_id)
+        return {}
+
+    @_endpoint()
+    def set_item_prompt_template(self, item_id: str, template_id: str = "") -> Dict[str, Any]:
+        """设置工单选用的命名模板；空即恢复自动按类型。"""
+        self._store.set_item_prompt_template(item_id, template_id)
+        return {}
 
     @_endpoint()
     def export_work_item(self, item_id: str) -> Dict[str, Any]:

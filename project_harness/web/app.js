@@ -152,7 +152,9 @@ const state = {
   itemCases: [], // 当前工单覆盖的用例
   itemRuns: [], // 当前工单的运行记录（只读时间线）
   promptItemId: null, // 「提示词配置」对话框当前针对的工单
-  promptScope: '', // 「提示词配置」当前编辑的范围：''＝通用，其余＝工单类型 key
+  promptScope: '', // 「提示词配置」当前编辑的范围：''＝通用，工单类型 key，或 tpl:<id>＝命名模板
+  promptTemplates: [], // 当前项目下的命名提示词模板
+  promptBuiltinVariables: [], // 内置变量清单（渲染变量按钮用）
   verification: null, // 当前工单的验收命令配置
   iterations: [], // 项目下的时间盒
   iterationFilter: '', // '' = 全部；'none' = 无归属；其余是迭代 id
@@ -393,6 +395,9 @@ const el = {
   promptPreview: $('prompt-preview'),
   promptError: $('prompt-error'),
   promptScope: $('prompt-scope'),
+  promptNewName: $('prompt-new-name'),
+  promptCreateTemplate: $('prompt-create-template'),
+  promptDeleteTemplate: $('prompt-delete-template'),
   promptSource: $('prompt-source'),
   promptReset: $('prompt-reset'),
   promptSave: $('prompt-save'),
@@ -421,6 +426,7 @@ const el = {
   itemStartAt: $('item-start-at'),
   itemEndAt: $('item-end-at'),
   itemEndAtError: $('item-end-at-error'),
+  itemPromptTemplate: $('item-prompt-template'),
   itemDesc: $('item-desc'),
   itemDescLabel: $('item-desc-label'),
   itemDescHint: $('item-desc-hint'),
@@ -5474,6 +5480,7 @@ async function openPromptConfigDialog() {
   state.promptItemId = item.id;
   el.promptContext.textContent = `${item.ref} ${item.title}`;
   el.promptError.hidden = true;
+  await loadPromptTemplates(item.project_id);
   buildPromptScopeOptions(item.type);
   await loadPromptScope(item.type);
   openDialog(el.promptDialog);
@@ -5481,10 +5488,14 @@ async function openPromptConfigDialog() {
 }
 
 /** 应用范围下拉：通用 + 每个工单类型，默认选中当前工单类型。 */
-function buildPromptScopeOptions(currentType) {
-  const options = [new Option('通用（所有类型）', '', false, currentType === '')];
+function buildPromptScopeOptions(selectedScope) {
+  const options = [new Option('通用（所有类型）', '', false, selectedScope === '')];
   (state.types || []).forEach((type) => {
-    options.push(new Option(type.name, type.key, false, type.key === currentType));
+    options.push(new Option(type.name, type.key, false, type.key === selectedScope));
+  });
+  (state.promptTemplates || []).forEach((template) => {
+    const value = `tpl:${template.id}`;
+    options.push(new Option(`模板 · ${template.name}`, value, false, value === selectedScope));
   });
   el.promptScope.replaceChildren(...options);
 }
@@ -5495,11 +5506,25 @@ async function loadPromptScope(scope) {
   if (!item) return;
   state.promptScope = scope;
   el.promptScope.value = scope;
+  el.promptNewName.value = '';
+  const isTemplate = scope.indexOf('tpl:') === 0;
+  el.promptDeleteTemplate.hidden = !isTemplate;
+  el.promptReset.hidden = isTemplate;
+  if (isTemplate) {
+    const template = (state.promptTemplates || []).find((row) => row.id === scope.slice(4));
+    el.promptTemplate.value = template ? template.content : '';
+    el.promptVariables.value = serializePromptVariables(template ? template.variables : {});
+    el.promptSource.textContent = template ? `命名模板「${template.name}」` : '命名模板';
+    renderPromptVars(state.promptBuiltinVariables || []);
+    renderPromptPreview();
+    return;
+  }
   const result = await call('get_project_prompt', item.project_id, scope);
   if (!result.ok) {
     toast(result.error || '提示词模板没有读出来', 'error');
     return;
   }
+  state.promptBuiltinVariables = result.variables || [];
   el.promptTemplate.value = result.content || '';
   el.promptVariables.value = serializePromptVariables(result.custom_variables);
   el.promptSource.textContent = promptSourceText(result);
@@ -5601,16 +5626,24 @@ async function savePromptConfig(event) {
   const content = el.promptTemplate.value;
   const custom = parsePromptVariables();
   el.promptError.hidden = true;
-  const result = await busy(el.promptSave, '保存中…', () =>
-    call('save_project_prompt', item.project_id, content, scope, custom),
-  );
+  const isTemplate = scope.indexOf('tpl:') === 0;
+  const result = await busy(el.promptSave, '保存中…', () => {
+    if (isTemplate) {
+      const template = (state.promptTemplates || []).find((row) => row.id === scope.slice(4));
+      return call('save_prompt_template', item.project_id, scope.slice(4), template ? template.name : '', content, custom);
+    }
+    return call('save_project_prompt', item.project_id, content, scope, custom);
+  });
   if (!result.ok) {
     el.promptError.textContent = result.error || '保存失败';
     el.promptError.hidden = false;
     return;
   }
   if (result.file_error) toast(result.file_error, 'error');
+  else if (isTemplate) toast('命名模板已保存');
   else toast(content.trim() ? (scope ? '该类型的提示词模板已保存' : '通用提示词模板已保存') : '已清除这份模板');
+  await loadPromptTemplates(item.project_id);
+  buildPromptScopeOptions(scope);
   await loadPromptScope(scope);
 }
 
@@ -5625,6 +5658,51 @@ async function resetPromptConfig() {
   }
   await loadPromptScope(scope);
   toast(scope ? '已清除该类型的自定义模板' : '已恢复默认模板');
+}
+
+/** 用当前编辑内容新建一套命名模板，并切到它继续编辑。 */
+async function createPromptTemplate() {
+  const item = state.promptItemId ? findItem(state.promptItemId) : null;
+  if (!item) return;
+  const name = el.promptNewName.value.trim();
+  if (!name) {
+    el.promptNewName.focus();
+    toast('先填一个模板名称', 'error');
+    return;
+  }
+  const content = el.promptTemplate.value;
+  const custom = parsePromptVariables();
+  const result = await busy(el.promptCreateTemplate, '创建中…', () =>
+    call('save_prompt_template', item.project_id, '', name, content, custom),
+  );
+  if (!result.ok) {
+    toast(result.error || '创建失败', 'error');
+    return;
+  }
+  const template = result.template;
+  await loadPromptTemplates(item.project_id);
+  const scope = `tpl:${template.id}`;
+  buildPromptScopeOptions(scope);
+  el.promptScope.value = scope;
+  await loadPromptScope(scope);
+  toast(`已创建命名模板「${template.name}」`);
+}
+
+/** 删除当前选中的命名模板（引用它的工单会回退到自动按类型）。 */
+async function deletePromptTemplate() {
+  const item = state.promptItemId ? findItem(state.promptItemId) : null;
+  const scope = state.promptScope || '';
+  if (!item || scope.indexOf('tpl:') !== 0) return;
+  const result = await call('delete_prompt_template', scope.slice(4));
+  if (!result.ok) {
+    toast(result.error || '删除失败', 'error');
+    return;
+  }
+  await loadPromptTemplates(item.project_id);
+  buildPromptScopeOptions('');
+  el.promptScope.value = '';
+  await loadPromptScope('');
+  toast('已删除该命名模板');
 }
 
 async function writeClipboard(text) {
@@ -5758,7 +5836,27 @@ function openProjectDialog(project) {
 
 const itemDialog = { editingId: null, typeKey: 'requirement' };
 
-function openItemDialog(itemId) {
+/** 拉取当前项目的命名提示词模板，缓存到 state.promptTemplates。 */
+async function loadPromptTemplates(projectId) {
+  if (!projectId) {
+    state.promptTemplates = [];
+    return state.promptTemplates;
+  }
+  const result = await call('list_prompt_templates', projectId);
+  state.promptTemplates = result.ok ? result.templates : [];
+  return state.promptTemplates;
+}
+
+/** 工单对话框里「提示词模板」下拉：自动（按类型）+ 各命名模板。 */
+function buildItemPromptTemplateOptions(selectedId) {
+  const options = [new Option('自动（按类型模板）', '', false, !selectedId)];
+  (state.promptTemplates || []).forEach((template) => {
+    options.push(new Option(template.name, template.id, false, template.id === selectedId));
+  });
+  el.itemPromptTemplate.replaceChildren(...options);
+}
+
+async function openItemDialog(itemId) {
   const item = itemId ? findItem(itemId) : null;
   if (itemId && !item) return;
   itemDialog.editingId = item ? item.id : null;
@@ -5807,6 +5905,11 @@ function openItemDialog(itemId) {
     })),
     () => {},
   );
+
+  const selectedTemplate = item ? item.prompt_template_id : '';
+  buildItemPromptTemplateOptions(selectedTemplate);
+  await loadPromptTemplates(state.projectId);
+  buildItemPromptTemplateOptions(selectedTemplate);
 
   // 仅“新建”且禅道已连接时才显示“从禅道同步”入口
   el.itemZentaoSync.hidden = !(state.zentao.connected && !item);
@@ -6751,6 +6854,8 @@ function bind() {
   el.promptTemplate.addEventListener('input', () => renderPromptPreview());
   el.promptVariables.addEventListener('input', () => renderPromptPreview());
   el.promptScope.addEventListener('change', guard(onPromptScopeChange));
+  el.promptCreateTemplate.addEventListener('click', guard(createPromptTemplate));
+  el.promptDeleteTemplate.addEventListener('click', guard(deletePromptTemplate));
   el.editItem.addEventListener('click', () => {
     if (state.selectedId) openItemDialog(state.selectedId);
   });
@@ -6930,6 +7035,8 @@ function bind() {
         applyFailure(el.itemForm, result);
         return;
       }
+      const tplResult = await call('set_item_prompt_template', result.item.id, el.itemPromptTemplate.value || '');
+      if (!tplResult.ok) toast(tplResult.error || '提示词模板没有设置成功', 'error');
       closeDialog(el.itemDialog);
       flashFresh(result.item.id);
       state.selectedId = result.item.id;

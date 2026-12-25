@@ -1056,6 +1056,12 @@
       <p class="field__hint" id="item-outcome-hint">每行一条。实现完成后，编码 Agent 会逐条核对。</p>
     </div>
 
+    <div class="field">
+      <label class="field__label" for="item-prompt-template">提示词模板<span class="field__optional">选填</span></label>
+      <select class="field__input" id="item-prompt-template"></select>
+      <p class="field__hint">默认按类型自动选模板；选了命名模板就只用它生成提示词。</p>
+    </div>
+
     <footer class="dialog__foot">
       <span class="dialog__context" id="item-context"></span>
       <button type="button" class="button button--ghost" data-close>取消</button>
@@ -1442,8 +1448,15 @@
     </header>
     <p class="dialog__hint" id="prompt-context"></p>
     <div class="field">
-      <label class="field__label" for="prompt-scope">应用范围</label>
+      <label class="field__label" for="prompt-scope">作用对象</label>
       <select class="field__input" id="prompt-scope"></select>
+    </div>
+    <div class="field">
+      <div class="prompt-tools">
+        <input class="field__input" id="prompt-new-name" type="text" maxlength="100" autocomplete="off" placeholder="新命名模板名称">
+        <button type="button" class="button button--ghost" id="prompt-create-template">存为新命名模板</button>
+        <button type="button" class="button button--ghost button--danger-text" id="prompt-delete-template" hidden>删除此模板</button>
+      </div>
     </div>
     <div class="field">
       <label class="field__label" for="prompt-template">模板（用 {{变量}} 注入工单内容，点下方变量插入）</label>

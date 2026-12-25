@@ -127,6 +127,7 @@ _WORK_ITEMS_TABLE = """CREATE TABLE IF NOT EXISTS work_items (
     created_at  TEXT NOT NULL,
     updated_at  TEXT NOT NULL,
     deleted_at  TEXT NOT NULL DEFAULT '',
+    prompt_template_id TEXT NOT NULL DEFAULT '',
     UNIQUE (project_id, type, number)
 )"""
 
@@ -324,6 +325,23 @@ _PROJECT_PROMPTS_TABLE = """CREATE TABLE IF NOT EXISTS project_prompts (
     PRIMARY KEY (project_id, type_key)
 )"""
 
+# 项目下的命名提示词模板：一个项目可以有多套，工单可选用其中一套（work_items.prompt_template_id）。
+# 与“通用 / 按类型模板”并存：工单选用的模板优先，没选才回退类型→通用→默认。
+_PROMPT_TEMPLATES_TABLE = """CREATE TABLE IF NOT EXISTS prompt_templates (
+    id         TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    name       TEXT NOT NULL,
+    content    TEXT NOT NULL DEFAULT '',
+    variables  TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL DEFAULT '',
+    UNIQUE (project_id, name)
+)"""
+
+_PROMPT_TEMPLATES_INDEX = (
+    "CREATE INDEX IF NOT EXISTS idx_prompt_templates_project ON prompt_templates(project_id)",
+)
+
 _SCHEMA = "\n".join(
     f"{statement};" for statement in (
         _PROJECTS_TABLE, _PROJECT_STATUSES_TABLE, _ITEM_TYPES_TABLE, _WORK_ITEMS_TABLE, _WORK_ITEMS_INDEX,
@@ -345,6 +363,8 @@ _SCHEMA = "\n".join(
         *_ACTIVITIES_INDEXES,
         _SETTINGS_TABLE,
         _PROJECT_PROMPTS_TABLE,
+        _PROMPT_TEMPLATES_TABLE,
+        *_PROMPT_TEMPLATES_INDEX,
     )
 )
 
@@ -1025,6 +1045,7 @@ class Store:
             self._migrate_work_item_softdelete()
             self._migrate_iteration_description()
             self._migrate_project_prompts()
+            self._migrate_work_item_prompt_template()
             self._seed_item_types()
             self._migrate_requirements()
             self._seed_project_statuses()
@@ -1254,6 +1275,113 @@ class Store:
             self._conn.execute(
                 "ALTER TABLE project_prompts ADD COLUMN variables TEXT NOT NULL DEFAULT '{}'"
             )
+
+    def _migrate_work_item_prompt_template(self) -> None:
+        """给旧库补上 work_items.prompt_template_id（工单选用的命名模板）；已有列就跳过。"""
+        columns = {item["name"] for item in self._conn.execute("PRAGMA table_info(work_items)")}
+        if columns and "prompt_template_id" not in columns:
+            self._conn.execute(
+                "ALTER TABLE work_items ADD COLUMN prompt_template_id TEXT NOT NULL DEFAULT ''"
+            )
+
+    # ── 项目下的命名提示词模板 ──────────────────────────────
+
+    @staticmethod
+    def _prompt_template_json(row) -> Dict[str, object]:
+        return {
+            "id": row["id"],
+            "project_id": row["project_id"],
+            "name": row["name"],
+            "content": row["content"],
+            "variables": Store._parse_prompt_vars(row["variables"]),
+            "created_at": row["created_at"],
+            "updated_at": row["updated_at"],
+        }
+
+    @_synchronized
+    def list_prompt_templates(self, project_id: str) -> List[Dict[str, object]]:
+        rows = self._conn.execute(
+            "SELECT * FROM prompt_templates WHERE project_id = ? ORDER BY name", (project_id,)
+        ).fetchall()
+        return [self._prompt_template_json(row) for row in rows]
+
+    @_synchronized
+    def get_prompt_template(self, template_id: str) -> Optional[Dict[str, object]]:
+        row = self._conn.execute(
+            "SELECT * FROM prompt_templates WHERE id = ?", (template_id,)
+        ).fetchone()
+        return self._prompt_template_json(row) if row is not None else None
+
+    @_synchronized
+    def save_prompt_template(
+        self, project_id: str, template_id: str, name: str, content: str,
+        variables: Optional[Dict[str, str]] = None,
+    ) -> Dict[str, object]:
+        """新建或更新一套命名模板；名称在项目内唯一。"""
+        if not self._exists("projects", project_id):
+            raise NotFoundError("项目不存在或已被删除")
+        clean_name = _clean(name)
+        if not clean_name:
+            raise ValidationError("模板名称不能为空", field="name")
+        if len(clean_name) > 100:
+            raise ValidationError("模板名称最多 100 字", field="name")
+        text = content if isinstance(content, str) else ""
+        vars_text = json.dumps(variables or {}, ensure_ascii=False)
+        now = _now()
+        template_id = _clean(template_id)
+        if template_id:
+            current = self.get_prompt_template(template_id)
+            if current is None or current["project_id"] != project_id:
+                raise NotFoundError("模板不存在或已被删除")
+            clash = self._conn.execute(
+                "SELECT 1 FROM prompt_templates WHERE project_id = ? AND name = ? AND id != ?",
+                (project_id, clean_name, template_id),
+            ).fetchone()
+            if clash is not None:
+                raise DuplicateNameError("已经有同名的模板了", field="name")
+            self._conn.execute(
+                "UPDATE prompt_templates SET name = ?, content = ?, variables = ?, updated_at = ? "
+                "WHERE id = ?",
+                (clean_name, text, vars_text, now, template_id),
+            )
+        else:
+            clash = self._conn.execute(
+                "SELECT 1 FROM prompt_templates WHERE project_id = ? AND name = ?",
+                (project_id, clean_name),
+            ).fetchone()
+            if clash is not None:
+                raise DuplicateNameError("已经有同名的模板了", field="name")
+            template_id = uuid.uuid4().hex
+            self._conn.execute(
+                "INSERT INTO prompt_templates "
+                "(id, project_id, name, content, variables, created_at, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (template_id, project_id, clean_name, text, vars_text, now, now),
+            )
+        return self.get_prompt_template(template_id)
+
+    @_synchronized
+    def delete_prompt_template(self, template_id: str) -> None:
+        """删掉一套命名模板；引用它的工单回退到“自动按类型”。"""
+        self._delete("prompt_templates", template_id, "提示词模板")
+        self._conn.execute(
+            "UPDATE work_items SET prompt_template_id = '' WHERE prompt_template_id = ?",
+            (template_id,),
+        )
+
+    @_synchronized
+    def set_item_prompt_template(self, item_id: str, template_id: str) -> None:
+        """设置某条工单选用的命名模板；空即恢复“自动按类型”。"""
+        item = self.get_work_item(item_id)
+        template_id = _clean(template_id)
+        if template_id:
+            template = self.get_prompt_template(template_id)
+            if template is None or template["project_id"] != item.project_id:
+                raise NotFoundError("模板不存在或不属于这个项目")
+        self._conn.execute(
+            "UPDATE work_items SET prompt_template_id = ?, updated_at = ? WHERE id = ?",
+            (template_id, _now(), item_id),
+        )
 
     def _migrate_project_archived_at(self) -> None:
         """给旧库补上 projects.archived_at；已有列就跳过。"""

@@ -106,7 +106,7 @@ class StoreSchemaTestCase(StoreTestCase):
         expected = {
             "id", "project_id", "type", "number", "title", "description", "outcome",
             "status", "priority", "start_at", "end_at", "created_at", "updated_at",
-            "iteration_id", "parent_id", "deleted_at",
+            "iteration_id", "parent_id", "deleted_at", "prompt_template_id",
         }
         self.assertEqual(columns, expected)
         self.assertIn("UNIQUE (project_id, type, number)", ddl)  # 编号只在同一个类型里不重复

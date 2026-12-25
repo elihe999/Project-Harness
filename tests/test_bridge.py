@@ -18,6 +18,7 @@ from project_harness.storage import Store
 PUBLIC_METHODS = {
     "app_info", "list_projects", "projects_overview", "list_work_items", "build_prompt", "export_work_item",
     "get_project_prompt", "save_project_prompt", "preview_item_prompt",
+    "list_prompt_templates", "save_prompt_template", "delete_prompt_template", "set_item_prompt_template",
     "export_project", "save_project", "delete_project", "save_work_item",
     "set_work_item_status", "delete_work_item", "list_deleted_work_items",
     "restore_work_item", "purge_work_item", "list_item_types", "save_item_type",
@@ -344,6 +345,24 @@ class ApiTestCase(unittest.TestCase):
         preview = self.api.preview_item_prompt(self.login.id)
         self.assertIn("你好", preview["content"])
         self.assertIn("用户登录", preview["content"])
+
+    def test_named_prompt_template_used_by_item(self):
+        created = self.api.save_prompt_template(self.blog.id, "", "精简", "{{ref}} 只做这件事")
+        template = created["template"]
+        self.assertEqual(template["name"], "精简")
+        listed = self.api.list_prompt_templates(self.blog.id)["templates"]
+        self.assertEqual([row["name"] for row in listed], ["精简"])
+
+        # 绑定到工单后，预览用这套命名模板
+        self.api.set_item_prompt_template(self.login.id, template["id"])
+        preview = self.api.preview_item_prompt(self.login.id)
+        self.assertIn("只做这件事", preview["content"])
+        self.assertIn("REQ-001", preview["content"])
+
+        # 删除模板 → 工单回退自动按类型，预览不再用这套
+        self.api.delete_prompt_template(template["id"])
+        self.assertEqual(self.store.get_work_item(self.login.id).prompt_template_id, "")
+        self.assertNotIn("只做这件事", self.api.preview_item_prompt(self.login.id)["content"])
 
     def test_exports(self):
         titled = self.store.create_work_item(self.blog.id, "带/斜杠:的名字")
