@@ -1743,5 +1743,314 @@ class ProjectPromptTestCase(unittest.TestCase):
         self.assertEqual(rows, [{"key": "greeting", "value": "你好", "remark": ""}])
 
 
+class AutomationTaskTestCase(StoreTestCase):
+    """自动化任务定义与执行历史的存储层行为。"""
+
+    def _task(self, project_id, **overrides):
+        data = {
+            "name": "每日同步",
+            "type": "zentao_sync",
+            "schedule_kind": "daily",
+            "schedule_time": "09:30",
+            "filter_zt_project": "12",
+            "filter_zt_project_name": "禅道项目X",
+        }
+        data.update(overrides)
+        return self.store.save_automation_task(project_id, data)
+
+    def test_create_defaults_enabled_and_computes_next_run(self):
+        project = self.store.create_project("A")
+        task = self._task(project.id)
+        self.assertEqual(task.enabled, 1)
+        self.assertEqual(task.voice_notify, 0)  # 语音播报默认关闭
+        self.assertTrue(task.next_run_at)  # 启用即算好下次触发时刻
+        self.assertFalse(task.last_run_at)
+        again = self.store.get_automation_task(task.id)
+        self.assertEqual(again.name, "每日同步")
+
+    def test_duplicate_name_in_same_project_rejected(self):
+        project = self.store.create_project("A")
+        self._task(project.id)
+        with self.assertRaises(DuplicateNameError) as ctx:
+            self._task(project.id, schedule_time="08:00")
+        self.assertEqual(ctx.exception.field, "name")
+        other = self.store.create_project("B")
+        self._task(other.id)  # 不同项目可以同名
+
+    def test_name_length_and_blank_rejected(self):
+        project = self.store.create_project("A")
+        with self.assertRaises(ValidationError):
+            self._task(project.id, name="  ")
+        with self.assertRaises(ValidationError) as ctx:
+            self._task(project.id, name="x" * 51)
+        self.assertEqual(ctx.exception.field, "name")
+
+    def test_archived_project_rejected(self):
+        project = self.store.create_project("A")
+        self.store.update_project(project.id, status="archived")
+        with self.assertRaises(ValidationError) as ctx:
+            self._task(project.id)
+        self.assertEqual(ctx.exception.field, "project")
+
+    def test_schedule_validation(self):
+        project = self.store.create_project("A")
+        for bad in ("9:30", "25:00", "ab:cd"):
+            with self.assertRaises(ValidationError) as ctx:
+                self._task(project.id, schedule_time=bad)
+            self.assertEqual(ctx.exception.field, "schedule")
+        for bad in (0, 24, "x"):
+            with self.assertRaises(ValidationError) as ctx:
+                self._task(project.id, schedule_kind="interval", interval_hours=bad)
+            self.assertEqual(ctx.exception.field, "schedule")
+        ok = self._task(project.id, schedule_kind="interval", interval_hours=6)
+        self.assertEqual(ok.interval_hours, 6)
+        self.assertEqual(ok.schedule_time, "")
+
+    def test_window_fields_must_be_paired(self):
+        project = self.store.create_project("A")
+        with self.assertRaises(ValidationError) as ctx:
+            self._task(project.id, window_days=3)
+        self.assertEqual(ctx.exception.field, "window_date_field")
+        with self.assertRaises(ValidationError) as ctx:
+            self._task(project.id, window_date_field="est_started")
+        self.assertEqual(ctx.exception.field, "window_days")
+        with self.assertRaises(ValidationError):
+            self._task(project.id, window_date_field="est_started", window_days=366)
+        ok = self._task(project.id, window_date_field="deadline", window_days=7)
+        self.assertEqual((ok.window_date_field, ok.window_days), ("deadline", 7))
+
+    def test_zentao_sync_requires_zt_project(self):
+        project = self.store.create_project("A")
+        with self.assertRaises(ValidationError) as ctx:
+            self._task(project.id, filter_zt_project="")
+        self.assertEqual(ctx.exception.field, "filter_zt_project")
+
+    def test_voice_notify_validation_and_roundtrip(self):
+        project = self.store.create_project("A")
+        task = self._task(project.id, voice_notify=1)
+        self.assertEqual(task.voice_notify, 1)
+        listed = self.store.list_automation_tasks(project.id)
+        self.assertEqual(listed[0].voice_notify, 1)  # list 原样带回
+        with self.assertRaises(ValidationError) as ctx:
+            self._task(project.id, name="B", voice_notify=2)
+        self.assertEqual(ctx.exception.field, "voice_notify")
+        # 修改开关只影响该任务，且 updated_at 随之更新
+        updated = self.store.save_automation_task(project.id, {
+            "id": task.id, "name": task.name, "type": "zentao_sync",
+            "schedule_kind": "daily", "schedule_time": "09:30",
+            "filter_zt_project": "12", "voice_notify": True,
+        })
+        self.assertEqual(updated.voice_notify, 1)
+        self.assertGreaterEqual(updated.updated_at, task.updated_at)
+        other = self.store.get_automation_task(
+            self._task(project.id, name="C").id)
+        self.assertEqual(other.voice_notify, 0)
+
+    def test_update_unknown_type_rejected(self):
+        project = self.store.create_project("A")
+        with self.assertRaises(ValidationError) as ctx:
+            self._task(project.id, target_type="nope")
+        self.assertEqual(ctx.exception.field, "type")
+
+    def test_enable_disable_toggles_next_run(self):
+        project = self.store.create_project("A")
+        task = self._task(project.id)
+        disabled = self.store.set_automation_task_enabled(task.id, False)
+        self.assertEqual(disabled.enabled, 0)
+        self.assertEqual(disabled.next_run_at, "")
+        enabled = self.store.set_automation_task_enabled(task.id, True)
+        self.assertEqual(enabled.enabled, 1)
+        self.assertTrue(enabled.next_run_at)
+
+    def test_delete_keeps_runs_items_and_links(self):
+        project = self.store.create_project("A")
+        task = self._task(project.id)
+        run = self.store.create_automation_run(task.id, project.id, task.name, "manual")
+        self.store.finish_automation_run(run.id, "success", {"created": 1})
+        item = self.store.create_work_item(project.id, "同步来的", source={
+            "zt_project_id": "12", "zt_project_name": "X",
+            "object_type": "story", "object_id": "100", "object_title": "t",
+        })
+        self.store.delete_automation_task(task.id)
+        with self.assertRaises(NotFoundError):
+            self.store.get_automation_task(task.id)
+        runs = self.store.list_automation_runs(task.id)  # 任务删除后历史仍可读
+        self.assertEqual(len(runs), 1)
+        self.assertEqual(runs[0].task_name, "每日同步")  # 快照保留任务名
+        self.assertEqual(self.store.get_work_item(item.id).title, "同步来的")
+        self.assertIsNotNone(self.store.zentao_link(item.id))
+
+    def test_project_delete_cascades(self):
+        project = self.store.create_project("A")
+        task = self._task(project.id)
+        self.store.create_automation_run(task.id, project.id, task.name, "schedule")
+        self.store.delete_project(project.id)
+        self.assertEqual(scalar(
+            self.db_path, "SELECT COUNT(*) FROM automation_runs WHERE project_id = ?",
+            (project.id,)), 0)
+
+
+class AutomationRunTestCase(StoreTestCase):
+    def _task(self, project):
+        return self.store.save_automation_task(project.id, {
+            "name": "T", "type": "zentao_sync", "schedule_kind": "daily",
+            "schedule_time": "09:30", "filter_zt_project": "12",
+        })
+
+    def test_run_lifecycle_and_counts(self):
+        project = self.store.create_project("A")
+        task = self._task(project)
+        run = self.store.create_automation_run(task.id, project.id, task.name, "manual")
+        self.assertEqual(run.status, "running")
+        self.assertEqual(run.finished_at, "")
+        finished = self.store.finish_automation_run(
+            run.id, "partial",
+            {"created": 1, "updated": 2, "failed": 1, "skipped": 4, "duplicate": 3},
+            "部分失败", '[{"kind": "duplicate", "ref": "REQ-001"}]')
+        self.assertEqual(finished.status, "partial")
+        self.assertEqual(
+            (finished.created_count, finished.updated_count, finished.failed_count,
+             finished.skipped_count, finished.duplicate_count), (1, 2, 1, 4, 3))
+        self.assertIn("REQ-001", finished.detail)
+        self.assertTrue(finished.finished_at)
+        with self.assertRaises(ValidationError):
+            self.store.finish_automation_run(run.id, "running")
+
+    def test_runs_ordered_desc_with_limit(self):
+        project = self.store.create_project("A")
+        task = self._task(project)
+        for index in range(5):
+            run = self.store.create_automation_run(
+                task.id, project.id, task.name, "schedule",
+                started_at=f"2026-12-2{index} 10:00:00")
+            self.store.finish_automation_run(
+                run.id, "success", finished_at=f"2026-12-2{index} 10:01:00")
+        runs = self.store.list_automation_runs(task.id, limit=3)
+        self.assertEqual(len(runs), 3)
+        self.assertEqual(runs[0].started_at, "2026-12-24 10:00:00")
+
+    def test_skip_record_is_terminal_with_zero_counts(self):
+        project = self.store.create_project("A")
+        task = self._task(project)
+        skip = self.store.record_automation_skip(task, "2026-12-25 10:00:00", "上次未结束")
+        self.assertEqual(skip.status, "skipped")
+        self.assertEqual(skip.trigger_kind, "schedule")
+        self.assertEqual(skip.started_at, skip.finished_at)
+        self.assertEqual(
+            (skip.created_count, skip.updated_count, skip.failed_count,
+             skip.skipped_count, skip.duplicate_count), (0, 0, 0, 0, 0))
+
+    def test_interrupt_running_marks_stopped(self):
+        project = self.store.create_project("A")
+        task = self._task(project)
+        self.store.create_automation_run(task.id, project.id, task.name, "schedule")
+        done = self.store.create_automation_run(task.id, project.id, task.name, "manual")
+        self.store.finish_automation_run(done.id, "success")
+        self.assertEqual(self.store.interrupt_running_automation_runs(), 1)
+        statuses = [r.status for r in self.store.list_automation_runs(task.id)]
+        self.assertEqual(sorted(statuses), ["stopped", "success"])
+        stopped = [r for r in self.store.list_automation_runs(task.id)
+                   if r.status == "stopped"][0]
+        self.assertIn("应用退出", stopped.message)
+        self.assertTrue(stopped.finished_at)
+
+
+class ZentaoLinkLookupTestCase(StoreTestCase):
+    """规则 A：按三元组的全库反查。"""
+
+    def _linked_item(self, project, object_id="100"):
+        return self.store.create_work_item(project.id, f"工单{object_id}", source={
+            "zt_project_id": "12", "zt_project_name": "X",
+            "object_type": "story", "object_id": object_id, "object_title": "t",
+        })
+
+    def test_find_hit_in_other_project_brings_name_and_ref(self):
+        project_a = self.store.create_project("项目A")
+        project_b = self.store.create_project("项目B")
+        item = self._linked_item(project_b)
+        hit = self.store.find_zentao_link("12", "story", "100")
+        self.assertEqual(hit["item_id"], item.id)
+        self.assertEqual(hit["project_id"], project_b.id)
+        self.assertEqual(hit["project_name"], "项目B")
+        self.assertEqual(hit["item_ref"], "REQ-001")
+        self.assertEqual(hit["item_title"], "工单100")
+
+    def test_find_miss_and_soft_deleted(self):
+        project = self.store.create_project("项目A")
+        self.assertIsNone(self.store.find_zentao_link("12", "story", "999"))
+        item = self._linked_item(project)
+        self.assertIsNotNone(self.store.find_zentao_link("12", "story", "100"))
+        self.store.delete_work_item(item.id)  # 进回收站的对象允许重新同步
+        self.assertIsNone(self.store.find_zentao_link("12", "story", "100"))
+
+
+class AutomationRuleBLookupTestCase(StoreTestCase):
+    def _task(self, project, name, zt_project="12", enabled=True):
+        task = self.store.save_automation_task(project.id, {
+            "name": name, "type": "zentao_sync", "schedule_kind": "daily",
+            "schedule_time": "09:30", "filter_zt_project": zt_project,
+        })
+        if not enabled:
+            self.store.set_automation_task_enabled(task.id, False)
+        return task
+
+    def test_finds_enabled_task_in_other_project(self):
+        project_a = self.store.create_project("项目A")
+        project_b = self.store.create_project("项目B")
+        task_a = self._task(project_a, "A的同步")
+        task_b = self._task(project_b, "B的同步")
+        hits = self.store.find_enabled_tasks_by_zt_project(
+            "12", exclude_task_id=task_b.id, exclude_project_id=project_b.id)
+        self.assertEqual([(h["project_name"], h["task_name"]) for h in hits],
+                         [("项目A", "A的同步")])
+
+    def test_same_project_and_disabled_are_excluded(self):
+        project_a = self.store.create_project("项目A")
+        project_b = self.store.create_project("项目B")
+        self._task(project_a, "A1")
+        self._task(project_a, "A2")  # 同项目引用：合法，不触发
+        task_b = self._task(project_b, "B的同步", enabled=False)  # 停用不触发
+        hits = self.store.find_enabled_tasks_by_zt_project(
+            "12", exclude_task_id="", exclude_project_id=project_a.id)
+        self.assertEqual(hits, [])  # A1/A2 同项目被排除，B 停用被排除
+        hits = self.store.find_enabled_tasks_by_zt_project(
+            "12", exclude_task_id=task_b.id, exclude_project_id=project_b.id)
+        # A1/A2 相对项目B都是「其他项目」的启用中任务，都命中
+        self.assertEqual(sorted(h["task_name"] for h in hits), ["A1", "A2"])
+
+
+class AutomationMigrationTestCase(unittest.TestCase):
+    """开发期旧库：已建过无 voice_notify 列的 automation_tasks，打开时自动补列。"""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+
+    def test_voice_notify_column_added_to_legacy_dev_db(self):
+        db_path = Path(self._tmp.name) / "legacy.db"
+        conn = sqlite3.connect(str(db_path))
+        try:
+            conn.execute(
+                "CREATE TABLE automation_tasks ("
+                "id TEXT PRIMARY KEY, project_id TEXT NOT NULL, name TEXT NOT NULL, "
+                "type TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 1, "
+                "schedule_kind TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)"
+            )
+            conn.execute(
+                "INSERT INTO automation_tasks (id, project_id, name, type, schedule_kind, "
+                "created_at, updated_at) VALUES ('t1', 'p1', '旧任务', 'zentao_sync', 'daily', 'x', 'x')"
+            )
+            conn.commit()
+        finally:
+            conn.close()
+        store = Store(db_path)  # _SCHEMA IF NOT EXISTS 不覆盖旧表，由迁移补列
+        self.addCleanup(store.close)
+        columns = {row["name"] for row in
+                   store._conn.execute("PRAGMA table_info(automation_tasks)")}
+        self.assertIn("voice_notify", columns)
+        self.assertEqual(store._conn.execute(
+            "SELECT voice_notify FROM automation_tasks WHERE id = 't1'").fetchone()[0], 0)
+
+
 if __name__ == "__main__":
     unittest.main()

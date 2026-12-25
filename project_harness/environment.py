@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""本机开发工具监测：Git、npm、openspec、Go、PHP、Java 有没有安装。
+"""本机开发工具监测：Git、npm、openspec、LeanSpec、Go、PHP、Java 有没有安装。
 
 设置页「环境」分类的「环境监测」用：只看环境、不写设置、不改文件。
 先用 `shutil.which` 在 PATH 里找可执行文件，再跑版本命令取版本号
 （多数工具是 `--version`，Go 用 `go version`，Java 用 `java -version`）。
-Windows 上 npm / openspec 是 `*.cmd`，CreateProcess 不认 .cmd，需要经 `cmd /c` 启动。
+Windows 上 npm / openspec / leanspec 是 `*.cmd`，CreateProcess 不认 .cmd，需要经 `cmd /c` 启动。
 """
 from __future__ import annotations
 
@@ -37,6 +37,14 @@ TOOLS: tuple = (
         "name": "OpenSpec",
         "executable": "openspec",
         "hint": "规格驱动开发命令行工具，生成规格、校验变更时要用到。",
+    },
+    {
+        "key": "leanspec",
+        "name": "LeanSpec",
+        "executable": "leanspec",
+        # 旧版文档里的命令名是 lean-spec，两种都认
+        "aliases": ("lean-spec",),
+        "hint": "轻量级规格驱动开发工具（leanspec，旧命令名 lean-spec），管理 specs、看板与 MCP 时要用到。",
     },
     {
         "key": "go",
@@ -107,10 +115,14 @@ def probe_tool(
     which: Optional[Callable[[str], Optional[str]]] = None,
     run: Optional[Callable[[Sequence[str]], str]] = None,
 ) -> Dict[str, object]:
-    """探测单个工具：PATH 里找不找得到、版本号是什么、可执行文件在哪。"""
+    """探测单个工具：PATH 里找不找得到（含旧别名）、版本号是什么、可执行文件在哪。"""
     finder = which or shutil.which
     runner = run or _run_version
-    executable = finder(tool["executable"])
+    executable = None
+    for name in (tool["executable"], *tool.get("aliases", ())):
+        executable = finder(name)
+        if executable:
+            break
     if not executable:
         return {
             "key": tool["key"],
@@ -134,5 +146,5 @@ def probe_tools(
     which: Optional[Callable[[str], Optional[str]]] = None,
     run: Optional[Callable[[Sequence[str]], str]] = None,
 ) -> List[Dict[str, object]]:
-    """探测「环境监测」列出的全部工具（Git、npm、openspec、Go、PHP、Java）。"""
+    """探测「环境监测」列出的全部工具（Git、npm、openspec、LeanSpec、Go、PHP、Java）。"""
     return [probe_tool(tool, which=which, run=run) for tool in TOOLS]

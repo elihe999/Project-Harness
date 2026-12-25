@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""environment 探测模块的单元测试：Git / npm / openspec / Go / PHP / Java 是否安装、版本号、Windows .cmd 启动。"""
+"""environment 探测模块的单元测试：Git / npm / openspec / LeanSpec / Go / PHP / Java 是否安装、版本号、Windows .cmd 启动。"""
 import unittest
 from unittest import mock
 
@@ -104,11 +104,28 @@ class ProbeToolTestCase(unittest.TestCase):
                 'openjdk version "17.0.2" 2022-01-18',
             )
 
+    def test_leanspec_accepts_legacy_command_alias(self):
+        """LeanSpec 官方新命令是 leanspec，旧版文档是 lean-spec；两个名字都要认。"""
+        leanspec = next(tool for tool in environment.TOOLS if tool["key"] == "leanspec")
+        for name in ("leanspec", "lean-spec"):
+            with self.subTest(name=name):
+                result = environment.probe_tool(
+                    leanspec,
+                    which=lambda candidate, hit=name: (
+                        "C:/node/leanspec.cmd" if candidate == hit else None
+                    ),
+                    run=lambda cmd: "0.11.0",
+                )
+                self.assertTrue(result["installed"])
+                self.assertEqual(result["path"], "C:/node/leanspec.cmd")
+                self.assertEqual(result["version"], "0.11.0")
+
     def test_probe_tools_keeps_builtin_tools_in_order(self):
         found = {
             "git": "C:/Git/git.exe",
             "npm": "C:/node/npm.cmd",
             "openspec": "C:/node/openspec.cmd",
+            "leanspec": "C:/node/leanspec.cmd",
         }
         tools = environment.probe_tools(
             which=lambda name: found.get(name),
@@ -116,13 +133,15 @@ class ProbeToolTestCase(unittest.TestCase):
         )
         self.assertEqual(
             [tool["key"] for tool in tools],
-            ["git", "npm", "openspec", "go", "php", "java"],
+            ["git", "npm", "openspec", "leanspec", "go", "php", "java"],
         )
         self.assertEqual(
-            [tool["installed"] for tool in tools], [True, True, True, False, False, False]
+            [tool["installed"] for tool in tools],
+            [True, True, True, True, False, False, False],
         )
         self.assertEqual(
-            [tool["version"] for tool in tools], ["1.2.3", "1.2.3", "1.2.3", "", "", ""]
+            [tool["version"] for tool in tools],
+            ["1.2.3", "1.2.3", "1.2.3", "1.2.3", "", "", ""],
         )
 
     def test_probe_tools_survives_missing_one_tool(self):
@@ -141,7 +160,7 @@ class ProbeToolTestCase(unittest.TestCase):
         tools = environment.probe_tools()
         self.assertEqual(
             [tool["key"] for tool in tools],
-            ["git", "npm", "openspec", "go", "php", "java"],
+            ["git", "npm", "openspec", "leanspec", "go", "php", "java"],
         )
         for tool in tools:
             self.assertIsInstance(tool["installed"], bool)
