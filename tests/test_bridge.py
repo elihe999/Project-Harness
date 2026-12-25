@@ -287,6 +287,55 @@ class ApiTestCase(unittest.TestCase):
         reset = self.api.save_project_prompt(self.blog.id, "")
         self.assertEqual(reset["source"], "default")
 
+    def test_type_scope_inherits_general_then_overrides(self):
+        self.api.save_project_prompt(self.blog.id, "通用版 {{title}}")
+        inherited = self.api.get_project_prompt(self.blog.id, "requirement")
+        self.assertFalse(inherited["override"])
+        self.assertEqual(inherited["source"], "inherit")
+        self.assertEqual(inherited["content"], "通用版 {{title}}")
+
+        self.api.save_project_prompt(self.blog.id, "需求版 {{ref}}", type_key="requirement")
+        overridden = self.api.get_project_prompt(self.blog.id, "requirement")
+        self.assertTrue(overridden["override"])
+        self.assertEqual(overridden["content"], "需求版 {{ref}}")
+        # 通用范围不受影响
+        self.assertEqual(self.api.get_project_prompt(self.blog.id, "")["content"], "通用版 {{title}}")
+
+        # 清除该类型 → 回退通用
+        self.api.save_project_prompt(self.blog.id, "", type_key="requirement")
+        again = self.api.get_project_prompt(self.blog.id, "requirement")
+        self.assertFalse(again["override"])
+        self.assertEqual(again["source"], "inherit")
+        self.assertEqual(again["content"], "通用版 {{title}}")
+
+    def test_type_scope_inherits_default_when_nothing_set(self):
+        inherited = self.api.get_project_prompt(self.blog.id, "requirement")
+        self.assertFalse(inherited["override"])
+        self.assertEqual(inherited["source"], "inherit")
+        self.assertEqual(inherited["inherit_from"], "default")
+        self.assertIn("{{title}}", inherited["content"])
+
+    def test_preview_uses_the_items_type_template(self):
+        self.api.save_project_prompt(self.blog.id, "通用 {{title}}")
+        self.api.save_project_prompt(self.blog.id, "需求专属 {{ref}} {{title}}", type_key="requirement")
+        preview = self.api.preview_item_prompt(self.login.id)
+        self.assertIn("需求专属", preview["content"])
+        self.assertIn("REQ-001", preview["content"])
+        # 缺陷工单没单独配 → 回退通用
+        bug = self.store.create_work_item(self.blog.id, "登录白屏", type="bug")
+        bug_preview = self.api.preview_item_prompt(bug.id)
+        self.assertIn("通用", bug_preview["content"])
+
+    def test_custom_variables_saved_and_used_in_preview(self):
+        saved = self.api.save_project_prompt(
+            self.blog.id, "{{greeting}} · {{title}}", "", {"greeting": "你好"}
+        )
+        self.assertEqual(saved["custom_variables"], {"greeting": "你好"})
+        got = self.api.get_project_prompt(self.blog.id, "")
+        self.assertEqual(got["custom_variables"], {"greeting": "你好"})
+        preview = self.api.preview_item_prompt(self.login.id, "{{greeting}}打头", {"greeting": "你好"})
+        self.assertIn("你好打头", preview["content"])
+
     def test_exports(self):
         titled = self.store.create_work_item(self.blog.id, "带/斜杠:的名字")
         result = self.api.export_work_item(titled.id)

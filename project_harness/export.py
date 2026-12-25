@@ -234,6 +234,12 @@ PROMPT_VARIABLES = (
     ("status", "当前状态名"),
     ("project", "项目名称"),
     ("path", "项目本地路径"),
+    ("number", "工单在项目内的序号（如 1）"),
+    ("start_at", "计划开始日期"),
+    ("end_at", "计划结束日期"),
+    ("created_at", "创建时间"),
+    ("updated_at", "更新时间"),
+    ("project_description", "项目描述"),
 )
 
 _TEMPLATE_VAR_RE = re.compile(r"\{\{\s*([A-Za-z_][A-Za-z0-9_]*)\s*\}\}")
@@ -254,12 +260,26 @@ def _prompt_values(project: Project, item: WorkItem) -> Dict[str, str]:
         "status": item.status_label or "",
         "project": project.name or "",
         "path": project.path or "",
+        "number": str(item.number),
+        "start_at": item.start_at or "",
+        "end_at": item.end_at or "",
+        "created_at": item.created_at or "",
+        "updated_at": item.updated_at or "",
+        "project_description": project.description or "",
     }
 
 
-def render_prompt(template: str, project: Project, item: WorkItem) -> str:
-    """用一条工单渲染提示词模板：替换 {{变量}}，未知变量替换成空串。"""
+def render_prompt(
+    template: str, project: Project, item: WorkItem, extra: Optional[Dict[str, str]] = None
+) -> str:
+    """用一条工单渲染提示词模板：替换 {{变量}}，未知变量替换成空串。
+
+    extra 是每份模板的自定义变量（名称→值），合并进内置字段变量，可覆盖同名项。
+    """
     values = _prompt_values(project, item)
+    if extra:
+        for name, value in extra.items():
+            values[str(name)] = "" if value is None else str(value)
     return _TEMPLATE_VAR_RE.sub(lambda match: values.get(match.group(1), ""), template or "")
 
 

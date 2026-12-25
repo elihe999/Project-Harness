@@ -508,6 +508,7 @@ class Api:
             "inherit_from": inherit_from,
             "has_path": bool(own.get("has_path")),
             "file_path": own.get("file_path", ""),
+            "custom_variables": own.get("variables", {}),
             "default_template": export.DEFAULT_PROMPT_TEMPLATE,
             "variables": [{"name": name, "hint": hint} for name, hint in export.PROMPT_VARIABLES],
             "file_written": bool(own.get("file_written")),
@@ -520,22 +521,31 @@ class Api:
         return self._prompt_payload(project_id, type_key)
 
     @_endpoint()
-    def save_project_prompt(self, project_id: str, content: str = "", type_key: str = "") -> Dict[str, Any]:
+    def save_project_prompt(
+        self, project_id: str, content: str = "", type_key: str = "",
+        custom_variables: Optional[Dict[str, str]] = None,
+    ) -> Dict[str, Any]:
         """保存某个范围的模板；空内容＝清除这一份（该类型回退通用）。有本地路径时同步落文件。"""
         if not isinstance(content, str):
             raise ValidationError("提示词模板必须是文本", field="content")
-        self._store.save_project_prompt(project_id, content, type_key)
+        if custom_variables is not None and not isinstance(custom_variables, dict):
+            raise ValidationError("自定义变量必须是一组名称和值", field="custom_variables")
+        self._store.save_project_prompt(project_id, content, type_key, custom_variables)
         return self._prompt_payload(project_id, type_key)
 
     @_endpoint()
-    def preview_item_prompt(self, item_id: str, template: str = "") -> Dict[str, Any]:
+    def preview_item_prompt(
+        self, item_id: str, template: str = "",
+        custom_variables: Optional[Dict[str, str]] = None,
+    ) -> Dict[str, Any]:
         """用一条工单渲染模板得到预览；template 为空时按该工单类型解析生效模板。"""
         project, item = self._pair(item_id)
         if isinstance(template, str) and template.strip():
             content = template
         else:
             content, _source = self._resolve_project_prompt(project.id, item.type)
-        return {"content": export.render_prompt(content, project, item), "ref": item.ref, "title": item.title}
+        extra = custom_variables if isinstance(custom_variables, dict) else None
+        return {"content": export.render_prompt(content, project, item, extra), "ref": item.ref, "title": item.title}
 
     @_endpoint()
     def export_work_item(self, item_id: str) -> Dict[str, Any]:

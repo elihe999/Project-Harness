@@ -319,6 +319,7 @@ _PROJECT_PROMPTS_TABLE = """CREATE TABLE IF NOT EXISTS project_prompts (
     project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
     type_key   TEXT NOT NULL DEFAULT '',
     content    TEXT NOT NULL DEFAULT '',
+    variables  TEXT NOT NULL DEFAULT '{}',
     updated_at TEXT NOT NULL DEFAULT '',
     PRIMARY KEY (project_id, type_key)
 )"""
@@ -1140,56 +1141,72 @@ class Store:
 
     def _read_prompt_row(self, project_id: str, type_key: str):
         return self._conn.execute(
-            "SELECT content, updated_at FROM project_prompts WHERE project_id = ? AND type_key = ?",
+            "SELECT content, variables, updated_at FROM project_prompts "
+            "WHERE project_id = ? AND type_key = ?",
             (project_id, type_key),
         ).fetchone()
+
+    @staticmethod
+    def _parse_prompt_vars(text) -> Dict[str, str]:
+        """模板的自定义变量存在一列 JSON 里；解析失败当作没有。"""
+        try:
+            data = json.loads(text or "{}")
+        except (ValueError, TypeError):
+            return {}
+        if not isinstance(data, dict):
+            return {}
+        return {str(key): ("" if value is None else str(value)) for key, value in data.items()}
 
     @_synchronized
     def get_project_prompt(self, project_id: str, type_key: str = "") -> Dict[str, object]:
         """读一个项目某个范围的模板（type_key 空＝通用）：目录文件优先，其次数据库；都没有时 content 为空。
 
-        返回里带 source（file / db / none）、file_path（预期文件路径）与 has_path，
-        让上层能判断“空内容该不该回落到通用模板 / 内置默认”。
+        返回里带 source（file / db / none）、file_path、has_path 和自定义变量 variables。
+        自定义变量只存数据库（文件里只有模板正文），所以 content 来自文件时变量仍取数据库那份。
         """
         project = self.get_project(project_id)
         type_key = type_key or ""
         file_path = self._project_prompt_file(project, type_key)
         has_path = self._project_has_dir(project)
+        row = self._read_prompt_row(project_id, type_key)
+        variables = self._parse_prompt_vars(row["variables"]) if row is not None else {}
+        base = {"type_key": type_key, "has_path": has_path,
+                "file_path": str(file_path) if file_path else "", "variables": variables}
         if file_path is not None:
             try:
                 content = file_path.read_text(encoding="utf-8")
             except OSError:
                 content = None
             if content is not None and content.strip():
-                return {"content": content, "source": "file", "type_key": type_key,
-                        "has_path": has_path, "file_path": str(file_path), "updated_at": ""}
-        row = self._read_prompt_row(project_id, type_key)
+                return {**base, "content": content, "source": "file", "updated_at": ""}
         if row is not None and (row["content"] or "").strip():
-            return {"content": row["content"], "source": "db", "type_key": type_key,
-                    "has_path": has_path, "file_path": str(file_path) if file_path else "",
-                    "updated_at": row["updated_at"]}
-        return {"content": "", "source": "none", "type_key": type_key, "has_path": has_path,
-                "file_path": str(file_path) if file_path else "", "updated_at": ""}
+            return {**base, "content": row["content"], "source": "db", "updated_at": row["updated_at"]}
+        return {**base, "content": "", "source": "none", "updated_at": ""}
 
     @_synchronized
-    def save_project_prompt(self, project_id: str, content: str, type_key: str = "") -> Dict[str, object]:
+    def save_project_prompt(
+        self, project_id: str, content: str, type_key: str = "",
+        variables: Optional[Dict[str, str]] = None,
+    ) -> Dict[str, object]:
         """保存一个项目某个范围的模板（type_key 空＝通用）；空内容＝清除这一份（删库行、删文件）。
 
-        数据库始终写一份（无本地路径时的兜底）；项目有有效路径时再同步写到
+        数据库存正文 + 自定义变量（无本地路径时的兜底，也是变量的唯一存放处）；
+        项目有有效路径时再把正文同步写到
         <path>/.pjm-harness/prompt-template/{<type_key>.md | prompt.md}，让模板随项目目录走。
         文件写失败不影响数据库那份，通过返回值的 file_error 告知调用方。
         """
         project = self.get_project(project_id)
         type_key = type_key or ""
         text = content if isinstance(content, str) else ""
+        vars_text = json.dumps(variables or {}, ensure_ascii=False)
         now = _now()
         if text.strip():
             self._conn.execute(
-                "INSERT INTO project_prompts (project_id, type_key, content, updated_at) "
-                "VALUES (?, ?, ?, ?) "
+                "INSERT INTO project_prompts (project_id, type_key, content, variables, updated_at) "
+                "VALUES (?, ?, ?, ?, ?) "
                 "ON CONFLICT(project_id, type_key) DO UPDATE SET content = excluded.content, "
-                "updated_at = excluded.updated_at",
-                (project_id, type_key, text, now),
+                "variables = excluded.variables, updated_at = excluded.updated_at",
+                (project_id, type_key, text, vars_text, now),
             )
         else:
             self._conn.execute(
@@ -1219,17 +1236,24 @@ class Store:
         return data
 
     def _migrate_project_prompts(self) -> None:
-        """把阶段一的单模板表（project_id 主键）升级成“通用 + 各类型”复合主键表。"""
+        """升级提示词模板表：阶段一单模板表 → 复合主键；阶段二表 → 补 variables 列。"""
         columns = {item["name"] for item in self._conn.execute("PRAGMA table_info(project_prompts)")}
-        if not columns or "type_key" in columns:
-            return  # 表不存在（executescript 已建新结构）或已是新结构
-        self._conn.execute("ALTER TABLE project_prompts RENAME TO project_prompts_legacy")
-        self._conn.execute(_PROJECT_PROMPTS_TABLE)
-        self._conn.execute(
-            "INSERT INTO project_prompts (project_id, type_key, content, updated_at) "
-            "SELECT project_id, '', content, updated_at FROM project_prompts_legacy"
-        )
-        self._conn.execute("DROP TABLE project_prompts_legacy")
+        if not columns:
+            return  # 表不存在（executescript 已建新结构）
+        if "type_key" not in columns:
+            # 阶段一：project_id 主键，重建为复合主键（新 DDL 已含 variables，默认 '{}'）
+            self._conn.execute("ALTER TABLE project_prompts RENAME TO project_prompts_legacy")
+            self._conn.execute(_PROJECT_PROMPTS_TABLE)
+            self._conn.execute(
+                "INSERT INTO project_prompts (project_id, type_key, content, updated_at) "
+                "SELECT project_id, '', content, updated_at FROM project_prompts_legacy"
+            )
+            self._conn.execute("DROP TABLE project_prompts_legacy")
+            return
+        if "variables" not in columns:
+            self._conn.execute(
+                "ALTER TABLE project_prompts ADD COLUMN variables TEXT NOT NULL DEFAULT '{}'"
+            )
 
     def _migrate_project_archived_at(self) -> None:
         """给旧库补上 projects.archived_at；已有列就跳过。"""

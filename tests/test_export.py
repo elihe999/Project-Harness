@@ -425,6 +425,14 @@ class RenderPromptTestCase(unittest.TestCase):
         self.assertIn("能进入首页", text)
         self.assertNotIn("{{", text)
 
+    def test_extra_variables_are_used(self):
+        text = render_prompt("{{greeting}} {{title}}", make_project(), make_item(), {"greeting": "嗨"})
+        self.assertEqual(text, "嗨 用户登录")
+
+    def test_extra_variables_can_override_builtin(self):
+        text = render_prompt("{{title}}", make_project(), make_item(), {"title": "覆盖"})
+        self.assertEqual(text, "覆盖")
+
 
 if __name__ == "__main__":
     unittest.main()

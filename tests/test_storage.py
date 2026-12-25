@@ -1653,6 +1653,79 @@ class ProjectPromptTestCase(unittest.TestCase):
         self.assertEqual(data["content"], "")
         self.assertFalse(self._file().exists())
 
+    def test_type_specific_template_is_separate_from_general(self):
+        self.store.save_project_prompt(self.project.id, "需求版 {{title}}", type_key="requirement")
+        req = self.store.get_project_prompt(self.project.id, "requirement")
+        self.assertEqual(req["source"], "file")
+        self.assertEqual(req["content"], "需求版 {{title}}")
+        self.assertTrue((Path(self.dir) / ".pjm-harness" / "prompt-template" / "requirement.md").is_file())
+        # 通用 scope 不受影响，仍是空
+        self.assertEqual(self.store.get_project_prompt(self.project.id, "")["source"], "none")
+
+    def test_migrates_single_key_table_to_typed(self):
+        db_path = Path(self._tmp.name) / "mig.db"
+        first = Store(db_path)
+        project = first.create_project("迁移项目")
+        first.close()
+        conn = sqlite3.connect(str(db_path))
+        try:
+            conn.execute("PRAGMA foreign_keys = OFF")
+            conn.execute("DROP TABLE project_prompts")
+            conn.execute(
+                "CREATE TABLE project_prompts ("
+                "project_id TEXT PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE, "
+                "content TEXT DEFAULT '', updated_at TEXT DEFAULT '')"
+            )
+            conn.execute(
+                "INSERT INTO project_prompts (project_id, content, updated_at) VALUES (?, '旧通用', 't')",
+                (project.id,),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+        reopened = Store(db_path)
+        self.addCleanup(reopened.close)
+        data = reopened.get_project_prompt(project.id, "")
+        self.assertEqual(data["content"], "旧通用")
+        self.assertEqual(data["source"], "db")
+
+    def test_custom_variables_roundtrip(self):
+        self.store.save_project_prompt(
+            self.project.id, "{{greeting}} {{title}}", type_key="requirement",
+            variables={"greeting": "你好"},
+        )
+        data = self.store.get_project_prompt(self.project.id, "requirement")
+        self.assertEqual(data["variables"], {"greeting": "你好"})
+
+    def test_migrates_type_key_table_adds_variables(self):
+        db_path = Path(self._tmp.name) / "mig2.db"
+        first = Store(db_path)
+        project = first.create_project("阶段二")
+        first.close()
+        conn = sqlite3.connect(str(db_path))
+        try:
+            conn.execute("PRAGMA foreign_keys = OFF")
+            conn.execute("DROP TABLE project_prompts")
+            conn.execute(
+                "CREATE TABLE project_prompts ("
+                "project_id TEXT NOT NULL, type_key TEXT NOT NULL DEFAULT '', "
+                "content TEXT DEFAULT '', updated_at TEXT DEFAULT '', "
+                "PRIMARY KEY (project_id, type_key))"
+            )
+            conn.execute(
+                "INSERT INTO project_prompts (project_id, type_key, content, updated_at) "
+                "VALUES (?, '', '旧复合', 't')",
+                (project.id,),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+        reopened = Store(db_path)
+        self.addCleanup(reopened.close)
+        data = reopened.get_project_prompt(project.id, "")
+        self.assertEqual(data["content"], "旧复合")
+        self.assertEqual(data["variables"], {})
+
 
 if __name__ == "__main__":
     unittest.main()

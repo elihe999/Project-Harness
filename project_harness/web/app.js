@@ -388,6 +388,7 @@ const el = {
   promptForm: $('prompt-form'),
   promptContext: $('prompt-context'),
   promptTemplate: $('prompt-template'),
+  promptVariables: $('prompt-variables'),
   promptVars: $('prompt-vars'),
   promptPreview: $('prompt-preview'),
   promptError: $('prompt-error'),
@@ -5500,6 +5501,7 @@ async function loadPromptScope(scope) {
     return;
   }
   el.promptTemplate.value = result.content || '';
+  el.promptVariables.value = serializePromptVariables(result.custom_variables);
   el.promptSource.textContent = promptSourceText(result);
   renderPromptVars(result.variables || []);
   renderPromptPreview();
@@ -5524,6 +5526,27 @@ function promptSourceText(data) {
       : '这个类型还没单独配置，正在沿用内置默认';
   }
   return '内置默认模板（还没自定义）';
+}
+
+/** 自定义变量（对象）序列化成「名称=值」每行一条，填进编辑框。 */
+function serializePromptVariables(vars) {
+  if (!vars) return '';
+  return Object.entries(vars).map(([name, value]) => `${name}=${value}`).join('\n');
+}
+
+/** 把编辑框里的「名称=值」解析回对象；忽略空行、非法名称和非 = 开头行。 */
+function parsePromptVariables() {
+  const result = {};
+  el.promptVariables.value.split('\n').forEach((line) => {
+    const text = line.trim();
+    if (!text) return;
+    const index = text.indexOf('=');
+    if (index <= 0) return;
+    const name = text.slice(0, index).trim();
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) return;
+    result[name] = text.slice(index + 1).trim();
+  });
+  return result;
 }
 
 /** 可用变量做成一排可点的小按钮，点一下把 {{name}} 插到光标处。 */
@@ -5561,7 +5584,7 @@ function renderPromptPreview() {
   promptPreviewTimer = setTimeout(async () => {
     const itemId = state.promptItemId;
     if (!itemId || !el.promptDialog.open) return;
-    const result = await call('preview_item_prompt', itemId, el.promptTemplate.value);
+    const result = await call('preview_item_prompt', itemId, el.promptTemplate.value, parsePromptVariables());
     if (!result.ok) {
       el.promptPreview.textContent = result.error || '预览失败';
       return;
@@ -5574,10 +5597,12 @@ async function savePromptConfig(event) {
   event.preventDefault();
   const item = state.promptItemId ? findItem(state.promptItemId) : null;
   if (!item) return;
+  const scope = state.promptScope || '';
   const content = el.promptTemplate.value;
+  const custom = parsePromptVariables();
   el.promptError.hidden = true;
   const result = await busy(el.promptSave, '保存中…', () =>
-    call('save_project_prompt', item.project_id, content),
+    call('save_project_prompt', item.project_id, content, scope, custom),
   );
   if (!result.ok) {
     el.promptError.textContent = result.error || '保存失败';
@@ -5585,22 +5610,21 @@ async function savePromptConfig(event) {
     return;
   }
   if (result.file_error) toast(result.file_error, 'error');
-  else toast(content.trim() ? '提示词模板已保存' : '已恢复默认模板');
-  closeDialog(el.promptDialog);
+  else toast(content.trim() ? (scope ? '该类型的提示词模板已保存' : '通用提示词模板已保存') : '已清除这份模板');
+  await loadPromptScope(scope);
 }
 
 async function resetPromptConfig() {
   const item = state.promptItemId ? findItem(state.promptItemId) : null;
   if (!item) return;
-  const result = await call('save_project_prompt', item.project_id, '');
+  const scope = state.promptScope || '';
+  const result = await call('save_project_prompt', item.project_id, '', scope);
   if (!result.ok) {
     toast(result.error || '恢复默认失败', 'error');
     return;
   }
-  el.promptTemplate.value = result.content || '';
-  el.promptSource.textContent = promptSourceText(result);
-  renderPromptPreview();
-  toast('已恢复默认模板');
+  await loadPromptScope(scope);
+  toast(scope ? '已清除该类型的自定义模板' : '已恢复默认模板');
 }
 
 async function writeClipboard(text) {
@@ -6725,6 +6749,7 @@ function bind() {
   el.promptForm.addEventListener('submit', guard(savePromptConfig));
   el.promptReset.addEventListener('click', guard(resetPromptConfig));
   el.promptTemplate.addEventListener('input', () => renderPromptPreview());
+  el.promptVariables.addEventListener('input', () => renderPromptPreview());
   el.promptScope.addEventListener('change', guard(onPromptScopeChange));
   el.editItem.addEventListener('click', () => {
     if (state.selectedId) openItemDialog(state.selectedId);
