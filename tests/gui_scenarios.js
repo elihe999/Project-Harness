@@ -222,7 +222,7 @@ window.runScenarios = async function () {
     expect(state().projectId === state().projects[0][0], '新项目应被选中');
     await expectToast('已创建项目「博客系统」');
     expect(shown('#workspace') && !shown('#blank-projects'), '保存后进入项目界面');
-    expect(state().blank === '还没有需求', `项目里还没有需求时应显示空状态，实际是「${state().blank}」`);
+    await until(() => state().blank === '还没有需求', '项目里还没有需求时应显示空状态');
     expect(shown('#detail-placeholder'), '没有工单时详情区显示占位提示');
     expect(shown('#open-folder'), '设置了路径后应显示“打开目录”');
     expect(text('#item-column-title') === '需求', '列表标题应跟着标签页变化');
@@ -256,7 +256,7 @@ window.runScenarios = async function () {
       '侧栏里的「博客系统」',
     );
     await until(() => $('.project[aria-current="true"] .project__name').textContent === '博客系统', '切回第一个项目');
-    expect(state().refs.length === 0 && state().blank === '还没有需求', '第一个项目还没有需求');
+    await until(() => state().refs.length === 0 && state().blank === '还没有需求', '第一个项目还没有需求');
     await until(() => state().settings.last_project === state().projectId, '上次选中的项目记进数据库');
     expect($('.project[aria-current="true"] .project__icon use').getAttribute('href') === '#i-project', '进行中的项目用看板图标');
   });
@@ -457,7 +457,7 @@ window.runScenarios = async function () {
     // 详情底部的「管理 AI 提示词」按钮打开「管理 AI 提示词」对话框（提示词池 + 预览）
     click('#copy-prompt');
     await until(() => dialogOpen('prompt-dialog'), '打开管理 AI 提示词对话框');
-    expect(!text('#prompt-context').includes('REQ-001'), '对话框不再显示工单名');
+    expect(text('#prompt-context').includes('REQ-001'), '对话框应显示当前工单编号');
     expect(!$('#prompt-preview').classList.contains('is-unfilled'), '有工单时预览正常填充');
     expect($('#prompt-list').children.length >= 2, '提示词列表应含内置的需求/缺陷默认');
     expect(text('#prompt-list').includes('需求默认'), '应有「需求默认」提示词');
@@ -583,14 +583,21 @@ window.runScenarios = async function () {
 
   await scenario('切换主题并记住', async () => {
     expect(state().theme === 'light', '初始应为浅色主题');
+    // 三态循环：跟随系统 → 浅 → 深 → 跟随系统
+    const beforeClick = `${document.documentElement.dataset.theme}/${state().theme}/${state().settings.theme}`;
     click('#theme-toggle');
-    expect(state().theme === 'dark' && document.documentElement.dataset.theme === 'dark', '点击后切到深色');
-    await until(() => state().settings.theme === 'dark', '主题选择记进数据库');
-    expect($('#theme-toggle').getAttribute('aria-label') === '切换到浅色主题', '按钮的无障碍标签应更新');
+    const afterClick = `${document.documentElement.dataset.theme}/${state().theme}/${state().settings.theme}`;
+    expect(document.documentElement.dataset.theme === 'light',
+      `第一下从跟随系统切到显式浅色（前 ${beforeClick} 后 ${afterClick}）`);
+    await until(() => state().settings.theme === 'light', '浅色选择记进数据库');
+    click('#theme-toggle');
+    expect(state().theme === 'dark' && document.documentElement.dataset.theme === 'dark', '再点切到深色');
+    await until(() => state().settings.theme === 'dark', '深色选择记进数据库');
+    expect($('#theme-toggle').getAttribute('aria-label') === '主题：深色，点击切换到跟随系统', '按钮的无障碍标签应说明当前模式');
     expect($('#theme-icon').getAttribute('href') === '#i-sun', '图标应变成太阳');
     click('#theme-toggle');
-    expect(state().theme === 'light', '再点一次切回浅色');
-    await until(() => state().settings.theme === 'light', '切回浅色后数据库里的设置跟着更新');
+    expect(state().theme === 'light' && !document.documentElement.dataset.theme, '第三下回到跟随系统（系统为浅色）');
+    await until(() => !state().settings.theme, '跟随系统后数据库里清掉这条设置');
   });
 
   await scenario('设置页：分类切换与常规设置', async () => {
@@ -625,7 +632,7 @@ window.runScenarios = async function () {
     clickNode(themeChoice('dark'), '主题里的“深色”');
     await until(() => state().theme === 'dark' && state().settings.theme === 'dark', '设置页切到深色并写进数据库');
     expect(themeChoice('dark').getAttribute('aria-checked') === 'true', '“深色”应变成选中态');
-    expect($('#theme-toggle').getAttribute('aria-label') === '切换到浅色主题', '侧栏的主题按钮要跟着变');
+    expect($('#theme-toggle').getAttribute('aria-label') === '主题：深色，点击切换到跟随系统', '侧栏的主题按钮要跟着变');
 
     clickNode(themeChoice('system'), '主题里的“跟随系统”');
     await until(() => !state().settings.theme, '选“跟随系统”后库里不再留主题');
@@ -906,7 +913,7 @@ window.runScenarios = async function () {
     // 切到“缺陷”：空状态、按钮、搜索框的文字都跟着变
     click('#tab-bug');
     await until(() => state().type === 'bug' && state().refs.length === 0, '切到缺陷页');
-    expect(state().blank === '还没有缺陷', `缺陷页的空状态不对：${state().blank}`);
+    await until(() => state().blank === '还没有缺陷', '缺陷页应显示空状态');
     expect(text('#new-item-label') === '新增缺陷' && $('#search').placeholder === '搜索缺陷', '缺陷页的按钮和搜索框文字不对');
     expect($('#item-pane').getAttribute('aria-label') === '缺陷列表', '列表的无障碍名称应随标签页变化');
 
@@ -1018,7 +1025,7 @@ window.runScenarios = async function () {
     // 「管理 AI 提示词」按钮打开对话框；缺陷默认提示词预览里带上期望结果
     click('#copy-prompt');
     await until(() => dialogOpen('prompt-dialog'), '缺陷也打开管理 AI 提示词对话框');
-    expect(!text('#prompt-context').includes('BUG-001'), '对话框不再显示工单名');
+    expect(text('#prompt-context').includes('BUG-001'), '对话框应显示当前工单编号');
     expect($('#prompt-template').value.length > 0, '提示词内容应非空');
     await until(
       () => (text('#prompt-preview') || '').includes('头像显示为新上传的图片'),
@@ -1061,7 +1068,7 @@ window.runScenarios = async function () {
     click('#confirm-ok');
     await until(() => !state().refs.includes('BUG-001'), '缺陷被删除');
     await expectToast('已移入回收站 BUG-001');
-    expect(state().blank === '还没有缺陷', '删光后回到缺陷页的空状态');
+    await until(() => state().blank === '还没有缺陷', '删光后回到缺陷页的空状态');
     expect(tabCount('bug') === '0', '标签页上的数量应清零');
 
     // 收尾：切回需求页，删掉演示用的项目
@@ -1106,7 +1113,7 @@ window.runScenarios = async function () {
     click(`#tab-${supportKey}`);
     await until(() => state().type === supportKey, '切到“技术支持”页');
     expect(tabCount(supportKey) === '0', '新类型的数量应从 0 开始');
-    expect(state().blank === '还没有技术支持', `空状态不对：${state().blank}`);
+    await until(() => state().blank === '还没有技术支持', '新类型应显示空状态');
     expect(text('#new-item-label') === '新增技术支持', '新增按钮应跟着类型改名');
     expect($('#search').placeholder === '搜索技术支持', '搜索框应跟着类型改名');
     expect(text('#item-column-title') === '技术支持', '列表标题应跟着类型改名');

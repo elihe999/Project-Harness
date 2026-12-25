@@ -43,6 +43,7 @@ from .models import (
     TEST_CASE_STATUSES,
     TEST_PLAN_STATUSES,
     TEST_RESULTS,
+    TYPE_COLORS,
     VERIFICATION_RESULTS,
     Activity,
     ItemLink,
@@ -97,6 +98,7 @@ _ITEM_TYPES_TABLE = """CREATE TABLE IF NOT EXISTS item_types (
     prefix              TEXT NOT NULL UNIQUE,
     detail_title        TEXT NOT NULL DEFAULT '',
     extra_title         TEXT NOT NULL DEFAULT '',
+    color               TEXT NOT NULL DEFAULT '',
     todo_label          TEXT NOT NULL DEFAULT '',
     in_progress_label   TEXT NOT NULL DEFAULT '',
     done_label          TEXT NOT NULL DEFAULT '',
@@ -446,7 +448,7 @@ _PROJECT_FIELDS = ("name", "description", "status", "path")
 # 工单创建之后还能修改的字段。type 不在其中：一条工单属于哪种类型，创建时就定下了
 _ITEM_FIELDS = ("title", "description", "outcome", "status", "priority", "start_at", "end_at", "iteration_id", "parent_id")
 # 工单类型能改的字段（key / builtin / position 由程序维护）
-_TYPE_FIELDS = ("name", "prefix", "detail_title", "extra_title")
+_TYPE_FIELDS = ("name", "prefix", "detail_title", "extra_title", "color")
 # 项目状态能改的字段（key / project_id / builtin / position 由程序维护）
 _STATUS_FIELDS = ("label", "role")
 # 测试用例 / 测试计划创建之后还能修改的字段（number、project_id 由程序维护）
@@ -516,6 +518,8 @@ _ITEM_ORDER = (
 
 _DATE_FORMAT = "%Y-%m-%d"
 _DATE_PATTERN = re.compile(r"\d{4}-\d{2}-\d{2}")
+# 工单类型的颜色：只接受 #rrggbb 形式（色板里的取值都是这种）
+_COLOR_PATTERN = re.compile(r"#[0-9a-f]{6}")
 _PREFIX_PATTERN = re.compile(r"[A-Z0-9]{1,6}")
 
 
@@ -819,6 +823,11 @@ def _validate_item_type(fields: Dict[str, object]) -> None:
         if key in fields:
             fields[key] = _clean(fields[key])
             _check_length(fields[key], label, key)
+    if "color" in fields:
+        text = _clean(fields["color"]).lower()
+        if text and not _COLOR_PATTERN.fullmatch(text):
+            raise ValidationError("颜色格式不正确，应为 #rrggbb 形式", field="color")
+        fields["color"] = text
 
 
 def _validate_status(fields: Dict[str, object]) -> None:
@@ -977,6 +986,7 @@ def _type_from(row) -> ItemType:
         prefix=row["prefix"],
         detail_title=row["detail_title"],
         extra_title=row["extra_title"],
+        color=row["color"],
         builtin=bool(row["builtin"]),
         position=row["position"],
     )
@@ -1144,6 +1154,7 @@ class Store:
             self._migrate_project_variables()
             self._migrate_work_item_prompt_template()
             self._migrate_project_prompt_path()
+            self._migrate_item_type_color()
             self._seed_item_types()
             self._migrate_requirements()
             self._seed_project_statuses()
@@ -1889,31 +1900,36 @@ class Store:
         prefix="",
         detail_title="",
         extra_title="",
+        color="",
     ) -> ItemType:
-        """新建一个工单类型。prefix 留空时按名称自动挑一个没被占用的前缀。"""
+        """新建一个工单类型。prefix 留空时按名称自动挑一个没被占用的前缀；
+        color 留空时从色板里挑一个还没被别的类型用过的颜色。"""
         fields: Dict[str, object] = {
             "name": name,
             "prefix": prefix,
             "detail_title": detail_title,
             "extra_title": extra_title,
+            "color": color,
         }
         _validate_item_type(fields)
         fields["prefix"] = fields["prefix"] or self._free_prefix(fields["name"])
         self._check_prefix_free(fields["prefix"])
+        fields["color"] = fields["color"] or self._free_type_color()
         key = "c" + uuid.uuid4().hex[:10]
         position = self._conn.execute(
             "SELECT COALESCE(MAX(position), -1) + 1 FROM item_types"
         ).fetchone()[0]
         try:
             self._conn.execute(
-                "INSERT INTO item_types (key, name, prefix, detail_title, extra_title, builtin, position) "
-                "VALUES (?, ?, ?, ?, ?, 0, ?)",
+                "INSERT INTO item_types (key, name, prefix, detail_title, extra_title, color, builtin, position) "
+                "VALUES (?, ?, ?, ?, ?, ?, 0, ?)",
                 (
                     key,
                     fields["name"],
                     fields["prefix"],
                     fields["detail_title"],
                     fields["extra_title"],
+                    fields["color"],
                     position,
                 ),
             )
@@ -3346,16 +3362,37 @@ class Store:
         for item_type in BUILTIN_TYPES:
             self._conn.execute(
                 "INSERT OR IGNORE INTO item_types (key, name, prefix, detail_title, extra_title, "
-                "builtin, position) VALUES (?, ?, ?, ?, ?, 1, ?)",
+                "color, builtin, position) VALUES (?, ?, ?, ?, ?, ?, 1, ?)",
                 (
                     item_type.key,
                     item_type.name,
                     item_type.prefix,
                     item_type.detail_title,
                     item_type.extra_title,
+                    item_type.color,
                     item_type.position,
                 ),
             )
+
+    def _migrate_item_type_color(self) -> None:
+        """给旧库的 item_types 补上 color 列，并给空颜色的行按显示顺序填色板色。
+
+        新库由 _SCHEMA 直接建成带 color 列，这里检测到有列就跳过 ALTER；旧库里已有的
+        需求 / 缺陷 / 自定义类型在加列后颜色为空，按 (position, rowid) 顺序依次填色，
+        正好让排在最前的需求拿到蓝色、缺陷拿到红色。
+        """
+        columns = {row["name"] for row in self._conn.execute("PRAGMA table_info(item_types)")}
+        if "color" not in columns:
+            self._conn.execute("ALTER TABLE item_types ADD COLUMN color TEXT NOT NULL DEFAULT ''")
+        rows = self._conn.execute(
+            "SELECT key, color FROM item_types ORDER BY position, rowid"
+        ).fetchall()
+        for index, row in enumerate(rows):
+            if not row["color"]:
+                self._conn.execute(
+                    "UPDATE item_types SET color = ? WHERE key = ?",
+                    (TYPE_COLORS[index % len(TYPE_COLORS)], row["key"]),
+                )
 
     def _migrate_requirements(self) -> None:
         """把旧版本的 requirements 表换成 work_items；没有这张表时什么都不做。
@@ -3498,6 +3535,18 @@ class Store:
             if not self._prefix_taken(candidate):
                 return candidate
         raise ValidationError("没有可用的编号前缀了，请自己指定一个", field="prefix")
+
+    def _free_type_color(self) -> str:
+        """从色板里挑一个还没被任何类型用过的颜色；全用过了就按现有数量循环取一个。"""
+        used = {
+            row["color"]
+            for row in self._conn.execute("SELECT color FROM item_types")
+            if row["color"]
+        }
+        for color in TYPE_COLORS:
+            if color not in used:
+                return color
+        return TYPE_COLORS[len(used) % len(TYPE_COLORS)]
 
     @staticmethod
     def _check_fields(label: str, fields: Dict[str, object], allowed: tuple) -> None:

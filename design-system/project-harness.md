@@ -122,5 +122,5 @@ project-harness 界面的设计系统，机器可读版：`design-lint.mjs` 读�
 - 字重只用三档：400（正文）、500（按钮、选中的行、标签）、600（标题）。字号只用 12 / 14 / 20px。
 - 不用纯黑 `#000` 和纯白 `#ffffff` 作大面积底色；阴影只用于对话框、菜单、提示条这些浮层。
 - 图标一律用 `index.html` 里的 SVG symbol（1.6px 描边的单线图标），不用 emoji。
-- 动效：即时反馈 80ms、确认 150ms、进场 220ms，缓动 `cubic-bezier(0.2, 0, 0, 1)`；
+- 动效：即时反馈 80ms、确认 150ms、进场 220ms、骨架脉冲 1200ms，缓动 `cubic-bezier(0.2, 0, 0, 1)`；
   `prefers-reduced-motion` 下只保留淡入淡出。

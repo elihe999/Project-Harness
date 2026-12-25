@@ -98,6 +98,7 @@ class ItemType:
     prefix: str
     detail_title: str = ""
     extra_title: str = ""
+    color: str = ""
     builtin: bool = False
     position: int = 0
 
@@ -112,18 +113,35 @@ class ItemType:
         return self.extra_title or f"{self.name}结果"
 
 
+# 工单类型的预设调色板：一组经过对比度校验的协调色，作为类型在界面上的颜色标识。
+# 新建类型时默认从“还没被别的类型用过”的颜色里挑一个；内置需求 / 缺陷分别用蓝、红。
+# 每个颜色的亮度都刻意落在中等区间，保证在浅色（#fff / #f7f8f8）与深色（#0f1011 / #161719）
+# 背景上都 ≥ 3:1（图形对比度），tests/test_design_tokens.py 会强制校验。
+TYPE_COLORS = (
+    "#2563eb",  # 蓝（需求默认）
+    "#dc2626",  # 红（缺陷默认）
+    "#8b5cf6",  # 紫
+    "#db2777",  # 品红
+    "#c2410c",  # 橙
+    "#b45309",  # 琥珀
+    "#2f9e62",  # 绿
+    "#0e7490",  # 青
+    "#0f766e",  # 蓝绿
+    "#9a6b4f",  # 棕
+)
+
 # 内置的两种类型：新建数据库时写进 item_types 表，之后的修改（改名、改前缀、改文案）
 # 都按普通类型处理，只是不允许删除
 BUILTIN_TYPES = (
     ItemType(
         key="requirement", name="需求", prefix="REQ",
         detail_title="需求描述", extra_title="验收标准",
-        builtin=True, position=0,
+        color=TYPE_COLORS[0], builtin=True, position=0,
     ),
     ItemType(
         key="bug", name="缺陷", prefix="BUG",
         detail_title="缺陷描述", extra_title="期望结果",
-        builtin=True, position=1,
+        color=TYPE_COLORS[1], builtin=True, position=1,
     ),
 )
 

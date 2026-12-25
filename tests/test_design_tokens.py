@@ -9,6 +9,8 @@ import re
 import unittest
 from pathlib import Path
 
+from project_harness.models import TYPE_COLORS
+
 CSS = Path(__file__).resolve().parent.parent / "project_harness" / "web" / "app.css"
 DESIGN_SYSTEM = Path(__file__).resolve().parent.parent / "design-system" / "project-harness.md"
 TEXT_MINIMUM = 4.5
@@ -233,6 +235,36 @@ class DesignSystemFileTestCase(unittest.TestCase):
             if token.startswith("space-"):
                 with self.subTest(token=token):
                     self.assertEqual(value.strip(), f"{token[len('space-'):]}px")
+
+
+class TypePaletteContrastTestCase(unittest.TestCase):
+    """工单类型的预设调色板：每个颜色在浅色 / 深色背景下都满足图形 3:1。
+
+    类型色作为小圆点 / 色块属于图形元素（不承载文字），所以按 3:1 门槛校验；色板被
+    models.TYPE_COLORS 与前端共用，这里保证「好看且可读」不是随口说说。
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        cls.themes = parse_themes(CSS.read_text(encoding="utf-8"))
+
+    def test_palette_colors_are_valid_and_unique(self):
+        for color in TYPE_COLORS:
+            with self.subTest(color=color):
+                self.assertRegex(color, r"^#[0-9a-f]{6}$")
+        self.assertEqual(len(set(TYPE_COLORS)), len(TYPE_COLORS), "调色板里有重复颜色")
+
+    def test_every_type_color_is_visible_on_both_themes(self):
+        problems = []
+        for theme in ("light", "dark"):
+            tokens = self.themes[theme]
+            for base in ("bg", "surface"):
+                background = parse_color(tokens[base])
+                for color in TYPE_COLORS:
+                    ratio = contrast(parse_color(color), background)
+                    if ratio < GRAPHIC_MINIMUM:
+                        problems.append(f"{theme} --{base} 上 {color}：{ratio:.2f}:1（要求 {GRAPHIC_MINIMUM}:1）")
+        self.assertEqual(problems, [], "\n".join(problems))
 
 
 if __name__ == "__main__":

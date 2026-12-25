@@ -37,6 +37,7 @@ from .models import (
     ACTIVITY_FIELD_LABELS,
     TEST_RESULT_LABELS,
     VERIFICATION_RESULT_LABELS,
+    TYPE_COLORS,
     Activity,
     ItemLink,
     ItemRun,
@@ -64,7 +65,7 @@ WORK_ITEM_FIELDS = (
     "iteration_id", "parent_id",
 )
 ITERATION_FIELDS = ("id", "name", "kind", "start_at", "end_at", "description")
-ITEM_TYPE_FIELDS = ("key", "name", "prefix", "detail_title", "extra_title")
+ITEM_TYPE_FIELDS = ("key", "name", "prefix", "detail_title", "extra_title", "color")
 ITEM_STATUS_FIELDS = ("key", "label", "role")
 
 
@@ -317,6 +318,7 @@ class Api:
             "has_dialogs": self._dialogs is not None,
             "settings": self._public_settings(),
             "types": [_type_json(item_type) for item_type in self._store.list_item_types()],
+            "type_colors": list(TYPE_COLORS),
         }
 
     # ── 设置 ────────────────────────────────────────────────
@@ -947,6 +949,7 @@ class Api:
                 prefix=fields.get("prefix", ""),
                 detail_title=fields.get("detail_title", ""),
                 extra_title=fields.get("extra_title", ""),
+                color=fields.get("color", ""),
             )
             created = True
         return {

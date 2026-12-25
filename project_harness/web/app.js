@@ -88,6 +88,12 @@ const TYPE_TEXT = {
   },
 };
 
+// 类型调色板的兜底值：正常情况下用后端 app_info 带回的 type_colors，这里只在拿不到时兜底
+const TYPE_PALETTE_FALLBACK = [
+  '#2563eb', '#dc2626', '#8b5cf6', '#db2777', '#c2410c',
+  '#b45309', '#2f9e62', '#0e7490', '#0f766e', '#9a6b4f',
+];
+
 // 应用标识（常规设置里的 app_name / app_icon）：默认名称与图标上传限制
 const APP_NAME_DEFAULT = 'project-harness';
 const APP_ICON_TYPES = ['image/png', 'image/jpeg', 'image/webp', 'image/gif', 'image/svg+xml'];
@@ -119,10 +125,14 @@ const state = {
   overviewView: 'grid', // grid / list：总览的两种视图
   overviewStatus: 'all', // all / active / paused / archived：按项目状态筛选
   types: [], // 全部工单类型（内置的 + 自定义的）
+  typeColors: [], // 类型预设调色板（后端 app_info 带回，用于新建类型时挑未用色 / 选色器）
   type: 'requirement', // 当前标签页
   counts: {}, // 项目里每种类型各有多少条工单
   items: [], // 当前标签页下的工单（已按筛选条件过滤）
   itemsError: '', // 工单列表最近一次加载失败的原因；有旧数据时明确标注可能过期
+  testError: '', // 用例 / 计划 / 代码列表最近一次加载失败的原因
+  filesError: '', // 资料列表最近一次加载失败的原因
+  overviewError: '', // 总览最近一次加载失败的原因
   stats: {}, // 当前标签页下各状态的数量
   overallStats: {}, // 项目内所有工单的状态分布，顶部进度条专用
   statuses: [], // 当前项目的工单状态配置（顺序即展示顺序）
@@ -292,6 +302,9 @@ const el = {
   overviewBody: $('overview-body'),
   overviewActiveList: $('overview-active'),
   overviewActiveCount: $('overview-active-count'),
+  overviewError: $('overview-error'),
+  overviewErrorText: $('overview-error-text'),
+  overviewRetry: $('overview-retry'),
   projectCount: $('project-count'),
   projectList: $('project-list'),
   projectsError: $('projects-error'),
@@ -479,6 +492,7 @@ const el = {
   typePrefixError: $('type-prefix-error'),
   typeDetail: $('type-detail'),
   typeExtra: $('type-extra'),
+  typeColorPalette: $('type-color-palette'),
   typeSubmit: $('type-submit'),
   confirmDialog: $('confirm-dialog'),
   confirmTitle: $('confirm-title'),
@@ -499,6 +513,9 @@ const el = {
   testNew: $('test-new'),
   testNewLabel: $('test-new-label'),
   testPane: $('test-pane'),
+  testsError: $('tests-error'),
+  testsErrorText: $('tests-error-text'),
+  testsRetry: $('tests-retry'),
   testColumnTitle: $('test-column-title'),
   caseTable: $('case-table'),
   caseRows: $('case-rows'),
@@ -582,6 +599,9 @@ const el = {
   filesSearch: $('files-search'),
   filesTable: $('files-table'),
   filesRows: $('files-rows'),
+  filesError: $('files-error'),
+  filesErrorText: $('files-error-text'),
+  filesRetry: $('files-retry'),
   filesBlank: $('files-blank'),
   filesBlankAction: $('files-blank-action'),
   filesAdd: $('files-add'),
@@ -726,6 +746,30 @@ function typeName(key) {
   return type ? type.name : key;
 }
 
+/** 类型颜色（#rrggbb）；类型不存在或没配色时返回空串。 */
+function typeColor(key) {
+  const type = typeDef(key);
+  return (type && type.color) || '';
+}
+
+/** 造一个带颜色的类型小圆点；颜色只能通过 style.background 设置（CSP 不允许内联 style 属性）。 */
+function typeDot(key) {
+  const dot = document.createElement('span');
+  dot.className = 'type-dot';
+  const color = typeColor(key);
+  if (color) dot.style.background = color;
+  else dot.classList.add('type-dot--empty');
+  dot.setAttribute('aria-hidden', 'true');
+  return dot;
+}
+
+/** 新建类型时默认选色：调色板里第一个还没被现有类型用过的颜色。 */
+function nextFreeTypeColor() {
+  const palette = state.typeColors.length ? state.typeColors : TYPE_PALETTE_FALLBACK;
+  const used = new Set(state.types.map((type) => type.color).filter(Boolean));
+  return palette.find((color) => !used.has(color)) || palette[0] || '';
+}
+
 function statusDef(key) {
   return (state.statuses || []).find((entry) => entry.key === key) || null;
 }
@@ -858,14 +902,22 @@ function guard(fn) {
     const event = args[0];
     const target = event && event.currentTarget instanceof Element ? event.currentTarget : null;
     if (target && target.dataset.pending === 'true') return undefined;
-    if (target) target.dataset.pending = 'true';
+    const previousBusy = target ? target.getAttribute('aria-busy') : null;
+    if (target) {
+      target.dataset.pending = 'true';
+      target.setAttribute('aria-busy', 'true');
+    }
     try {
       return await fn(...args);
     } catch (error) {
       reportError(error);
       return undefined;
     } finally {
-      if (target) delete target.dataset.pending;
+      if (target) {
+        delete target.dataset.pending;
+        if (previousBusy === null) target.removeAttribute('aria-busy');
+        else target.setAttribute('aria-busy', previousBusy);
+      }
     }
   };
 }
@@ -894,13 +946,19 @@ function bindRowKeyboard(container, selector, selectRow) {
 
 async function busy(button, label, task) {
   const original = button.textContent;
+  const width = button.offsetWidth;
+  // 锁住宽度：按钮文字从「保存」变成「保存中…」时不会把整行撑开再弹回
+  if (width) button.style.minWidth = `${width}px`;
   button.disabled = true;
+  button.setAttribute('aria-busy', 'true');
   button.textContent = label;
   try {
     return await task();
   } finally {
     button.disabled = false;
+    button.removeAttribute('aria-busy');
     button.textContent = original;
+    button.style.minWidth = '';
   }
 }
 
@@ -1006,7 +1064,13 @@ function currentTheme() {
   return document.documentElement.dataset.theme || systemTheme();
 }
 
+/* 主题三态（跟随系统 / 浅 / 深）的权威记录：dataset.theme 会被 theme.js
+   在绘制前按系统偏好写上值，分不清「用户显式选的」和「跟随系统」，
+   所以循环位置以这个变量为准，由 applyTheme 统一维护。 */
+let themeMode = 'system';
+
 function applyTheme(theme) {
+  themeMode = theme === 'light' || theme === 'dark' ? theme : 'system';
   if (theme) {
     document.documentElement.dataset.theme = theme;
   } else {
@@ -1014,7 +1078,13 @@ function applyTheme(theme) {
   }
   const dark = currentTheme() === 'dark';
   el.themeIcon.setAttribute('href', dark ? '#i-sun' : '#i-moon');
-  el.themeToggle.setAttribute('aria-label', dark ? '切换到浅色主题' : '切换到深色主题');
+  // 三态循环：跟随系统 → 浅 → 深；aria-label 说明当前模式和下一步动作
+  const label = themeMode === 'system'
+    ? `主题：跟随系统（当前${dark ? '深色' : '浅色'}），点击切换到浅色`
+    : themeMode === 'light'
+      ? '主题：浅色，点击切换到深色'
+      : '主题：深色，点击切换到跟随系统';
+  el.themeToggle.setAttribute('aria-label', label);
 }
 
 /** 当前生效的应用名称：没设置时用默认的 project-harness。 */
@@ -2345,6 +2415,10 @@ function overviewRow(project, index) {
 }
 
 function renderOverview() {
+  el.overviewError.hidden = !state.overviewError;
+  el.overviewErrorText.textContent = state.overviewError
+    ? `${state.overviewError}${state.overviewProjects.length ? '；当前显示的是旧数据，可能已过期。' : ''}`
+    : '';
   const projects = state.overviewProjects.filter((project) => (
     state.overviewStatus === 'all' || project.status === state.overviewStatus
   ));
@@ -2415,9 +2489,12 @@ function renderOverviewActive() {
 async function refreshOverview() {
   const result = await call('projects_overview', state.showArchived);
   if (!result.ok) {
-    toast(result.error || '总览加载失败', 'error');
+    // 失败留在总览页里：提示 + 重试，toast 只做回执
+    state.overviewError = result.error || '总览加载失败';
+    renderOverview();
     return;
   }
+  state.overviewError = '';
   state.overviewProjects = result.projects || [];
   state.overviewActive = result.active_items || [];
   renderOverviewActive();
@@ -2539,7 +2616,7 @@ function renderHeader() {
 let tabSignature = '';
 
 function renderTabs() {
-  const signature = state.types.map((type) => `${type.key}:${type.name}`).join('|');
+  const signature = state.types.map((type) => `${type.key}:${type.name}:${type.color || ''}`).join('|');
   if (signature !== tabSignature) {
     tabSignature = signature;
     el.typeTabs.replaceChildren(
@@ -2554,7 +2631,7 @@ function renderTabs() {
         const count = document.createElement('span');
         count.className = 'tab__count';
         count.id = `tab-count-${type.key}`;
-        tab.append(document.createTextNode(type.name), count);
+        tab.append(typeDot(type.key), document.createTextNode(type.name), count);
         return tab;
       }),
     );
@@ -2734,6 +2811,8 @@ function renderCalendar() {
 
     const events = byDay.get(date) || [];
     if (events.length) {
+      // 有工单的日期抬起一层底色，空格子只留网格线
+      cell.classList.add('calendar__cell--filled');
       const wrap = document.createElement('div');
       wrap.className = 'calendar__events';
       events.slice(0, CALENDAR_MAX_EVENTS).forEach((item) => wrap.append(calendarEventButton(item)));
@@ -2841,15 +2920,29 @@ function renderBoard() {
           card.className = 'board__card';
           card.dataset.id = item.id;
           card.draggable = true;
+          card.title = `${item.ref} ${item.title}`;
           card.setAttribute('aria-current', String(String(item.id) === String(state.selectedId)));
           const ref = document.createElement('span');
           ref.className = 'board__card-ref';
-          ref.textContent = item.ref;
+          ref.append(typeDot(item.type), document.createTextNode(item.ref));
           const title = document.createElement('span');
           title.className = 'board__card-title';
           title.textContent = item.title;
           card.append(ref, title);
           card.addEventListener('click', () => selectItem(item.id));
+          // 键盘移列：Alt+←/→ 把卡片移到前一列 / 后一列（拖拽的键盘等价操作）
+          card.addEventListener('keydown', (event) => {
+            if (!event.altKey || (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight')) return;
+            event.preventDefault();
+            const statuses = state.statuses || [];
+            const index = statuses.findIndex((entry) => entry.key === item.status);
+            const target = statuses[index + (event.key === 'ArrowLeft' ? -1 : 1)];
+            if (!target) return;
+            changeStatus(item.id, target.key).then(() => {
+              const moved = el.itemBoard.querySelector(`.board__card[data-id="${item.id}"]`);
+              if (moved) moved.focus();
+            });
+          });
           card.addEventListener('dragstart', (event) => {
             boardDragId = item.id;
             card.classList.add('board__card--dragging');
@@ -2902,13 +2995,36 @@ function syncBoardSelection() {
 
 function renderList() {
   const hasItems = state.items.length > 0;
-  el.itemTable.hidden = !hasItems;
+  // 结果计数直接挂在「工单」列表头：「需求 · 12」，不占工具栏宽度
+  const typeLabel = typeName(state.type);
+  el.itemColumnTitle.textContent = hasItems ? `${typeLabel} · ${state.items.length}` : typeLabel;
+  const showSkeleton = state.itemsLoading && !hasItems && Boolean(state.projectId) && !state.itemsError;
+  el.itemTable.hidden = !hasItems && !showSkeleton;
   el.itemsError.hidden = !state.itemsError;
   el.itemsErrorText.textContent = state.itemsError
     ? `${state.itemsError}${hasItems ? '；当前显示的是旧数据，可能已过期。' : ''}`
     : '';
-  el.blankItems.hidden = hasItems || !state.projectId || Boolean(state.itemsError);
+  el.blankItems.hidden = hasItems || showSkeleton || !state.projectId || Boolean(state.itemsError);
   if (!state.projectId) return;
+  if (showSkeleton) {
+    // 骨架行：形状和行高与真实行一致，纯装饰，读屏软件跳过
+    el.itemRows.replaceChildren(
+      ...[88, 74, 82, 66].map((width) => {
+        const row = document.createElement('tr');
+        row.className = 'skeleton-row';
+        row.setAttribute('aria-hidden', 'true');
+        const cell = document.createElement('td');
+        cell.colSpan = 6;
+        const bar = document.createElement('span');
+        bar.className = 'skeleton-bar';
+        bar.style.width = `${width}%`;
+        cell.append(bar);
+        row.append(cell);
+        return row;
+      }),
+    );
+    return;
+  }
 
   const filtered = hasFilters();
   const text = typeText(state.type);
@@ -2948,6 +3064,8 @@ function renderList() {
           <td class="time">${formatDate(item.end_at)}</td>
           <td class="item__more-cell">${moreCell}</td>`,
       );
+      const refCell = row.querySelector('.item__ref');
+      if (refCell) refCell.insertBefore(typeDot(item.type), refCell.firstChild);
       return row;
     }),
   );
@@ -3050,7 +3168,10 @@ function renderDetail() {
     span.textContent = content;
     el.detailMeta.append(span);
   };
-  addMeta(item.type_name || typeName(item.type));
+  const typeMeta = document.createElement('span');
+  typeMeta.className = 'detail__type';
+  typeMeta.append(typeDot(item.type), document.createTextNode(item.type_name || typeName(item.type)));
+  el.detailMeta.append(typeMeta);
   addMeta(`优先级 ${item.priority_label || PRIORITY_LABELS[item.priority] || item.priority}`);
   if (item.start_at || item.end_at) {
     addMeta(`${item.start_at || '未定'} → ${item.end_at || '未定'}`);
@@ -4288,6 +4409,14 @@ function renderTests() {
   const plans = view === 'plans';
   const code = view === 'code';
 
+  const hasOldData = Boolean(
+    state.cases.length || state.plans.length || state.codeFiles.length || state.codeOrphans.length,
+  );
+  el.testsError.hidden = !state.testError;
+  el.testsErrorText.textContent = state.testError
+    ? `${state.testError}${hasOldData ? '；当前显示的是旧数据，可能已过期。' : ''}`
+    : '';
+
   const placeholder = cases ? '搜索用例' : plans ? '搜索计划' : '搜索文件';
   el.testSearch.placeholder = placeholder;
   el.testSearch.setAttribute('aria-label', placeholder);
@@ -4350,6 +4479,10 @@ function formatFileSize(size) {
 
 function renderFiles() {
   const files = state.files;
+  el.filesError.hidden = !state.filesError;
+  el.filesErrorText.textContent = state.filesError
+    ? `${state.filesError}${files.length ? '；当前显示的是旧数据，可能已过期。' : ''}`
+    : '';
   if (!files.some((entry) => entry.id === state.fileSelectedId)) {
     state.fileSelectedId = null;
     state.fileDetailNote = '';
@@ -4463,8 +4596,13 @@ async function refreshFiles() {
   }
   const result = await call('list_project_files', state.projectId, state.fileKeyword.trim());
   if (mine !== filesSeq) return;
-  if (result.ok) state.files = result.files;
-  else toast(result.error || '资料没有加载出来', 'error');
+  if (result.ok) {
+    state.filesError = '';
+    state.files = result.files;
+  } else {
+    state.filesError = result.error || '资料没有加载出来';
+    toast(state.filesError, 'error');
+  }
   renderFiles();
 }
 
@@ -5177,7 +5315,7 @@ async function fetchItems(mine) {
   if (mine !== requestSeq) return;
   if (!state.projectId) {
     Object.assign(state, {
-      project: null, items: [], itemsError: '', stats: {}, overallStats: {}, counts: {}, selectedId: null,
+      project: null, items: [], itemsError: '', itemsLoading: false, stats: {}, overallStats: {}, counts: {}, selectedId: null,
       statuses: [],
     });
     return;
@@ -5194,10 +5332,12 @@ async function fetchItems(mine) {
   if (mine !== requestSeq) return;
   if (!result.ok) {
     state.itemsError = result.error || '工单列表没有加载出来';
+    state.itemsLoading = false;
     toast(state.itemsError, 'error');
     return false;
   }
   state.itemsError = '';
+  state.itemsLoading = false;
   state.project = result.project;
   state.stats = result.stats || {};
   state.overallStats = result.overall_stats || result.stats || {};
@@ -5232,6 +5372,7 @@ function reconcileSelection() {
 async function reloadAndRender() {
   requestSeq += 1;
   const mine = requestSeq;
+  state.itemsLoading = true;
   renderAll();
   await fetchItems(mine);
   if (mine !== requestSeq) return;
@@ -5301,17 +5442,22 @@ async function refreshTests() {
   }
   const cases = await call('list_test_cases', state.projectId, 'all', state.testKeyword.trim());
   if (mine !== testSeq) return;
+  state.testError = '';
   if (cases.ok) {
     state.cases = cases.cases;
     state.caseCounts = cases.counts || {};
   } else {
-    toast(cases.error || '用例列表没有加载出来', 'error');
+    state.testError = cases.error || '用例列表没有加载出来';
+    toast(state.testError, 'error');
   }
 
   const plans = await call('list_test_plans', state.projectId);
   if (mine !== testSeq) return;
   if (plans.ok) state.plans = plans.plans;
-  else toast(plans.error || '测试计划没有加载出来', 'error');
+  else {
+    state.testError = plans.error || '测试计划没有加载出来';
+    toast(state.testError, 'error');
+  }
 
   reconcileTestSelection();
   await loadSelectedPlan(mine);
@@ -5410,10 +5556,12 @@ async function refreshCodeTests(force = false) {
   if (projectId !== state.projectId) return; // 扫的时候换了项目
   state.codeScanning = false;
   if (!result.ok) {
-    toast(result.error || '扫描没有成功', 'error');
+    state.testError = result.error || '扫描没有成功';
+    toast(state.testError, 'error');
     renderTests();
     return;
   }
+  state.testError = '';
   state.codeHasPath = result.has_path !== false;
   state.codeError = result.error || '';
   state.codeFiles = result.files || [];
@@ -5865,11 +6013,13 @@ async function openPromptManager(projectId, itemId, preferId) {
   updatePromptVarsCount();
   renderPromptVars(promptVariableOptions());
   const previewItem = state.promptItemId ? findItem(state.promptItemId) : null;
+  const promptProject = state.projects.find((project) => project.id === state.promptProjectId);
+  // 从工单打开时显示编号 + 标题；只管理项目提示词时也别留一行空白
   el.promptContext.textContent = state.promptGlobal
     ? '全局默认提示词（新建项目时套用）'
     : previewItem
       ? `${previewItem.ref} ${previewItem.title}`
-      : '';
+      : `${promptProject ? `${promptProject.name} · ` : ''}项目提示词`;
   let selected = preferId || '';
   if (!selected && !state.promptGlobal && state.promptItemId) {
     const preview = findItem(state.promptItemId);
@@ -6777,7 +6927,7 @@ async function openItemDialog(itemId) {
 
 // ── 对话框：工单类型 ──────────────────────────────────────
 
-const typeDialog = { editingKey: null };
+const typeDialog = { editingKey: null, selectedColor: '' };
 
 function renderTypeList() {
   el.typeList.replaceChildren(
@@ -6793,6 +6943,7 @@ function renderTypeList() {
           ></span
         >`,
       );
+      row.insertBefore(typeDot(type.key), row.firstChild);
       const actions = document.createElement('span');
       actions.className = 'type-row__actions';
 
@@ -6830,6 +6981,7 @@ function openTypesDialog() {
 function openTypeDialog(key) {
   const type = key ? typeDef(key) : null;
   typeDialog.editingKey = type ? type.key : null;
+  typeDialog.selectedColor = (type && type.color) || nextFreeTypeColor();
   el.typeForm.reset();
   el.typeNameError.hidden = true;
   el.typePrefixError.hidden = true;
@@ -6839,9 +6991,33 @@ function openTypeDialog(key) {
   el.typePrefix.value = type ? type.prefix : '';
   el.typeDetail.value = type ? type.detail_title : '';
   el.typeExtra.value = type ? type.extra_title : '';
+  renderColorPalette();
   openDialog(el.typeDialog);
   el.typeName.focus();
   if (type) el.typeName.select();
+}
+
+/** 把类型调色板画进对话框，选中当前 selectedColor；色块颜色用 style.background 设置。 */
+function renderColorPalette() {
+  if (!el.typeColorPalette) return;
+  const palette = state.typeColors.length ? state.typeColors : TYPE_PALETTE_FALLBACK;
+  el.typeColorPalette.replaceChildren(
+    ...palette.map((color) => {
+      const swatch = document.createElement('button');
+      swatch.type = 'button';
+      swatch.className = 'color-swatch';
+      swatch.style.background = color;
+      swatch.dataset.color = color;
+      swatch.setAttribute('role', 'radio');
+      swatch.setAttribute('aria-checked', String(color === typeDialog.selectedColor));
+      swatch.setAttribute('aria-label', `类型颜色 ${color}`);
+      swatch.addEventListener('click', () => {
+        typeDialog.selectedColor = color;
+        renderColorPalette();
+      });
+      return swatch;
+    }),
+  );
 }
 
 async function askDeleteType(key) {
@@ -7125,9 +7301,16 @@ function anyDialogOpen() {
 function bind() {
   // 主题与设置
   el.themeToggle.addEventListener('click', () => {
-    const next = currentTheme() === 'dark' ? 'light' : 'dark';
-    applyTheme(next);
-    saveSetting('theme', next);
+    const next = themeMode === 'system' ? 'light' : themeMode === 'light' ? 'dark' : 'system';
+    applyTheme(next === 'system' ? null : next);
+    saveSetting('theme', next === 'system' ? '' : next);
+  });
+
+  // 关窗前拦住未保存的配置修改（浏览器模式；窗口模式由应用自己的确认框覆盖切换路径）
+  window.addEventListener('beforeunload', (event) => {
+    if (!configHasUnsavedChanges()) return;
+    event.preventDefault();
+    event.returnValue = '';
   });
 
   el.openSettings.addEventListener('click', () => openSettingsPage());
@@ -7593,6 +7776,9 @@ function bind() {
   );
   el.projectsRetry.addEventListener('click', guard(bootstrap));
   el.itemsRetry.addEventListener('click', guard(reloadAndRender));
+  el.testsRetry.addEventListener('click', guard(() => refreshTests()));
+  el.filesRetry.addEventListener('click', guard(() => refreshFiles()));
+  el.overviewRetry.addEventListener('click', guard(() => refreshOverview()));
 
   // 项目头部
   el.editProject.addEventListener('click', () => openProjectDialog(state.project));
@@ -7986,6 +8172,7 @@ function bind() {
         prefix: el.typePrefix.value.trim(),
         detail_title: el.typeDetail.value.trim(),
         extra_title: el.typeExtra.value.trim(),
+        color: typeDialog.selectedColor || '',
       };
       const result = await busy(el.typeSubmit, '保存中…', () => call('save_item_type', data));
       if (!result.ok) {
@@ -8020,6 +8207,21 @@ function bind() {
     }
   });
   el.fatalRetry.addEventListener('click', () => window.location.reload());
+
+  // 菜单方向键：↑↓ 循环移动，Home/End 到两端（Esc 在全局快捷键里处理）
+  el.menu.addEventListener('keydown', (event) => {
+    const items = Array.from(el.menu.querySelectorAll('[role="menuitem"]:not(:disabled)'));
+    if (!items.length) return;
+    const current = items.indexOf(document.activeElement);
+    let next = -1;
+    if (event.key === 'ArrowDown') next = (current + 1) % items.length;
+    else if (event.key === 'ArrowUp') next = (current - 1 + items.length) % items.length;
+    else if (event.key === 'Home') next = 0;
+    else if (event.key === 'End') next = items.length - 1;
+    else return;
+    event.preventDefault();
+    items[next].focus();
+  });
 
   // 快捷键
   document.addEventListener('keydown', (event) => {
@@ -8101,6 +8303,9 @@ async function boot() {
     state.hasDialogs = Boolean(info.has_dialogs);
     state.settings = info.settings || {};
     applyTypes(info.types);
+    state.typeColors = Array.isArray(info.type_colors) && info.type_colors.length
+      ? info.type_colors
+      : TYPE_PALETTE_FALLBACK.slice();
     applyTheme(state.settings.theme || null);
     applyBranding();
     state.showArchived = state.settings.show_archived === '1';

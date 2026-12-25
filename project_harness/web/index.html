@@ -60,7 +60,7 @@
   <aside class="sidebar" data-od-id="sidebar" aria-label="项目">
     <div class="sidebar__brand">
       <span class="brand"><svg class="brand__mark" id="brand-mark" aria-hidden="true"><use href="#i-mark"></use></svg><img class="brand__mark brand__img" id="brand-image" alt="" hidden><span class="brand__name" id="brand-name">__app_name__</span></span>
-      <button type="button" class="icon-button" id="theme-toggle" aria-label="切换到深色主题">
+      <button type="button" class="icon-button" id="theme-toggle" aria-label="切换到深色主题" title="切换主题">
         <svg class="icon" aria-hidden="true"><use id="theme-icon" href="#i-moon"></use></svg>
       </button>
     </div>
@@ -462,7 +462,7 @@
             <button type="button" class="button button--tiny button--ghost calendar__nav" id="calendar-prev" aria-label="上一个月" title="上一个月">
               <svg class="icon" aria-hidden="true"><use href="#i-chevron-left"></use></svg>
             </button>
-            <h3 class="calendar__title" id="calendar-title"></h3>
+            <h2 class="calendar__title" id="calendar-title"></h2>
             <button type="button" class="button button--tiny button--ghost calendar__nav" id="calendar-next" aria-label="下一个月" title="下一个月">
               <svg class="icon" aria-hidden="true"><use href="#i-chevron-right"></use></svg>
             </button>
@@ -538,7 +538,7 @@
                 <ul class="checklist" id="detail-outcome"></ul>
               </section>
 
-              <section class="spec" aria-labelledby="detail-plan-title">
+              <section class="spec spec--aside" aria-labelledby="detail-plan-title">
                 <h3 class="spec__title" id="detail-plan-title">归属与关系</h3>
                 <div class="closure">
                   <div class="closure__head">
@@ -617,7 +617,7 @@
                 <svg class="icon" aria-hidden="true"><use id="copy-icon" href="#i-spark"></use></svg><span id="copy-label">管理 AI 提示词</span>
               </button>
               <button type="button" class="button button--ghost" id="edit-item">编辑</button>
-              <button type="button" class="icon-button button--danger-text" id="delete-item" aria-label="删除这条工单">
+              <button type="button" class="icon-button button--danger-text" id="delete-item" aria-label="删除这条工单" title="删除这条工单">
                 <svg class="icon" aria-hidden="true"><use href="#i-trash"></use></svg>
               </button>
             </footer>
@@ -663,6 +663,10 @@
 
         <div class="content" id="test-content">
           <section class="list" id="test-pane" role="tabpanel" aria-label="用例列表">
+            <div class="inline-error" id="tests-error" role="alert" hidden>
+              <span class="inline-error__text" id="tests-error-text"></span>
+              <button type="button" class="button button--tiny button--ghost" id="tests-retry">重试</button>
+            </div>
             <table class="item-table" id="case-table" hidden>
               <thead>
                 <tr>
@@ -834,6 +838,10 @@
 
         <div class="content" id="files-content">
           <section class="list" id="files-pane" role="tabpanel" aria-label="资料列表">
+            <div class="inline-error" id="files-error" role="alert" hidden>
+              <span class="inline-error__text" id="files-error-text"></span>
+              <button type="button" class="button button--tiny button--ghost" id="files-retry">重试</button>
+            </div>
             <table class="item-table" id="files-table">
               <thead>
                 <tr>
@@ -957,6 +965,11 @@
         <h1 class="overview-page__title" id="overview-title">总览</h1>
         <p class="overview-page__text">所有项目里进行中的工单和最需要盯的项目进度。</p>
       </header>
+
+      <div class="inline-error" id="overview-error" role="alert" hidden>
+        <span class="inline-error__text" id="overview-error-text"></span>
+        <button type="button" class="button button--tiny button--ghost" id="overview-retry">重试</button>
+      </div>
 
       <section class="overview-section" aria-labelledby="overview-active-title">
         <header class="overview-section__head">
@@ -1188,6 +1201,11 @@
         <label class="field__label" for="type-extra">第二段的标题<span class="field__optional">选填</span></label>
         <input class="field__input" id="type-extra" type="text" maxlength="20" placeholder="处理结果">
       </div>
+    </div>
+
+    <div class="field">
+      <span class="field__label" id="type-color-label">颜色<span class="field__optional">用于在不同类型间区分</span></span>
+      <div class="color-palette" id="type-color-palette" role="radiogroup" aria-labelledby="type-color-label"></div>
     </div>
 
     <footer class="dialog__foot">
