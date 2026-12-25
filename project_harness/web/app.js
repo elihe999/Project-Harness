@@ -152,6 +152,7 @@ const state = {
   itemCases: [], // 当前工单覆盖的用例
   itemRuns: [], // 当前工单的运行记录（只读时间线）
   promptItemId: null, // 「提示词配置」对话框当前针对的工单
+  promptScope: '', // 「提示词配置」当前编辑的范围：''＝通用，其余＝工单类型 key
   verification: null, // 当前工单的验收命令配置
   iterations: [], // 项目下的时间盒
   iterationFilter: '', // '' = 全部；'none' = 无归属；其余是迭代 id
@@ -390,6 +391,7 @@ const el = {
   promptVars: $('prompt-vars'),
   promptPreview: $('prompt-preview'),
   promptError: $('prompt-error'),
+  promptScope: $('prompt-scope'),
   promptSource: $('prompt-source'),
   promptReset: $('prompt-reset'),
   promptSave: $('prompt-save'),
@@ -5464,14 +5466,35 @@ async function askDeleteItem(itemId) {
   return true;
 }
 
-/** 打开「提示词配置」：读项目当前模板，填进编辑框，按当前工单实时预览。 */
+/** 打开「提示词配置」：默认落到当前工单类型的模板范围，按工单实时预览。 */
 async function openPromptConfigDialog() {
   const item = currentItem();
   if (!item) return;
   state.promptItemId = item.id;
   el.promptContext.textContent = `${item.ref} ${item.title}`;
   el.promptError.hidden = true;
-  const result = await call('get_project_prompt', item.project_id);
+  buildPromptScopeOptions(item.type);
+  await loadPromptScope(item.type);
+  openDialog(el.promptDialog);
+  el.promptTemplate.focus();
+}
+
+/** 应用范围下拉：通用 + 每个工单类型，默认选中当前工单类型。 */
+function buildPromptScopeOptions(currentType) {
+  const options = [new Option('通用（所有类型）', '', false, currentType === '')];
+  (state.types || []).forEach((type) => {
+    options.push(new Option(type.name, type.key, false, type.key === currentType));
+  });
+  el.promptScope.replaceChildren(...options);
+}
+
+/** 加载并展示某个范围（''＝通用，其余＝工单类型）当前生效的模板。 */
+async function loadPromptScope(scope) {
+  const item = state.promptItemId ? findItem(state.promptItemId) : null;
+  if (!item) return;
+  state.promptScope = scope;
+  el.promptScope.value = scope;
+  const result = await call('get_project_prompt', item.project_id, scope);
   if (!result.ok) {
     toast(result.error || '提示词模板没有读出来', 'error');
     return;
@@ -5479,9 +5502,12 @@ async function openPromptConfigDialog() {
   el.promptTemplate.value = result.content || '';
   el.promptSource.textContent = promptSourceText(result);
   renderPromptVars(result.variables || []);
-  openDialog(el.promptDialog);
-  el.promptTemplate.focus();
   renderPromptPreview();
+}
+
+/** 切换应用范围：重新加载对应范围的模板。 */
+async function onPromptScopeChange() {
+  await loadPromptScope(el.promptScope.value);
 }
 
 /** 模板来源的一句话说明，显示在对话框底部。 */
@@ -5491,6 +5517,11 @@ function promptSourceText(data) {
   }
   if (data.source === 'db') {
     return data.has_path ? '来自数据库（项目目录里还没有模板文件）' : '来自数据库（项目没设本地路径）';
+  }
+  if (data.source === 'inherit') {
+    return data.inherit_from === 'general'
+      ? '这个类型还没单独配置，正在沿用通用模板'
+      : '这个类型还没单独配置，正在沿用内置默认';
   }
   return '内置默认模板（还没自定义）';
 }
@@ -6694,6 +6725,7 @@ function bind() {
   el.promptForm.addEventListener('submit', guard(savePromptConfig));
   el.promptReset.addEventListener('click', guard(resetPromptConfig));
   el.promptTemplate.addEventListener('input', () => renderPromptPreview());
+  el.promptScope.addEventListener('change', guard(onPromptScopeChange));
   el.editItem.addEventListener('click', () => {
     if (state.selectedId) openItemDialog(state.selectedId);
   });

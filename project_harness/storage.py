@@ -316,9 +316,11 @@ _SETTINGS_TABLE = """CREATE TABLE IF NOT EXISTS settings (
 # 数据库这份是无本地路径时的兜底；项目有路径时还会同步写到
 # <path>/.pjm-harness/prompt-template/prompt.md，让模板跟着项目目录走。
 _PROJECT_PROMPTS_TABLE = """CREATE TABLE IF NOT EXISTS project_prompts (
-    project_id TEXT PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    type_key   TEXT NOT NULL DEFAULT '',
     content    TEXT NOT NULL DEFAULT '',
-    updated_at TEXT NOT NULL DEFAULT ''
+    updated_at TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (project_id, type_key)
 )"""
 
 _SCHEMA = "\n".join(
@@ -1021,6 +1023,7 @@ class Store:
             self._migrate_work_item_planning()
             self._migrate_work_item_softdelete()
             self._migrate_iteration_description()
+            self._migrate_project_prompts()
             self._seed_item_types()
             self._migrate_requirements()
             self._seed_project_statuses()
@@ -1117,29 +1120,40 @@ class Store:
         """删除项目；其下的工单随外键级联删除。"""
         self._delete("projects", project_id, "项目")
 
-    # ── 项目级提示词模板 ────────────────────────────────────
+    # ── 项目级提示词模板（通用 + 按工单类型） ─────────────────
 
-    def _project_prompt_file(self, project: Project) -> Optional[Path]:
-        """项目目录下模板文件的预期路径；项目没设路径时返回 None。"""
+    def _project_prompt_file(self, project: Project, type_key: str) -> Optional[Path]:
+        """项目目录下某个模板文件的预期路径；项目没设路径时返回 None。
+
+        通用模板（type_key 为空）用 prompt.md，各类型各用一个 <type_key>.md。
+        """
         path = (project.path or "").strip()
         if not path:
             return None
-        return Path(path).expanduser() / ".pjm-harness" / "prompt-template" / "prompt.md"
+        name = f"{type_key}.md" if type_key else "prompt.md"
+        return Path(path).expanduser() / ".pjm-harness" / "prompt-template" / name
 
     def _project_has_dir(self, project: Project) -> bool:
         """项目设置了路径且目录确实存在，才认为可以往目录里写文件。"""
         path = (project.path or "").strip()
         return bool(path) and Path(path).expanduser().is_dir()
 
+    def _read_prompt_row(self, project_id: str, type_key: str):
+        return self._conn.execute(
+            "SELECT content, updated_at FROM project_prompts WHERE project_id = ? AND type_key = ?",
+            (project_id, type_key),
+        ).fetchone()
+
     @_synchronized
-    def get_project_prompt(self, project_id: str) -> Dict[str, object]:
-        """读一个项目的提示词模板：目录文件优先，其次数据库；都没有时 content 为空。
+    def get_project_prompt(self, project_id: str, type_key: str = "") -> Dict[str, object]:
+        """读一个项目某个范围的模板（type_key 空＝通用）：目录文件优先，其次数据库；都没有时 content 为空。
 
         返回里带 source（file / db / none）、file_path（预期文件路径）与 has_path，
-        让上层能判断“空内容该不该回落到内置默认”。
+        让上层能判断“空内容该不该回落到通用模板 / 内置默认”。
         """
         project = self.get_project(project_id)
-        file_path = self._project_prompt_file(project)
+        type_key = type_key or ""
+        file_path = self._project_prompt_file(project, type_key)
         has_path = self._project_has_dir(project)
         if file_path is not None:
             try:
@@ -1147,41 +1161,45 @@ class Store:
             except OSError:
                 content = None
             if content is not None and content.strip():
-                return {"content": content, "source": "file", "has_path": has_path,
-                        "file_path": str(file_path), "updated_at": ""}
-        row = self._conn.execute(
-            "SELECT content, updated_at FROM project_prompts WHERE project_id = ?", (project_id,)
-        ).fetchone()
+                return {"content": content, "source": "file", "type_key": type_key,
+                        "has_path": has_path, "file_path": str(file_path), "updated_at": ""}
+        row = self._read_prompt_row(project_id, type_key)
         if row is not None and (row["content"] or "").strip():
-            return {"content": row["content"], "source": "db", "has_path": has_path,
-                    "file_path": str(file_path) if file_path else "", "updated_at": row["updated_at"]}
-        return {"content": "", "source": "none", "has_path": has_path,
+            return {"content": row["content"], "source": "db", "type_key": type_key,
+                    "has_path": has_path, "file_path": str(file_path) if file_path else "",
+                    "updated_at": row["updated_at"]}
+        return {"content": "", "source": "none", "type_key": type_key, "has_path": has_path,
                 "file_path": str(file_path) if file_path else "", "updated_at": ""}
 
     @_synchronized
-    def save_project_prompt(self, project_id: str, content: str) -> Dict[str, object]:
-        """保存一个项目的提示词模板；空内容＝恢复默认（删库、删文件）。
+    def save_project_prompt(self, project_id: str, content: str, type_key: str = "") -> Dict[str, object]:
+        """保存一个项目某个范围的模板（type_key 空＝通用）；空内容＝清除这一份（删库行、删文件）。
 
         数据库始终写一份（无本地路径时的兜底）；项目有有效路径时再同步写到
-        <path>/.pjm-harness/prompt-template/prompt.md，让模板随项目目录走。
+        <path>/.pjm-harness/prompt-template/{<type_key>.md | prompt.md}，让模板随项目目录走。
         文件写失败不影响数据库那份，通过返回值的 file_error 告知调用方。
         """
         project = self.get_project(project_id)
+        type_key = type_key or ""
         text = content if isinstance(content, str) else ""
         now = _now()
         if text.strip():
             self._conn.execute(
-                "INSERT INTO project_prompts (project_id, content, updated_at) VALUES (?, ?, ?) "
-                "ON CONFLICT(project_id) DO UPDATE SET content = excluded.content, "
+                "INSERT INTO project_prompts (project_id, type_key, content, updated_at) "
+                "VALUES (?, ?, ?, ?) "
+                "ON CONFLICT(project_id, type_key) DO UPDATE SET content = excluded.content, "
                 "updated_at = excluded.updated_at",
-                (project_id, text, now),
+                (project_id, type_key, text, now),
             )
         else:
-            self._conn.execute("DELETE FROM project_prompts WHERE project_id = ?", (project_id,))
+            self._conn.execute(
+                "DELETE FROM project_prompts WHERE project_id = ? AND type_key = ?",
+                (project_id, type_key),
+            )
 
         file_written = False
         file_error = ""
-        file_path = self._project_prompt_file(project)
+        file_path = self._project_prompt_file(project, type_key)
         if file_path is not None and self._project_has_dir(project):
             try:
                 if text.strip():
@@ -1195,10 +1213,23 @@ class Store:
                         pass
             except OSError as exc:
                 file_error = f"模板文件没有写入：{exc}"
-        data = self.get_project_prompt(project_id)
+        data = self.get_project_prompt(project_id, type_key)
         data["file_written"] = file_written
         data["file_error"] = file_error
         return data
+
+    def _migrate_project_prompts(self) -> None:
+        """把阶段一的单模板表（project_id 主键）升级成“通用 + 各类型”复合主键表。"""
+        columns = {item["name"] for item in self._conn.execute("PRAGMA table_info(project_prompts)")}
+        if not columns or "type_key" in columns:
+            return  # 表不存在（executescript 已建新结构）或已是新结构
+        self._conn.execute("ALTER TABLE project_prompts RENAME TO project_prompts_legacy")
+        self._conn.execute(_PROJECT_PROMPTS_TABLE)
+        self._conn.execute(
+            "INSERT INTO project_prompts (project_id, type_key, content, updated_at) "
+            "SELECT project_id, '', content, updated_at FROM project_prompts_legacy"
+        )
+        self._conn.execute("DROP TABLE project_prompts_legacy")
 
     def _migrate_project_archived_at(self) -> None:
         """给旧库补上 projects.archived_at；已有列就跳过。"""

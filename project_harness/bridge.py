@@ -468,53 +468,73 @@ class Api:
         project, item = self._pair(item_id)
         return {"ref": item.ref, "content": export.item_prompt(project, item)}
 
-    # ── 项目级提示词模板（{{变量}} 渲染，目录文件优先、数据库兜底） ──
+    # ── 项目级提示词模板（通用 + 按工单类型，{{变量}} 渲染） ──
 
-    def _project_prompt_content(self, project_id: str) -> str:
-        """项目自定义模板；没有就用内置默认。"""
-        data = self._store.get_project_prompt(project_id)
-        content = (data.get("content") or "").strip()
-        return content or export.DEFAULT_PROMPT_TEMPLATE
+    def _resolve_project_prompt(self, project_id: str, type_key: str) -> tuple:
+        """按 类型模板 → 通用模板 → 内置默认 的顺序解析出最终模板内容和来源。"""
+        if type_key:
+            data = self._store.get_project_prompt(project_id, type_key)
+            if (data.get("content") or "").strip():
+                return data["content"], data.get("source", "none")
+        general = self._store.get_project_prompt(project_id, "")
+        if (general.get("content") or "").strip():
+            return general["content"], general.get("source", "none")
+        return export.DEFAULT_PROMPT_TEMPLATE, "default"
 
-    def _prompt_payload(self, data: Dict[str, Any]) -> Dict[str, Any]:
-        """把存储层返回补成前端要用的形状：内容（空则默认）+ 来源 + 变量表。"""
-        content = data.get("content") or ""
-        if content.strip():
-            source = data.get("source", "none")
+    def _prompt_payload(self, project_id: str, type_key: str) -> Dict[str, Any]:
+        """组装「提示词配置」要用的数据：当前范围的内容、来源、是否已单独覆盖。"""
+        type_key = type_key or ""
+        own = self._store.get_project_prompt(project_id, type_key)
+        own_content = (own.get("content") or "").strip()
+        inherit_from = ""
+        if own_content:
+            content = own["content"]
+            source = own.get("source", "none")
+            override = True
+        elif type_key:
+            content, general_source = self._resolve_project_prompt(project_id, "")
+            source = "inherit"
+            override = False
+            inherit_from = "general" if general_source != "default" else "default"
         else:
             content = export.DEFAULT_PROMPT_TEMPLATE
             source = "default"
+            override = False
         return {
+            "scope": type_key,
             "content": content,
             "source": source,
-            "has_path": bool(data.get("has_path")),
-            "file_path": data.get("file_path", ""),
+            "override": override,
+            "inherit_from": inherit_from,
+            "has_path": bool(own.get("has_path")),
+            "file_path": own.get("file_path", ""),
             "default_template": export.DEFAULT_PROMPT_TEMPLATE,
             "variables": [{"name": name, "hint": hint} for name, hint in export.PROMPT_VARIABLES],
-            "file_written": bool(data.get("file_written")),
-            "file_error": data.get("file_error", ""),
+            "file_written": bool(own.get("file_written")),
+            "file_error": own.get("file_error", ""),
         }
 
     @_endpoint()
-    def get_project_prompt(self, project_id: str) -> Dict[str, Any]:
-        """项目的提示词模板：目录文件优先，其次数据库，都没有时给内置默认。"""
-        return self._prompt_payload(self._store.get_project_prompt(project_id))
+    def get_project_prompt(self, project_id: str, type_key: str = "") -> Dict[str, Any]:
+        """某个范围（type_key 空＝通用）当前生效的模板：按 类型→通用→默认 解析。"""
+        return self._prompt_payload(project_id, type_key)
 
     @_endpoint()
-    def save_project_prompt(self, project_id: str, content: str = "") -> Dict[str, Any]:
-        """保存项目的提示词模板；空内容＝恢复默认。有本地路径时同步写到项目目录。"""
+    def save_project_prompt(self, project_id: str, content: str = "", type_key: str = "") -> Dict[str, Any]:
+        """保存某个范围的模板；空内容＝清除这一份（该类型回退通用）。有本地路径时同步落文件。"""
         if not isinstance(content, str):
             raise ValidationError("提示词模板必须是文本", field="content")
-        return self._prompt_payload(self._store.save_project_prompt(project_id, content))
+        self._store.save_project_prompt(project_id, content, type_key)
+        return self._prompt_payload(project_id, type_key)
 
     @_endpoint()
     def preview_item_prompt(self, item_id: str, template: str = "") -> Dict[str, Any]:
-        """用一条工单渲染模板得到提示词预览；template 为空时用当前项目模板。"""
+        """用一条工单渲染模板得到预览；template 为空时按该工单类型解析生效模板。"""
         project, item = self._pair(item_id)
         if isinstance(template, str) and template.strip():
             content = template
         else:
-            content = self._project_prompt_content(project.id)
+            content, _source = self._resolve_project_prompt(project.id, item.type)
         return {"content": export.render_prompt(content, project, item), "ref": item.ref, "title": item.title}
 
     @_endpoint()
