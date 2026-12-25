@@ -82,6 +82,59 @@ class FakeDialogs:
         return f"C:/out/{filename}"
 
 
+class ProjectPathApiTestCase(unittest.TestCase):
+    """多文件夹路径：保存/读取、选择校验，以及需要目录的操作按所选路径执行。"""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name)
+        self.store = Store(self.tmp / "paths.db")
+        self.addCleanup(self.store.close)
+        self.api = Api(self.store, mode="window")
+        self.project = self.store.create_project(
+            "多目录", paths=[str(self.tmp / "a"), str(self.tmp / "b")]
+        )
+        self.item = self.store.create_work_item(self.project.id, "用户登录")
+
+    def test_save_project_with_multiple_paths(self):
+        result = self.api.save_project({
+            "id": self.project.id, "name": "多目录", "status": "active",
+            "description": "", "paths": [str(self.tmp / "a"), str(self.tmp / "b")],
+        })
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["project"]["paths"], [str(self.tmp / "a"), str(self.tmp / "b")])
+        self.assertEqual(result["project"]["path"], str(self.tmp / "a"))
+        self.assertEqual(
+            self.api.list_project_paths(self.project.id)["paths"],
+            [str(self.tmp / "a"), str(self.tmp / "b")],
+        )
+
+    def test_choose_path_validates_membership(self):
+        project = self.store.get_project(self.project.id)
+        self.assertEqual(self.api._choose_path(project), str(self.tmp / "a"))
+        self.assertEqual(self.api._choose_path(project, str(self.tmp / "b")), str(self.tmp / "b"))
+        with self.assertRaises(bridge.ValidationError):
+            self.api._choose_path(project, str(self.tmp / "zzz"))
+
+    def test_start_vibe_coding_uses_chosen_path(self):
+        with mock.patch("project_harness.bridge.aicoder.launch") as launch:
+            launch.return_value = {"ok": True}
+            result = self.api.start_vibe_coding(
+                self.item.id, "opencode", "hello", str(self.tmp / "b")
+            )
+            self.assertTrue(result["ok"])
+            launch.assert_called_once_with("opencode", str(self.tmp / "b"), "hello")
+
+    def test_verify_item_runs_in_chosen_path(self):
+        (self.tmp / "b").mkdir()
+        self.api.save_item_verification(self.item.id, {"command": "echo ok"})
+        with mock.patch("project_harness.bridge.subprocess.run") as run:
+            run.return_value = mock.Mock(returncode=0, stdout="ok", stderr="")
+            self.api.verify_item(self.item.id, str(self.tmp / "b"))
+            self.assertEqual(run.call_args.kwargs.get("cwd"), str(self.tmp / "b"))
+
+
 class ApiTestCase(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -101,6 +154,7 @@ class ApiTestCase(unittest.TestCase):
 
     def make_type(self, name="技术支持", prefix="SUP", **fields):
         return self.api.save_item_type({"name": name, "prefix": prefix, **fields})["type"]
+
 
     # ── 契约 ────────────────────────────────────────────────
 

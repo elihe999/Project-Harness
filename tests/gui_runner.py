@@ -42,7 +42,8 @@ from project_harness.webapp import WebApp  # noqa: E402
 
 SCENARIOS = Path(__file__).with_name("gui_scenarios.js").read_text(encoding="utf-8")
 PICKED_FOLDER = r"D:\code\blog"
-TIMEOUT = 120
+# 整套端到端场景串行执行；加上多文件夹路径等场景后比以前更久，留足余量避免机器波动下误超时。
+TIMEOUT = 240
 
 # “关掉再打开”的两步。和端到端场景一样，动作一律走真实的界面，只用 window.harness.state() 观察结果。
 _PERSIST_HELPERS = """

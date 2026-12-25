@@ -402,26 +402,20 @@ window.runScenarios = async function () {
     expect(state().refs.length === 3, '编辑不应新增行');
   });
 
-  await scenario('复制 AI 提示词', async () => {
+  await scenario('复制 AI 提示词：打开提示词配置', async () => {
     row('REQ-001').click();
     await until(() => state().selectedRef === 'REQ-001', '选中 REQ-001');
-    let copied = null;
-    const original = navigator.clipboard.writeText;
-    navigator.clipboard.writeText = (value) => {  // 不动用户真实的剪贴板
-      copied = value;
-      return Promise.resolve();
-    };
-    try {
-      click('#copy-prompt');
-      await until(() => copied !== null, '提示词写入剪贴板');
-    } finally {
-      navigator.clipboard.writeText = original;
-    }
-    expect(copied.includes('请为项目「博客系统」实现以下需求'), '提示词应说明项目');
-    expect(copied.includes('## REQ-001：用户登录'), '提示词应包含工单编号与标题');
-    expect(copied.includes('输入正确的邮箱和密码能进入首页'), '提示词应包含验收标准');
-    await expectToast('提示词已复制，粘贴给编码 Agent 就能开工');
-    expect(text('#copy-label') === '已复制', '按钮应给出“已复制”的反馈');
+    // 详情底部的「复制 AI 提示词」按钮现在打开「提示词配置」对话框（可查看/编辑模板并预览）
+    click('#copy-prompt');
+    await until(() => dialogOpen('prompt-dialog'), '打开提示词配置对话框');
+    expect(text('#prompt-context').includes('REQ-001'), `对话框应显示当前工单：${text('#prompt-context')}`);
+    expect($('#prompt-template').value.length > 0, '模板编辑区应有内容（内置默认模板）');
+    await until(
+      () => (text('#prompt-preview') || '').includes('输入正确的邮箱和密码能进入首页'),
+      '提示词预览应带上验收标准',
+    );
+    cancelDialog('prompt-dialog');
+    await until(() => !dialogOpen('prompt-dialog'), '关闭提示词配置对话框');
   });
 
   await scenario('导出：整个项目与当前需求', async () => {
@@ -768,8 +762,15 @@ window.runScenarios = async function () {
     click('#edit-project');
     await until(() => dialogOpen('project-dialog'), '编辑对话框打开');
     expect(text('#project-dialog-title') === '编辑项目', '对话框标题不对');
-    expect($('#project-name').value === '博客系统', '对话框应带出原名称');
-    expect($('#project-path').value !== '', '对话框应带出项目路径');
+    expect(
+      $('#project-name').value === '博客系统',
+      `对话框应带出原名称（当前值=${JSON.stringify($('#project-name').value)}，project=${JSON.stringify(state().project)}，projects=${JSON.stringify(state().projects.map((p) => p[1]))}）`,
+    );
+    const editPathInputs = $$('#project-path-editor .path-editor__input');
+    expect(
+      editPathInputs.length >= 1 && editPathInputs[0].value !== '',
+      `对话框应带出项目路径（projectPaths=${JSON.stringify(state().projectPaths)}，rows=${JSON.stringify(editPathInputs.map((node) => node.value))}）`,
+    );
     type('#project-name', '博客系统 v2');
     click('#project-status-group [data-value="paused"]');
     submit('project-form');
@@ -797,6 +798,7 @@ window.runScenarios = async function () {
   });
 
   await scenario('删除最后一个项目后回到空状态', async () => {
+    await until(() => !$('#delete-project').dataset.pending, '上一轮删除的防抖锁已释放');
     click('#delete-project');
     await until(() => dialogOpen('confirm-dialog'), '确认框打开');
     click('#confirm-ok');
@@ -933,21 +935,17 @@ window.runScenarios = async function () {
     await expectToast('状态已改为「进行中」');
     expect(text('#detail-status-label') === '进行中', '详情里的状态应更新');
 
-    // 给编码 Agent 的提示词要求“修复”，第二段叫“期望结果”
-    let copied = null;
-    const original = navigator.clipboard.writeText;
-    navigator.clipboard.writeText = (value) => {  // 不动用户真实的剪贴板
-      copied = value;
-      return Promise.resolve();
-    };
-    try {
-      click('#copy-prompt');
-      await until(() => copied !== null, '提示词写入剪贴板');
-    } finally {
-      navigator.clipboard.writeText = original;
-    }
-    expect(copied.includes('请修复项目「缺陷演示二」的以下缺陷'), '缺陷的提示词应要求修复');
-    expect(copied.includes('### 期望结果') && copied.includes('头像显示为新上传的图片'), '提示词应带上期望结果');
+    // 「复制 AI 提示词」按钮打开「提示词配置」对话框；第二段标题随类型变化，预览里带上期望结果
+    click('#copy-prompt');
+    await until(() => dialogOpen('prompt-dialog'), '缺陷也打开提示词配置对话框');
+    expect(text('#prompt-context').includes('BUG-001'), `对话框应显示当前缺陷：${text('#prompt-context')}`);
+    expect($('#prompt-template').value.length > 0, '模板内容应非空');
+    await until(
+      () => (text('#prompt-preview') || '').includes('头像显示为新上传的图片'),
+      '提示词预览应带上缺陷的期望结果',
+    );
+    cancelDialog('prompt-dialog');
+    await until(() => !dialogOpen('prompt-dialog'), '关闭提示词配置对话框');
 
     // 导出菜单的当前项随类型变化；导出整个项目仍是同一个文件名
     click('#export-button');
@@ -2023,6 +2021,120 @@ window.runScenarios = async function () {
     click('#confirm-ok');
     await until(() => state().projects.length === 0, '项目被删除');
     expect(state().section === 'items', '没有项目时停在工单区');
+  });
+
+  await scenario('多文件夹路径：添加、保存、排序并带回', async () => {
+    click('#new-project');
+    await until(() => dialogOpen('project-dialog'), '新建项目对话框打开');
+    type('#project-name', '多目录演示');
+    type('#project-path', '.');
+    click('#project-path-add');
+    await until(() => $$('#project-path-editor .path-editor__input').length === 2, '出现第二个路径输入框');
+    let inputs = $$('#project-path-editor .path-editor__input');
+    inputs[1].value = 'tests';
+    inputs[1].dispatchEvent(new Event('input', { bubbles: true }));
+    submit('project-form');
+    await until(() => state().project === '多目录演示', '切到多目录项目');
+    expect(
+      JSON.stringify(state().projectPaths) === JSON.stringify(['.', 'tests']),
+      `保存后应是两个路径且顺序为 . 、tests：${JSON.stringify(state().projectPaths)}`,
+    );
+
+    // 重新打开编辑：应带回两个路径，第一个为默认
+    click('#edit-project');
+    await until(() => dialogOpen('project-dialog'), '编辑项目对话框打开');
+    inputs = $$('#project-path-editor .path-editor__input');
+    expect(
+      inputs.length === 2 && inputs[0].value === '.' && inputs[1].value === 'tests',
+      `编辑框应带回两个路径：${inputs.map((node) => node.value)}`,
+    );
+    // 排序：把第二行上移，顺序应变成 tests、.
+    const moves = $$('#project-path-editor .path-editor__move');
+    expect(moves.length === 4, `每行应有上移/下移两个按钮，实际 ${moves.length} 个`);
+    moves[2].click(); // 第二行的「上移」
+    inputs = $$('#project-path-editor .path-editor__input');
+    expect(
+      inputs[0].value === 'tests' && inputs[1].value === '.',
+      `上移后顺序应变成 tests、.：${inputs.map((node) => node.value)}`,
+    );
+    submit('project-form');
+    await until(() => !dialogOpen('project-dialog'), '保存后关闭编辑对话框');
+    await until(
+      () => JSON.stringify(state().projectPaths) === JSON.stringify(['tests', '.']),
+      `保存后路径顺序应是 tests、.：${JSON.stringify(state().projectPaths)}`,
+    );
+  });
+
+  await scenario('多文件夹路径：打开目录先选文件夹（可取消）', async () => {
+    await until(() => state().project === '多目录演示', '当前是多目录项目');
+    click('#open-folder');
+    await until(() => dialogOpen('project-path-picker'), '弹出选择文件夹对话框');
+    const options = $$('#project-path-picker-list li');
+    expect(options.length === 2, `选择框应列出两个文件夹，实际 ${options.length} 个`);
+    expect(
+      $$('#project-path-picker-list input[type="radio"]')[0].checked,
+      '应默认选中第一个文件夹',
+    );
+    click('#project-path-picker-cancel');
+    await until(() => !dialogOpen('project-path-picker'), '取消后关闭选择框');
+  });
+
+  await scenario('多文件夹路径：执行验收命令前先选文件夹', async () => {
+    click('#section-tab-items');
+    await until(() => state().section === 'items', '切到工单区');
+    clickNode(tab('requirement'), '需求页签');
+    await until(() => state().type === 'requirement', '切到需求页签');
+    const ref = await addItem('多目录验收', 'todo', {
+      description: '随便一条，用于验证多目录下验收前先选文件夹',
+      outcome: '能选择在哪个文件夹里执行',
+    });
+    clickNode(row(ref), `工单 ${ref}`);
+    await until(() => state().selectedRef === ref, '需求被选中');
+    type('#verify-command', 'echo ok');
+    click('#save-verify');
+    await until(
+      () => state().verification && state().verification.command === 'echo ok',
+      '验收命令已保存',
+    );
+    click('#run-verify');
+    await until(() => dialogOpen('project-path-picker'), '执行验收前弹出选择文件夹');
+    expect($$('#project-path-picker-list li').length === 2, '选择框应列出两个文件夹');
+    click('#project-path-picker-cancel');
+    await until(() => !dialogOpen('project-path-picker'), '取消后关闭选择框');
+  });
+
+  await scenario('多文件夹路径：代码测试出现代码目录下拉', async () => {
+    click('#section-tab-tests');
+    await until(() => state().section === 'tests', '切到测试区');
+    click('#test-tabs [data-view="code"]');
+    await until(() => state().testView === 'code', '切到代码测试页签');
+    await until(() => shown('#code-path-select'), '多文件夹时显示代码目录下拉');
+    const values = $$('#code-path-select option').map((node) => node.value);
+    expect(
+      JSON.stringify(values) === JSON.stringify(['tests', '.']),
+      `代码目录下拉应是两个文件夹：${JSON.stringify(values)}`,
+    );
+  });
+
+  await scenario('多文件夹路径：移除一行并保存', async () => {
+    click('#section-tab-items');
+    await until(() => state().section === 'items', '切回工单区');
+    click('#edit-project');
+    await until(() => dialogOpen('project-dialog'), '编辑项目对话框打开');
+    const removes = $$('#project-path-editor .button--danger-text');
+    expect(removes.length === 2, `应有两个「移除」按钮，实际 ${removes.length} 个`);
+    removes[1].click();
+    await until(() => $$('#project-path-editor .path-editor__input').length === 1, '移除后只剩一行');
+    submit('project-form');
+    await until(() => !dialogOpen('project-dialog'), '保存后关闭');
+    await until(() => state().projectPaths.length === 1, `删除后应只剩一个路径：${JSON.stringify(state().projectPaths)}`);
+  });
+
+  await scenario('多文件夹路径：收尾删掉演示项目', async () => {
+    click('#delete-project');
+    await until(() => dialogOpen('confirm-dialog'), '确认框打开');
+    click('#confirm-ok');
+    await until(() => state().projects.length === 0, '演示项目已删除');
   });
 
   await scenario('界面偏好记在数据库里，浏览器的存储里什么都没有', async () => {

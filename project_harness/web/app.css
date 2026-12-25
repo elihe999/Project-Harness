@@ -3331,6 +3331,13 @@ tr[data-tested='false'] .time {
   font-size: var(--text-sm);
 }
 
+.path-editor__move {
+  flex: none;
+  min-width: 2rem;
+  padding: var(--space-4) var(--space-2);
+  line-height: 1;
+}
+
 .vibe-tool {
   display: flex;
   align-items: center;

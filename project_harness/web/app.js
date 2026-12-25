@@ -5915,6 +5915,21 @@ function buildPathRow(container, value, ids = null) {
   const tag = document.createElement('span');
   tag.className = 'path-editor__default';
   row.append(input, tag);
+  const moveUp = document.createElement('button');
+  moveUp.type = 'button';
+  moveUp.className = 'button button--ghost path-editor__move';
+  moveUp.textContent = '↑';
+  moveUp.title = '上移';
+  moveUp.setAttribute('aria-label', '上移这个文件夹');
+  moveUp.addEventListener('click', guard(() => movePathRow(container, row, -1)));
+  const moveDown = document.createElement('button');
+  moveDown.type = 'button';
+  moveDown.className = 'button button--ghost path-editor__move';
+  moveDown.textContent = '↓';
+  moveDown.title = '下移';
+  moveDown.setAttribute('aria-label', '下移这个文件夹');
+  moveDown.addEventListener('click', guard(() => movePathRow(container, row, 1)));
+  row.append(moveUp, moveDown);
   if (state.hasDialogs) {
     const browse = document.createElement('button');
     browse.type = 'button';
@@ -5946,6 +5961,17 @@ function buildPathRow(container, value, ids = null) {
   return row;
 }
 
+/** 把某个路径行上移（dir=-1）或下移（dir=1）；越界时不动。移动后第一个行即默认路径。 */
+function movePathRow(container, row, dir) {
+  const rows = [...container.querySelectorAll('.path-editor__row')];
+  const index = rows.indexOf(row);
+  const target = index + dir;
+  if (target < 0 || target >= rows.length) return;
+  if (dir < 0) container.insertBefore(row, rows[target]);
+  else container.insertBefore(rows[target], row);
+  relabelPathEditor(container);
+}
+
 function addPathRow(container) {
   const row = buildPathRow(container, '');
   container.append(row);
@@ -5965,7 +5991,7 @@ function collectPathEditor(container) {
     .filter((value) => value);
 }
 
-/** 需要文件夹路径的操作在项目有多个路径时，先弹一个选择框；只有一个就直��用它，没有就返回空串。
+/** 需要文件夹路径的操作在项目有多个路径时，先弹一个选择框；只有一个就直接用它，没有就返回空串。
  *  返回 Promise<string|null>：选了返回路径，取消返回 null。 */
 function chooseProjectPath(title = '') {
   const project = state.project || {};
@@ -7473,6 +7499,9 @@ window.harness = {
     projects: state.projects.map((project) => [project.id, project.name, project.status]),
     projectId: state.projectId,
     project: state.project ? state.project.name : null,
+    projectPaths: state.project && state.project.paths ? state.project.paths.slice() : [],
+    promptPath: state.project ? (state.project.prompt_path || '') : '',
+    codePath: state.codePath,
     type: state.type,
     types: state.types.map((type) => type.name),
     typeKeys: state.types.map((type) => type.key),

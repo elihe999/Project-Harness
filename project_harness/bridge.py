@@ -913,24 +913,30 @@ class Api:
             raise ValidationError("提交的数据格式不正确")
         fields = _fields(data, PROJECT_FIELDS)
         project_id = fields.pop("id", "")
-        # 多文件夹路径：前端传 paths 数组（有序）；没传时退回单个 path。
+        # 多文件夹路径：前端传 paths 数组（有序）；只传单个 path 时收敛为一条；
+        # 两者都没传（比如归档/恢复只改 status）时不动已有路径，避免把路径清空。
         if "paths" in data:
             raw_paths = data.get("paths")
             if not isinstance(raw_paths, (list, tuple)):
                 raise ValidationError("项目路径必须是一组文件夹", field="paths")
             path_list: Optional[list] = list(raw_paths)
-        else:
+        elif "path" in data:
             single = fields.get("path", "")
             path_list = [single] if single.strip() else []
+        else:
+            path_list = None
         fields.pop("path", None)  # 路径统一交给 paths 处理，避免与 list 冲突
         if project_id:
-            project = self._store.update_project(project_id, paths=path_list, **fields)
+            if path_list is None:
+                project = self._store.update_project(project_id, **fields)
+            else:
+                project = self._store.update_project(project_id, paths=path_list, **fields)
             return {"project": _project_json(project), "created": False}
         project = self._store.create_project(
             fields.get("name", ""),
             description=fields.get("description", ""),
             status=fields.get("status", "active"),
-            paths=path_list,
+            paths=path_list or [],
         )
         return {"project": _project_json(project), "created": True}
 
