@@ -375,6 +375,7 @@ const el = {
   openFolder: $('open-folder'),
   editProject: $('edit-project'),
   archiveProject: $('archive-project'),
+  archiveLabel: $('archive-label'),
   deleteProject: $('delete-project'),
   distributionTrack: $('distribution-track'),
   distributionLegend: $('distribution-legend'),
@@ -2487,7 +2488,8 @@ function renderOverviewActive() {
 }
 
 async function refreshOverview() {
-  const result = await call('projects_overview', state.showArchived);
+  const result = await call('projects_overview', state.showArchived)
+    .catch((error) => ({ ok: false, error: error.message || '总览加载失败' }));
   if (!result.ok) {
     // 失败留在总览页里：提示 + 重试，toast 只做回执
     state.overviewError = result.error || '总览加载失败';
@@ -2605,7 +2607,7 @@ function renderHeader() {
   el.projectOverview.hidden = !project.description;
   el.openFolder.hidden = !project.path;
   const archived = project.status === 'archived';
-  el.archiveProject.textContent = archived ? '恢复' : '归档';
+  el.archiveLabel.textContent = archived ? '恢复' : '归档';
   el.archiveProject.setAttribute('aria-label', archived ? '恢复项目' : '归档项目');
   el.archiveProject.title = archived ? '把项目恢复为进行中' : '把项目收进“已归档”';
   renderDistribution();
@@ -4594,7 +4596,8 @@ async function refreshFiles() {
     renderFiles();
     return;
   }
-  const result = await call('list_project_files', state.projectId, state.fileKeyword.trim());
+  const result = await call('list_project_files', state.projectId, state.fileKeyword.trim())
+    .catch((error) => ({ ok: false, error: error.message || '资料没有加载出来' }));
   if (mine !== filesSeq) return;
   if (result.ok) {
     state.filesError = '';
@@ -5440,7 +5443,9 @@ async function refreshTests() {
     renderAll();
     return;
   }
-  const cases = await call('list_test_cases', state.projectId, 'all', state.testKeyword.trim());
+  // 请求本身失败（断网 / 服务没起来）也要落成一条可重试的区域错误，不能只弹 toast
+  const cases = await call('list_test_cases', state.projectId, 'all', state.testKeyword.trim())
+    .catch((error) => ({ ok: false, error: error.message || '用例列表没有加载出来' }));
   if (mine !== testSeq) return;
   state.testError = '';
   if (cases.ok) {
@@ -5451,7 +5456,8 @@ async function refreshTests() {
     toast(state.testError, 'error');
   }
 
-  const plans = await call('list_test_plans', state.projectId);
+  const plans = await call('list_test_plans', state.projectId)
+    .catch((error) => ({ ok: false, error: error.message || '测试计划没有加载出来' }));
   if (mine !== testSeq) return;
   if (plans.ok) state.plans = plans.plans;
   else {
@@ -5552,7 +5558,8 @@ async function refreshCodeTests(force = false) {
   const scanPath = currentCodePath();
   state.codeScanning = true;
   renderTests();
-  const result = await call('scan_code_tests', projectId, scanPath);
+  const result = await call('scan_code_tests', projectId, scanPath)
+    .catch((error) => ({ ok: false, error: error.message || '扫描没有成功' }));
   if (projectId !== state.projectId) return; // 扫的时候换了项目
   state.codeScanning = false;
   if (!result.ok) {

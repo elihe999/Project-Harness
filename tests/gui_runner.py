@@ -83,7 +83,13 @@ PERSIST_WRITE = (
   // 主题切到另一个：重开之后如果页面没有按数据库里的设置上色，一眼就能看出来
   const initial = state().theme;
   $('#theme-toggle').click();
-  await until(() => state().theme !== initial && state().settings.theme === state().theme, '主题写进数据库');
+  await until(() => Boolean(state().settings.theme), '主题写进数据库');
+  // 三态循环（跟随系统 → 浅 → 深）下第一下可能只是从跟随系统切到同色系显式，
+  // 再点一下直到与系统相反——重开窗口后才能一眼看出页面是按数据库里的设置上色的
+  if (state().theme === initial) {
+    $('#theme-toggle').click();
+    await until(() => state().theme !== initial && state().settings.theme === state().theme, '主题切到与系统相反');
+  }
 
   // 侧栏的勾选框已经收进设置页的「常规」分类，从这里点
   $('#open-settings').click();

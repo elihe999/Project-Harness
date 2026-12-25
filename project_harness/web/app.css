@@ -817,12 +817,17 @@ button {
 /* 项目头部 */
 
 .project-header {
-  padding: var(--space-16) var(--space-24) var(--space-12);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  column-gap: var(--space-24);
+  padding: var(--space-12) var(--space-24) var(--space-8);
   border-bottom: 0;
 }
 
 .project-header__row {
   display: flex;
+  flex: 1 0 100%;
   flex-wrap: wrap;
   align-items: center;
   gap: var(--space-4) var(--space-12);
@@ -845,11 +850,13 @@ button {
   margin-left: auto;
 }
 
-/* 项目描述是次要信息：比正文小一档，不和标题抢层级 */
+/* 项目描述是次要信息：和分布条并排，少占一行高度 */
 .project-header__desc {
   display: -webkit-box;
-  max-width: 72ch;
-  margin-top: var(--space-2);
+  flex: 1 1 260px;
+  min-width: 0;
+  max-width: 60ch;
+  margin-top: var(--space-8);
   overflow: hidden;
   color: var(--fg-2);
   font-size: var(--text-xs);
@@ -860,10 +867,12 @@ button {
 
 .distribution {
   display: flex;
+  flex: 1 1 340px;
   flex-wrap: wrap;
   align-items: center;
-  gap: var(--space-8) var(--space-12);
-  margin-top: var(--space-12);
+  gap: var(--space-6) var(--space-12);
+  min-width: 0;
+  margin-top: var(--space-8);
 }
 
 .distribution__track {
@@ -909,8 +918,8 @@ button {
   display: inline-flex;
   align-items: center;
   gap: var(--space-4);
-  height: 22px;
-  padding: 0 var(--space-6);
+  height: 20px;
+  padding: 0 var(--space-4);
   border: 0;
   border-radius: var(--radius-sm);
   background: transparent;
@@ -1004,20 +1013,25 @@ button {
   font-variant-numeric: tabular-nums;
 }
 
-/* 分区页签（工单 / 测试 / 资料 / 配置）是主层级：保留选中下划线，高度收紧一档 */
-#section-tabs .tab {
-  height: 36px;
+/* 分区页签（工单 / 测试 / 资料 / 配置）是主层级：保留选中下划线，高度收紧一档；
+ * 不再给整行拉底边，工具区只在工具栏下方留一条分隔线。 */
+#section-tabs {
+  border-bottom: 0;
 }
 
-/* 工单类型是次级筛选：做成轻量的胶囊行，不再和分区页签长得一模一样 */
+#section-tabs .tab {
+  height: 32px;
+}
+
+/* 工单类型是次级筛选：做成更轻的文字胶囊，去掉描边，避免和主按钮 / 分区页签同重 */
 #type-tabs {
   gap: var(--space-2);
-  padding: var(--space-4) var(--space-16) var(--space-6);
+  padding: 0 var(--space-16) var(--space-4);
   border-bottom: 0;
 }
 
 #type-tabs .tab {
-  height: 26px;
+  height: 24px;
   padding: 0 var(--space-8);
   border-bottom: 0;
   margin-bottom: 0;
@@ -1032,7 +1046,8 @@ button {
 
 #type-tabs .tab[aria-selected="true"] {
   border-bottom-color: transparent;
-  background: var(--surface-active);
+  background: var(--surface-hover);
+  box-shadow: none;
   color: var(--fg);
   font-weight: var(--w-medium);
 }
@@ -1049,17 +1064,17 @@ button {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: var(--space-6) var(--space-8);
-  padding: var(--space-6) var(--space-16);
+  gap: var(--space-4) var(--space-6);
+  padding: var(--space-4) var(--space-16);
   border-bottom: 1px solid var(--border);
 }
 
 .search {
   display: flex;
-  flex: 0 1 240px;
+  flex: 0 1 200px;
   align-items: center;
   gap: var(--space-6);
-  min-width: 168px;
+  min-width: 160px;
   height: 28px;
   padding: 0 var(--space-6) 0 var(--space-8);
   border: 1px solid var(--border-strong);
@@ -1164,8 +1179,9 @@ button {
 
 #priority-filter button[aria-checked="true"],
 #priority-filter button[aria-pressed="true"] {
-  background: var(--surface-active);
+  background: var(--surface-hover);
   box-shadow: none;
+  color: var(--fg);
 }
 
 .toolbar__end {
@@ -1207,7 +1223,7 @@ button {
 }
 
 .col-ref {
-  width: 84px;
+  width: 96px;
 }
 
 .col-status {
@@ -1235,7 +1251,10 @@ button {
 }
 
 .item__more {
-  padding: 0 var(--space-4);
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
   color: var(--fg-2);
 }
 
@@ -1280,7 +1299,6 @@ button {
   height: 40px;
   padding: 0 var(--space-12);
   overflow: hidden;
-  border-bottom: 1px solid var(--border);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -1291,6 +1309,16 @@ button {
 
 .item-table tbody tr:hover {
   background: var(--surface-hover);
+}
+
+/* 选中行：浅底 + 左侧一条中性色竖线。列表本身就能看出当前打开的是哪条，
+ * 不用先去读右侧详情。 */
+.item-table tbody tr[aria-current="true"] {
+  background: var(--surface-active);
+}
+
+.item-table tbody tr[aria-current="true"] td:first-child {
+  box-shadow: inset 2px 0 0 var(--fg);
 }
 
 /* 最后一行不再补一条底边，列表收尾干净一些 */
@@ -1389,8 +1417,8 @@ tr[data-role="cancelled"] .item__text {
 }
 
 .detail__head {
-  padding: var(--space-16) var(--space-20) var(--space-12);
-  border-bottom: 1px solid var(--border);
+  padding: var(--space-12) var(--space-20) var(--space-8);
+  border-bottom: 0;
 }
 
 .detail__ref-row {
@@ -1407,14 +1435,15 @@ tr[data-role="cancelled"] .item__text {
   overflow-wrap: anywhere;
   font: var(--w-semibold) var(--text-xl) / 1.35 var(--font-display);
   letter-spacing: -0.01em;
+  text-wrap: pretty;
 }
 
 .detail__meta {
   display: flex;
   flex-wrap: wrap;
-  column-gap: var(--space-8);
+  column-gap: var(--space-12);
   row-gap: var(--space-2);
-  margin-top: var(--space-6);
+  margin-top: var(--space-4);
   color: var(--fg-2);
   font: var(--w-regular) var(--text-xs) / 18px var(--font-sans);
   font-variant-numeric: tabular-nums;
@@ -1422,11 +1451,6 @@ tr[data-role="cancelled"] .item__text {
 
 .detail__meta span {
   white-space: nowrap;
-}
-
-.detail__meta span + span {
-  border-left: 1px solid var(--border);
-  padding-left: var(--space-8);
 }
 
 .detail__scroll {
@@ -1448,14 +1472,15 @@ tr[data-role="cancelled"] .item__text {
 
 .spec--aside,
 .spec--closure {
-  margin-top: var(--space-20);
-  padding-top: var(--space-12);
-  border-top: 1px solid var(--border);
+  margin-top: var(--space-24);
+  padding-top: 0;
+  border-top: 0;
 }
 
+/* 分区标题用正文色：正文是 14px 常规，标题是 12px 600，层级靠字重和颜色拉开 */
 .spec__title {
   margin-bottom: var(--space-6);
-  color: var(--fg-2);
+  color: var(--fg);
   font: var(--w-semibold) var(--text-xs) / 18px var(--font-sans);
   letter-spacing: 0;
 }
@@ -1497,7 +1522,7 @@ tr[data-role="cancelled"] .item__text {
   content: "";
   width: 8px;
   height: 2px;
-  margin-top: 9px;
+  margin-top: var(--space-8);
   border-radius: 1px;
   background: var(--border-strong);
 }
@@ -1594,6 +1619,8 @@ tr[data-role="cancelled"] .item__text {
   gap: var(--space-8);
   padding: var(--space-12) var(--space-16);
   border-top: 1px solid var(--border);
+  /* 操作条自己带一层底色：滚动内容到边缘时不会看起来「压」在按钮下面 */
+  background: var(--surface);
 }
 
 .detail__actions .button--inverse {
@@ -2130,6 +2157,41 @@ tr[data-role="cancelled"] .item__text {
 
 /* ── 响应式：窗口变窄时详情移到下方 ───────────────────── */
 
+/* 宽窗口把工单类型并到分区页签同一行的右侧：顶部从四行工具区收成三行，
+ * 主区（列表 / 日历）整体上移。窄到放不下时（≤519）再退回上下两行。 */
+@container main (min-width: 520px) {
+  .workspace[data-section="items"] {
+    grid-template-columns: auto minmax(0, 1fr);
+    grid-template-rows: auto auto auto minmax(0, 1fr);
+  }
+
+  .workspace[data-section="items"] .project-header {
+    grid-row: 1;
+    grid-column: 1 / -1;
+  }
+
+  .workspace[data-section="items"] #section-tabs {
+    grid-row: 2;
+    grid-column: 1;
+  }
+
+  .workspace[data-section="items"] #type-tabs {
+    grid-row: 2;
+    grid-column: 2;
+    padding: 0 var(--space-24) 0 var(--space-16);
+  }
+
+  .workspace[data-section="items"] #items-toolbar {
+    grid-row: 3;
+    grid-column: 1 / -1;
+  }
+
+  .workspace[data-section="items"] #items-content {
+    grid-row: 4;
+    grid-column: 1 / -1;
+  }
+}
+
 @container main (max-width: 860px) {
   .content {
     grid-template-columns: minmax(0, 1fr);
@@ -2145,15 +2207,25 @@ tr[data-role="cancelled"] .item__text {
     padding-top: var(--space-12);
   }
 
-  .detail__title {
-    font-size: var(--text-base);
-  }
-
 }
 
 @container main (max-width: 680px) {
   .project-header {
-    padding: var(--space-16);
+    padding: var(--space-12) var(--space-16) var(--space-8);
+  }
+
+  /* 窄窗口描述只留一行，分布条和它各自占一行：把分布条压成一小段，不再多折一行 */
+  .project-header__desc {
+    -webkit-line-clamp: 1;
+  }
+
+  .distribution {
+    flex-wrap: nowrap;
+  }
+
+  .distribution__track {
+    flex: 0 1 48px;
+    min-width: 40px;
   }
 
   /* 窄窗口：项目操作只留图标（按钮带 aria-label），功能一个不少 */
@@ -3904,6 +3976,7 @@ tr[data-tested='false'] .time {
 .board__card[aria-current="true"] {
   border-color: var(--border-strong);
   background: var(--surface-active);
+  color: var(--fg);
 }
 
 .board__card:focus-visible {
@@ -3940,8 +4013,8 @@ tr[data-tested='false'] .time {
   min-width: 0;
   min-height: 0;
   overflow: auto;
-  gap: var(--space-8);
-  padding: var(--space-12) var(--space-16) var(--space-16);
+  gap: var(--space-6);
+  padding: var(--space-8) var(--space-16) var(--space-16);
 }
 
 .calendar__bar {
@@ -3988,20 +4061,23 @@ tr[data-tested='false'] .time {
   grid-auto-rows: minmax(92px, 1fr);
   overflow: hidden;
   border-top: 1px solid var(--border);
-  border-left: 1px solid var(--border);
-  border-radius: var(--radius-md);
+  border-radius: 0;
 }
 
+/* 日历只保留周与周之间的横向发丝线，不再给每个格子都描四边 */
 .calendar__cell {
   display: flex;
   flex-direction: column;
   gap: var(--space-2);
   min-width: 0;
   min-height: 92px;
-  padding: var(--space-6);
+  padding: var(--space-6) var(--space-8);
   overflow: hidden;
-  border-right: 1px solid var(--border);
   border-bottom: 1px solid var(--border);
+}
+
+.calendar__cell:nth-last-child(-n + 7) {
+  border-bottom: 0;
 }
 
 /* 空格子几乎隐形：没有底色、没有独立边框，只有网格本身 */
@@ -4009,9 +4085,10 @@ tr[data-tested='false'] .time {
   background: transparent;
 }
 
-/* 有工单的日期抬起一层白底，扫视时先看到有事的那几天 */
+/* 有工单的日期抬起一层白底并只给这一格描边：空格子退到背景里，有事的那几天先被看到 */
 .calendar__cell--filled {
   background: var(--surface);
+  box-shadow: inset 0 0 0 1px var(--border);
 }
 
 .calendar__cell--filled:hover {
@@ -4023,6 +4100,11 @@ tr[data-tested='false'] .time {
   font-size: var(--text-xs);
   color: var(--fg-2);
   font-variant-numeric: tabular-nums;
+}
+
+.calendar__cell--filled .calendar__date {
+  color: var(--fg);
+  font-weight: var(--w-medium);
 }
 
 /* 今天只标记日期本身，不用整格描边抢走工单的注意力 */
@@ -4073,10 +4155,11 @@ tr[data-tested='false'] .time {
   background: var(--surface-hover);
 }
 
-/* 选中项：浅底 + 一圈内描边，在白色格子里也一眼能找到 */
+/* 选中项：浅底 + 中性色内描边，在白色格子里也一眼能找到，强调色留给主操作 */
 .calendar__event[aria-current="true"] {
   background: var(--surface-active);
-  box-shadow: inset 0 0 0 1px var(--accent);
+  box-shadow: inset 0 0 0 1px var(--fg);
+  font-weight: var(--w-medium);
 }
 
 .calendar__event:focus-visible {
@@ -4176,6 +4259,7 @@ tr[data-tested='false'] .time {
 .overview-page__title {
   font: var(--w-semibold) var(--text-xl) / 1.25 var(--font-display);
   letter-spacing: -0.02em;
+  text-wrap: balance;
 }
 
 .overview-page__text {
@@ -4875,8 +4959,8 @@ tr[data-tested='false'] .time {
     flex-direction: row;
     flex-wrap: wrap;
     align-items: center;
-    gap: var(--space-6) var(--space-8);
-    padding: var(--space-8) var(--space-12);
+    gap: var(--space-4) var(--space-8);
+    padding: var(--space-6) var(--space-12);
     border-right: 0;
     border-bottom: 1px solid var(--border);
     overflow: visible;
@@ -4985,5 +5069,12 @@ tr[data-tested='false'] .time {
 
   #new-item .kbd {
     display: none;
+  }
+
+  /* 月历在 320–520 的宽度里每格只剩 53px，事件标题会变成「R…」。
+   * 让日历本身横向滚动（页面仍然不滚），保留 80px 的格子可读性。 */
+  .calendar__weekhead,
+  .calendar__grid {
+    min-width: 560px;
   }
 }

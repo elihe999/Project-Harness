@@ -14,6 +14,8 @@ gui_out.txt
 gui_tail.txt
 _check_html.py
 _check_ids.py
+tmp_*.js
+tmp*.log
 
 # ai
 .security/
@@ -30,3 +32,5 @@ openspec/
 .idea
 .vscode/
 hallmark-audit.md
+tmp_ui_review.db
+.trae-html-share-packages/

@@ -582,22 +582,20 @@ window.runScenarios = async function () {
   });
 
   await scenario('切换主题并记住', async () => {
-    expect(state().theme === 'light', '初始应为浅色主题');
-    // 三态循环：跟随系统 → 浅 → 深 → 跟随系统
-    const beforeClick = `${document.documentElement.dataset.theme}/${state().theme}/${state().settings.theme}`;
+    // 场景脚本开头已把主题钉在显式浅色（harness.setTheme('light')），从这里开始循环
+    expect(state().theme === 'light' && document.documentElement.dataset.theme === 'light', '初始应为显式浅色主题');
+    // 三态循环：浅 → 深 → 跟随系统 → 浅
     click('#theme-toggle');
-    const afterClick = `${document.documentElement.dataset.theme}/${state().theme}/${state().settings.theme}`;
-    expect(document.documentElement.dataset.theme === 'light',
-      `第一下从跟随系统切到显式浅色（前 ${beforeClick} 后 ${afterClick}）`);
-    await until(() => state().settings.theme === 'light', '浅色选择记进数据库');
-    click('#theme-toggle');
-    expect(state().theme === 'dark' && document.documentElement.dataset.theme === 'dark', '再点切到深色');
+    expect(state().theme === 'dark' && document.documentElement.dataset.theme === 'dark', '第一下从浅色切到深色');
     await until(() => state().settings.theme === 'dark', '深色选择记进数据库');
     expect($('#theme-toggle').getAttribute('aria-label') === '主题：深色，点击切换到跟随系统', '按钮的无障碍标签应说明当前模式');
     expect($('#theme-icon').getAttribute('href') === '#i-sun', '图标应变成太阳');
     click('#theme-toggle');
-    expect(state().theme === 'light' && !document.documentElement.dataset.theme, '第三下回到跟随系统（系统为浅色）');
+    expect(!document.documentElement.dataset.theme, '第二下回到跟随系统');
     await until(() => !state().settings.theme, '跟随系统后数据库里清掉这条设置');
+    click('#theme-toggle');
+    expect(document.documentElement.dataset.theme === 'light' && state().theme === 'light', '第三下从跟随系统切回浅色');
+    await until(() => state().settings.theme === 'light', '浅色选择再次记进数据库');
   });
 
   await scenario('设置页：分类切换与常规设置', async () => {
@@ -1712,6 +1710,9 @@ window.runScenarios = async function () {
     type('#iteration-description', '首个迭代');
     click('#iteration-submit');
     await until(() => state().iterations.some((it) => it.name === 'Sprint 1'), '时间盒创建成功');
+    // 第一次提交的 handler 收尾前（它还要再拉两趟迭代列表），guard 的 pending 没清，
+    // 紧接着提交会被吞掉，所以要等操作真正走完再点编辑
+    await until(() => $('#iteration-form').dataset.pending !== 'true', '新建时间盒的操作已收尾');
     const sprint = () => state().iterations.find((it) => it.name === 'Sprint 1');
     expect(sprint() && sprint().description === '首个迭代', `备注没存上：${JSON.stringify(state().iterations)}`);
     // 编辑刚建的迭代：改备注后保存（按 id 定位编辑按钮，避免多时间盒时点到别的）
