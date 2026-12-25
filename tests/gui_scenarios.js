@@ -188,6 +188,7 @@ window.runScenarios = async function () {
     expect($('#prompt-new-tools').hidden, '全局模式下不应出现“新建提示词”');
     expect($('#prompt-vars-manage').hidden, '全局模式下不应出现“管理变量”');
     expect($('#prompt-template').value.length > 0, '默认提示词内容应非空');
+    expect($('#prompt-preview').classList.contains('is-unfilled'), '没有工单时预览应标记为未填充');
     cancelDialog('prompt-dialog');
     await until(() => !dialogOpen('prompt-dialog'), '关闭管理 AI 提示词');
   });
@@ -456,7 +457,8 @@ window.runScenarios = async function () {
     // 详情底部的「管理 AI 提示词」按钮打开「管理 AI 提示词」对话框（提示词池 + 预览）
     click('#copy-prompt');
     await until(() => dialogOpen('prompt-dialog'), '打开管理 AI 提示词对话框');
-    expect(text('#prompt-context').includes('REQ-001'), `对话框应显示当前工单：${text('#prompt-context')}`);
+    expect(!text('#prompt-context').includes('REQ-001'), '对话框不再显示工单名');
+    expect(!$('#prompt-preview').classList.contains('is-unfilled'), '有工单时预览正常填充');
     expect($('#prompt-list').children.length >= 2, '提示词列表应含内置的需求/缺陷默认');
     expect(text('#prompt-list').includes('需求默认'), '应有「需求默认」提示词');
     expect($('#prompt-template').value.length > 0, '提示词内容区应有内容');
@@ -1016,7 +1018,7 @@ window.runScenarios = async function () {
     // 「管理 AI 提示词」按钮打开对话框；缺陷默认提示词预览里带上期望结果
     click('#copy-prompt');
     await until(() => dialogOpen('prompt-dialog'), '缺陷也打开管理 AI 提示词对话框');
-    expect(text('#prompt-context').includes('BUG-001'), `对话框应显示当前缺陷：${text('#prompt-context')}`);
+    expect(!text('#prompt-context').includes('BUG-001'), '对话框不再显示工单名');
     expect($('#prompt-template').value.length > 0, '提示词内容应非空');
     await until(
       () => (text('#prompt-preview') || '').includes('头像显示为新上传的图片'),
@@ -1754,6 +1756,21 @@ window.runScenarios = async function () {
       },
       '看板进行中列计数更新',
     );
+
+    // 回归：看板里点击卡片应切换选中高亮（此前点击卡片不切换选中态）
+    const cardsBefore = $$('#item-board .board__card');
+    const selectedBefore = cardsBefore.find((c) => c.getAttribute('aria-current') === 'true');
+    const otherCard = cardsBefore.find((c) => c.getAttribute('aria-current') !== 'true');
+    expect(selectedBefore && otherCard, `看板里应区分当前选中与其他卡片：${cardsBefore.length}`);
+    const selectedRefBefore = selectedBefore.querySelector('.board__card-ref').textContent.trim();
+    const otherRef = otherCard.querySelector('.board__card-ref').textContent.trim();
+    clickNode(otherCard, `看板卡片 ${otherRef}`);
+    await until(() => state().selectedRef === otherRef, '点击看板卡片后选中切换');
+    expect(otherCard.getAttribute('aria-current') === 'true', '被点击的卡片应高亮');
+    expect(selectedBefore.getAttribute('aria-current') !== 'true', '原选中的卡片应取消高亮');
+    // 点回原卡片，恢复选中，避免影响后续活动流断言
+    clickNode(selectedBefore, `看板卡片 ${selectedRefBefore}`);
+    await until(() => state().selectedRef === selectedRefBefore, '点回原卡片恢复选中');
 
     // 回列表视图，状态一致
     click('#view-switch [data-view="list"]');

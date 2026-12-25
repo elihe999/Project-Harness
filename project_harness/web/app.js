@@ -165,7 +165,8 @@ const state = {
   iterations: [], // 项目下的时间盒
   iterationFilter: '', // '' = 全部；'none' = 无归属；其余是迭代 id
   iterationEditingId: null, // 正在编辑的时间盒 id（null = 新建）
-  itemView: 'list', // list / board：工单区的两种视图
+  itemView: 'list', // list / board / calendar：工单区的三种视图
+  calendarCursor: { y: new Date().getFullYear(), m: new Date().getMonth() + 1 }, // 日历当前显示的年 / 月（m 为 1-12）
   itemLinks: { outgoing: [], incoming: [] }, // 当前工单的依赖关系
   itemActivities: [], // 当前工单的活动流（只读）
   caseLinkPool: [], // 「关联用例」对话框里的可选用例
@@ -630,6 +631,14 @@ const el = {
   manageIterations: $('manage-iterations'),
   viewSwitch: $('view-switch'),
   itemBoard: $('item-board'),
+  itemCalendar: $('item-calendar'),
+  calendarTitle: $('calendar-title'),
+  calendarWeekhead: $('calendar-weekhead'),
+  calendarGrid: $('calendar-grid'),
+  calendarUnplanned: $('calendar-unplanned'),
+  calendarPrev: $('calendar-prev'),
+  calendarNext: $('calendar-next'),
+  calendarToday: $('calendar-today'),
   iterationDialog: $('iteration-dialog'),
   iterationForm: $('iteration-form'),
   iterationRows: $('iteration-rows'),
@@ -2612,13 +2621,176 @@ function renderIterationFilter() {
   select.value = current;
 }
 
-/** 列表 / 看板切换：同一份筛选数据，两种视图。 */
+/** 列表 / 看板 / 日历切换：同一份筛选数据，三种视图。 */
 function renderViewSwitch() {
   Array.from(el.viewSwitch.querySelectorAll('button')).forEach((button) => {
     button.setAttribute('aria-pressed', String(button.dataset.view === state.itemView));
   });
   el.itemPane.hidden = state.itemView !== 'list';
   el.itemBoard.hidden = state.itemView !== 'board';
+  el.itemCalendar.hidden = state.itemView !== 'calendar';
+}
+
+// ── 渲染：日历 ────────────────────────────────────────────
+
+// 一周从周一开始（中文习惯），展示顺序与 Date#getDay（周日=0）的换算见 firstWeekdayOffset
+const CALENDAR_WEEKDAYS = ['一', '二', '三', '四', '五', '六', '日'];
+const CALENDAR_MAX_EVENTS = 4; // 单个格子最多平铺的卡片数，超出折成「+N」
+
+function pad2(n) {
+  return String(n).padStart(2, '0');
+}
+
+/** 某月第一天相对周一的位置：Date#getDay 里周日是 0，这里挪到下一位（周一=0 … 周日=6）。 */
+function firstWeekdayOffset(year, month) {
+  const day = new Date(year, month - 1, 1).getDay();
+  return (day + 6) % 7;
+}
+
+function daysInMonth(year, month) {
+  return new Date(year, month, 0).getDate();
+}
+
+function todayStamp() {
+  const now = new Date();
+  return `${now.getFullYear()}-${pad2(now.getMonth() + 1)}-${pad2(now.getDate())}`;
+}
+
+/** 工单按「落点日期」分组：优先结束时间，没填就用开始时间；都没有的进「未排期」。 */
+function calendarBuckets() {
+  const byDay = new Map();
+  const unscheduled = [];
+  (state.items || []).forEach((item) => {
+    const day = String(item.end_at || item.start_at || '').slice(0, 10);
+    if (!day) {
+      unscheduled.push(item);
+      return;
+    }
+    if (!byDay.has(day)) byDay.set(day, []);
+    byDay.get(day).push(item);
+  });
+  return { byDay, unscheduled };
+}
+
+function calendarEventButton(item) {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'calendar__event';
+  button.dataset.id = item.id;
+  button.dataset.ref = item.ref;
+  button.dataset.role = item.status_role || statusRole(item.status);
+  button.setAttribute('aria-current', String(String(item.id) === String(state.selectedId)));
+  button.title = `${item.ref} ${item.title}`;
+  button.textContent = `${item.ref} ${item.title}`;
+  button.addEventListener('click', () => selectItem(item.id));
+  return button;
+}
+
+function renderCalendar() {
+  renderViewSwitch();
+  if (state.itemView !== 'calendar') return;
+
+  // 星期表头（周一起）
+  if (!el.calendarWeekhead.childElementCount) {
+    el.calendarWeekhead.replaceChildren(
+      ...CALENDAR_WEEKDAYS.map((label) => {
+        const cell = document.createElement('span');
+        cell.textContent = label;
+        return cell;
+      }),
+    );
+  }
+
+  const { y, m } = state.calendarCursor;
+  el.calendarTitle.textContent = `${y} 年 ${m} 月`;
+
+  const { byDay, unscheduled } = calendarBuckets();
+  const offset = firstWeekdayOffset(y, m);
+  const total = daysInMonth(y, m);
+  const today = todayStamp();
+  const cells = [];
+
+  // 前导空格：属于上个月，用淡格子占位（不显示日期，只维持 7 列对齐）
+  for (let i = 0; i < offset; i += 1) {
+    const lead = document.createElement('div');
+    lead.className = 'calendar__cell calendar__cell--muted';
+    lead.setAttribute('aria-hidden', 'true');
+    cells.push(lead);
+  }
+
+  for (let day = 1; day <= total; day += 1) {
+    const date = `${y}-${pad2(m)}-${pad2(day)}`;
+    const cell = document.createElement('div');
+    cell.className = 'calendar__cell';
+    cell.dataset.date = date;
+    cell.setAttribute('role', 'gridcell');
+    if (date === today) cell.dataset.today = 'true';
+
+    const label = document.createElement('span');
+    label.className = 'calendar__date';
+    label.textContent = String(day);
+    cell.append(label);
+
+    const events = byDay.get(date) || [];
+    if (events.length) {
+      const wrap = document.createElement('div');
+      wrap.className = 'calendar__events';
+      events.slice(0, CALENDAR_MAX_EVENTS).forEach((item) => wrap.append(calendarEventButton(item)));
+      if (events.length > CALENDAR_MAX_EVENTS) {
+        const more = document.createElement('span');
+        more.className = 'calendar__more';
+        more.textContent = `+${events.length - CALENDAR_MAX_EVENTS}`;
+        wrap.append(more);
+      }
+      cell.append(wrap);
+    }
+    cells.push(cell);
+  }
+
+  // 尾部补齐到整周，让最后一行的边框对齐
+  while (cells.length % 7 !== 0) {
+    const tail = document.createElement('div');
+    tail.className = 'calendar__cell calendar__cell--muted';
+    tail.setAttribute('aria-hidden', 'true');
+    cells.push(tail);
+  }
+  el.calendarGrid.replaceChildren(...cells);
+
+  // 未排期：既没有开始也没有结束时间的工单，单独列一条，点得进详情
+  if (unscheduled.length) {
+    el.calendarUnplanned.hidden = false;
+    const label = document.createElement('span');
+    label.className = 'calendar__unplanned-label';
+    label.textContent = `未排期 ${unscheduled.length}`;
+    el.calendarUnplanned.replaceChildren(
+      label,
+      ...unscheduled.map((item) => calendarEventButton(item)),
+    );
+  } else {
+    el.calendarUnplanned.hidden = true;
+    el.calendarUnplanned.replaceChildren();
+  }
+}
+
+/** 只同步日历卡片的选中高亮，不重建 DOM：保留滚动位置。 */
+function syncCalendarSelection() {
+  if (state.itemView !== 'calendar') return;
+  el.itemCalendar.querySelectorAll('.calendar__event').forEach((button) => {
+    button.setAttribute('aria-current', String(String(state.selectedId) === String(button.dataset.id)));
+  });
+}
+
+function shiftCalendarMonth(delta) {
+  const { y, m } = state.calendarCursor;
+  const next = new Date(y, m - 1 + delta, 1);
+  state.calendarCursor = { y: next.getFullYear(), m: next.getMonth() + 1 };
+  renderCalendar();
+}
+
+function resetCalendarToday() {
+  const now = new Date();
+  state.calendarCursor = { y: now.getFullYear(), m: now.getMonth() + 1 };
+  renderCalendar();
 }
 
 // 看板内正在拖拽的工单 id（同页面拖拽，dragend / drop 后清空）
@@ -2657,7 +2829,7 @@ function renderBoard() {
           card.className = 'board__card';
           card.dataset.id = item.id;
           card.draggable = true;
-          card.setAttribute('aria-current', String(item.id === state.selectedId));
+          card.setAttribute('aria-current', String(String(item.id) === String(state.selectedId)));
           const ref = document.createElement('span');
           ref.className = 'board__card-ref';
           ref.textContent = item.ref;
@@ -2704,6 +2876,14 @@ function renderBoard() {
       return column;
     }),
   );
+}
+
+/** 只同步看板卡片的选中高亮，不重建 DOM：保留滚动位置与焦点。 */
+function syncBoardSelection() {
+  if (state.itemView !== 'board') return;
+  el.itemBoard.querySelectorAll('.board__card').forEach((card) => {
+    card.setAttribute('aria-current', String(String(state.selectedId) === card.dataset.id));
+  });
 }
 
 // ── 渲染：列表 ────────────────────────────────────────────
@@ -3495,8 +3675,9 @@ async function setIterationFilter(value) {
 }
 
 function setItemView(view) {
-  state.itemView = view === 'board' ? 'board' : 'list';
+  state.itemView = view === 'board' ? 'board' : view === 'calendar' ? 'calendar' : 'list';
   renderBoard();
+  renderCalendar();
   renderList();
 }
 
@@ -3806,6 +3987,7 @@ function renderAll() {
   renderIterationFilter();
   renderList();
   renderBoard();
+  renderCalendar();
   renderDetail();
   renderTests();
   renderFiles();
@@ -5528,6 +5710,8 @@ function selectItem(itemId) {
   state.selectedByType[state.type] = itemId;
   renderList();
   renderDetail();
+  syncBoardSelection();
+  syncCalendarSelection();
   const row = el.itemRows.querySelector(`tr[data-id="${itemId}"]`);
   if (row) row.focus();
 }
@@ -5629,8 +5813,7 @@ async function openPromptFromSidebar() {
   const selected = state.selectedId ? findItem(state.selectedId) : null;
   if (selected && selected.project_id === project.id) {
     itemId = selected.id;
-  } else if (state.items && state.items.length) {
-    itemId = state.items[0].id;
+
   }
   await openPromptManager(project.id, itemId, '');
 }
@@ -5669,12 +5852,7 @@ async function openPromptManager(projectId, itemId, preferId) {
   applyPromptMode();
   updatePromptVarsCount();
   renderPromptVars(promptVariableOptions());
-  if (state.promptGlobal) {
-    el.promptContext.textContent = '全局默认提示词（新建项目时套用）';
-  } else {
-    const preview = itemId ? findItem(itemId) : null;
-    el.promptContext.textContent = preview ? `${preview.ref} ${preview.title}` : '';
-  }
+  el.promptContext.textContent = state.promptGlobal ? '全局默认提示词（新建项目时套用）' : '';
   let selected = preferId || '';
   if (!selected && !state.promptGlobal && state.promptItemId) {
     const preview = findItem(state.promptItemId);
@@ -5693,11 +5871,7 @@ function applyPromptMode() {
   const global = state.promptGlobal;
   if (el.promptNewTools) el.promptNewTools.hidden = global;
   if (el.promptVarsManage) el.promptVarsManage.hidden = global;
-  if (el.promptPreviewLabel) {
-    el.promptPreviewLabel.textContent = global
-      ? '预览（原始文本，未套用工单变量）'
-      : '预览（针对当前工单）';
-  }
+  updatePromptPreviewChrome();
 }
 
 /** 按工单类型找默认提示词（需求→需求默认，缺陷→缺陷默认），找不到就取第一条。 */
@@ -6056,7 +6230,24 @@ async function savePromptVars(event) {
 let promptPreviewTimer = null;
 
 /** 防抖后用当前草稿提示词渲染预览；没工单（或全局模式）时直接显示原文。 */
+/** 预览区外观：有工单时正常；无工单/全局时用醒目色，并注明“仅显示变量名、未填充”。 */
+function updatePromptPreviewChrome() {
+  const unfilled = state.promptGlobal || !state.promptItemId;
+  if (el.promptPreview) el.promptPreview.classList.toggle('is-unfilled', unfilled);
+  if (el.promptPreviewLabel) {
+    if (state.promptGlobal) {
+      el.promptPreviewLabel.textContent = '预览（原始文本，未套用工单变量）';
+    } else if (state.promptItemId) {
+      el.promptPreviewLabel.textContent = '预览（针对当前工单）';
+    } else {
+      el.promptPreviewLabel.textContent = '预览（未选中工单，仅显示变量名，未填充内容）';
+    }
+  }
+}
+
+/** 防抖后用当前草稿提示词渲染预览；没工单（或全局模式）时直接显示原文（变量名保留）。 */
 function renderPromptPreview() {
+  updatePromptPreviewChrome();
   if (promptPreviewTimer) clearTimeout(promptPreviewTimer);
   promptPreviewTimer = setTimeout(async () => {
     if (!el.promptDialog.open) return;
@@ -7614,6 +7805,9 @@ function bind() {
     const button = event.target.closest('button[data-view]');
     if (button) setItemView(button.dataset.view);
   });
+  el.calendarPrev.addEventListener('click', () => shiftCalendarMonth(-1));
+  el.calendarNext.addEventListener('click', () => shiftCalendarMonth(1));
+  el.calendarToday.addEventListener('click', () => resetCalendarToday());
   el.statusButton.addEventListener('click', () => {
     const item = currentItem();
     if (!item) return;
@@ -8087,6 +8281,20 @@ window.harness = {
           status: col.dataset.status,
           count: col.querySelectorAll('.board__card').length,
         }))
+      : [],
+    calendarMonth: state.itemView === 'calendar'
+      ? `${state.calendarCursor.y}-${pad2(state.calendarCursor.m)}`
+      : '',
+    calendarDays: state.itemView === 'calendar'
+      ? Array.from(el.calendarGrid.querySelectorAll('.calendar__cell[data-date]'))
+          .filter((cell) => cell.querySelector('.calendar__event'))
+          .map((cell) => ({
+            date: cell.dataset.date,
+            refs: Array.from(cell.querySelectorAll('.calendar__event')).map((btn) => btn.dataset.ref),
+          }))
+      : [],
+    calendarUnscheduled: state.itemView === 'calendar'
+      ? Array.from(el.calendarUnplanned.querySelectorAll('.calendar__event')).map((btn) => btn.dataset.ref)
       : [],
     planningDialog: el.planningDialog.open,
     linkDialog: el.linkDialog.open,
