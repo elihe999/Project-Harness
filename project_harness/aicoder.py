@@ -88,6 +88,16 @@ CODING_TOOLS: tuple = (
         "interactive": False,
         "hint": "AtomCode 命令行 AI 助手，--prompt 非交互执行一次并输出结果。",
     },
+    {
+        "key": "dsh",
+        "name": "DeepSeek Harness",
+        "executable": "dsh",
+        # launcher 层 flag（--profile）必须在应用参数之前：headless profile 跑一次性任务，
+        # 任务文本就是命令行剩余部分，跑完把最终回复写到 stdout 退出（无交互追问界面）。
+        "prompt_args": ("--profile", "headless", "{prompt}"),
+        "interactive": False,
+        "hint": "DeepSeek Harness 命令行，--profile headless 一次性执行任务并输出结果。",
+    },
 )
 
 

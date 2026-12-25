@@ -2067,14 +2067,18 @@ window.runScenarios = async function () {
     await until(() => state().project, '当前项目就绪');
     click('#tab-requirement');
     await until(() => state().type === 'requirement', '回到需求标签');
-    const snapshot = () => JSON.stringify(state().overallStats);
+    // 键序稳定化：只比内容，不比对象键的排列顺序
+    const snapshot = () => JSON.stringify(
+      Object.entries(state().overallStats).sort(([a], [b]) => (a < b ? -1 : 1)),
+    );
     const before = snapshot();
     const beforeLegend = text('.legend[data-status="todo"]');
     expect(beforeLegend && beforeLegend.includes('待开始'), `总览图例应使用通用叫法：${beforeLegend}`);
 
     click('#tab-bug');
-    await until(() => state().type === 'bug', '切到缺陷标签');
-    expect(snapshot() === before, `切类型标签不该改变总览：${snapshot()} vs ${before}`);
+    // state.type 同步就变了，overallStats 要等 fetch 回来才恢复，两个一起等
+    await until(() => state().type === 'bug' && snapshot() === before,
+      `切到缺陷标签且总览未变，now=${snapshot()} before=${before}`);
     expect(text('.legend[data-status="todo"]') === beforeLegend, '图例文字和数量不该随类型标签变化');
 
     click('.legend[data-status="done"]');
@@ -2090,8 +2094,7 @@ window.runScenarios = async function () {
     await until(() => state().refs.includes(ref), '演示需求出现');
     expect(state().overallStats.todo === beforeTodo + 1, '新增工单应更新总览');
     click('#tab-bug');
-    await until(() => state().type === 'bug', '切到缺陷标签');
-    expect(state().overallStats.todo === beforeTodo + 1, '切到缺陷标签后总览仍含所有类型');
+    await until(() => state().type === 'bug' && state().overallStats.todo === beforeTodo + 1, '切到缺陷标签后总览仍含所有类型');
 
     // 收尾：删掉演示单，后面的场景需要干净的数据
     click('#tab-requirement');
@@ -2440,6 +2443,7 @@ window.runScenarios = async function () {
     expect(document.cookie === '', '不该写 cookie');
     await until(() => !state().settings.last_project, '项目删光后，“上次选中的项目”这条设置被清除');
     expect(state().settings.theme === 'light', `主题应记在数据库里，实际是 ${JSON.stringify(state().settings)}`);
+    await until(() => !state().settings.show_archived, '回执同步后不再留有这条设置');
     expect(!state().settings.show_archived, '取消勾选后不留下“显示已归档的项目”这条设置');
   });
 

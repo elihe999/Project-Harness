@@ -4580,7 +4580,9 @@ async function saveFileDetailNote() {
     return;
   }
   clearFieldError(el.fileDetailNote, el.fileDetailNoteError);
-  file.note = result.file.note;
+  // await 期间列表可能已被刷新（整个数组换掉），按 id 重新找当前数组里的那一条
+  const saved = state.files.find((entry) => entry.id === file.id);
+  if (saved) saved.note = result.file.note;
   state.fileDetailNote = result.file.note;
   toast('备注已保存');
   renderFiles();
@@ -4601,6 +4603,7 @@ async function refreshFiles() {
   if (mine !== filesSeq) return;
   if (result.ok) {
     state.filesError = '';
+
     state.files = result.files;
   } else {
     state.filesError = result.error || '资料没有加载出来';
@@ -7379,12 +7382,14 @@ function bind() {
 
   el.settingsShowArchived.addEventListener(
     'change',
-    guard(() => setShowArchived(el.settingsShowArchived.checked)),
+    guard(() => {
+      setShowArchived(el.settingsShowArchived.checked).catch(reportError);
+    }),
   );
   el.archiveList.addEventListener('click', (event) => {
     const button = event.target.closest('.archive-row__restore');
     if (!button) return;
-    guard(() => restoreArchivedProject(button.dataset.projectId, button.dataset.projectName))();
+    restoreArchivedProject(button.dataset.projectId, button.dataset.projectName).catch(reportError);
   });
 
   // 应用名称：失焦或回车才存，校验交给后端
@@ -7469,12 +7474,14 @@ function bind() {
     if (row) guard(() => selectZentaoObject(row.dataset.objectId))();
   });
   el.zentaoSyncCreate.addEventListener('click', guard(confirmZentaoCreate));
-  // 工单 / 测试 / 资料：三个分区页签互相切换
+  // 工单 / 测试 / 资料：三个分区页签互相切换。
+  // guard 只锁同步段：setSection 的等待（拉数据）交给 requestSeq / filesSeq 挡过期结果，
+  // 否则快速点另一个页签会被 pending 吞掉，表现成「点了没反应」。
   el.sectionTabs.addEventListener(
     'click',
-    guard(async (event) => {
+    guard((event) => {
       const tab = event.target.closest('[role="tab"]');
-      if (tab) await setSection(tab.dataset.section);
+      if (tab) setSection(tab.dataset.section).catch(reportError);
     }),
   );
   el.sectionTabs.addEventListener('keydown', (event) => {
@@ -7535,9 +7542,9 @@ function bind() {
   // 测试：用例库 / 测试计划
   el.testTabs.addEventListener(
     'click',
-    guard(async (event) => {
+    guard((event) => {
       const tab = event.target.closest('[role="tab"]');
-      if (tab) await setTestView(tab.dataset.view);
+      if (tab) setTestView(tab.dataset.view).catch(reportError);
     }),
   );
   el.testTabs.addEventListener('keydown', (event) => {
@@ -7790,15 +7797,19 @@ function bind() {
   // 项目头部
   el.editProject.addEventListener('click', () => openProjectDialog(state.project));
   el.archiveProject.addEventListener('click', guard(toggleArchive));
-  el.deleteProject.addEventListener('click', guard(askDeleteProject));
+  // guard 只锁同步段：确认框打开期间真实点击被 modal 挡住，尾部的数据刷新不该吞掉下一次点击
+  el.deleteProject.addEventListener('click', guard(() => {
+    if (el.confirmDialog.open) return;
+    askDeleteProject().catch(reportError);
+  }));
   el.openFolder.addEventListener('click', guard(openFolder));
 
   // 标签页：点击 + 左右方向键
   el.typeTabs.addEventListener(
     'click',
-    guard(async (event) => {
+    guard((event) => {
       const tab = event.target.closest('[role="tab"]');
-      if (tab) await setType(tab.dataset.type);
+      if (tab) setType(tab.dataset.type).catch(reportError);
     }),
   );
   el.typeTabs.addEventListener('keydown', (event) => {
