@@ -2175,11 +2175,12 @@ function renderSidebar() {
 
 // ── 渲染：多项目总览 ────────────────────────────────────────
 
-// 项目色只用于圆点和分段进度条（数据可视化），全部取自既有颜色令牌，深色主题自动适配
-const OVERVIEW_COLORS = ['--ok', '--danger', '--busy', '--accent', '--urgent', '--accent-hover'];
+// 项目色只按「项目状态」取语义色，不随列表序号轮换配色；
+// 轮换调色盘会让红色/琥珀色被误读成「项目出事/延期」。
+const OVERVIEW_STATUS_COLORS = { active: '--ok', paused: '--busy', archived: '--idle' };
 
-function overviewColor(project, index) {
-  return OVERVIEW_COLORS[index % OVERVIEW_COLORS.length];
+function overviewColor(project) {
+  return OVERVIEW_STATUS_COLORS[project.status] || '--accent';
 }
 
 function overviewPhase(project) {
@@ -5895,9 +5896,17 @@ function choiceValue(container, fallback) {
 }
 
 function relabelPathEditor(container) {
-  [...container.querySelectorAll('.path-editor__row')].forEach((row, index) => {
+  const rows = [...container.querySelectorAll('.path-editor__row')];
+  rows.forEach((row, index) => {
     const tag = row.querySelector('.path-editor__default');
     if (tag) tag.textContent = index === 0 ? '默认' : '';
+    // 只剩一行时禁用「移除」：删掉它也只是清空并补回一个空行，禁用更不让人困惑
+    const remove = row.querySelector('.path-editor__remove');
+    if (remove) {
+      const onlyOne = rows.length === 1;
+      remove.disabled = onlyOne;
+      remove.title = onlyOne ? '至少保留一行；清空输入框即可取消这个路径' : '移除这个文件夹';
+    }
   });
 }
 
@@ -6195,7 +6204,7 @@ function renderTypeList() {
       if (!type.builtin) {
         const remove = document.createElement('button');
         remove.type = 'button';
-        remove.className = 'button button--ghost button--danger-text';
+  remove.className = 'button button--ghost button--danger-text path-editor__remove';
         remove.dataset.action = 'delete';
         remove.textContent = '删除';
         remove.setAttribute('aria-label', `删除类型 ${type.name}`);

@@ -18,6 +18,7 @@ _check_ids.py
 # ai
 .security/
 .zcode/
+.zwork/
 .workbuddy/
 .workbuddy-ai/
 .artcode/
@@ -28,3 +29,4 @@ openspec/
 .codeartsdoer/
 .idea
 .vscode/
+hallmark-audit.md

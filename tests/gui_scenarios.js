@@ -1149,7 +1149,10 @@ window.runScenarios = async function () {
     const setStatusLabel = (key, value) => {
       statusRow(key).querySelector('[data-status-label]').value = value;
     };
-    const clickStatusAction = (key, action) => {
+    const clickStatusAction = async (key, action) => {
+      // 状态区的点击是委托到容器上的 guard：上一次操作还没跑完时，新的点击会被直接吞掉。
+      // 所以每次点击前先等上一个操作彻底结束（容器上的防抖锁释放）。
+      await until(() => !$('#config-statuses').dataset.pending, '上一个状态操作的防抖锁已释放');
       const button = statusRow(key).querySelector(`[data-status-action="${action}"]`);
       expect(button, `状态 ${key} 应有「${action}」按钮`);
       button.click();
@@ -1159,7 +1162,7 @@ window.runScenarios = async function () {
     expect(statusRow('in_progress').querySelector('[data-status-role]').disabled, '内置状态不能改类别');
     expect(!statusRow('in_progress').querySelector('[data-status-action="delete"]'), '内置状态不应有删除按钮');
     setStatusLabel('in_progress', '处理中');
-    clickStatusAction('in_progress', 'save');
+    await clickStatusAction('in_progress', 'save');
     await expectToast('状态已保存');
     await until(() => state().configStatusLabels.includes('处理中'), '状态改名生效');
 
@@ -1188,7 +1191,7 @@ window.runScenarios = async function () {
     // 自定义状态可以改类别、改名，也能上下移动
     statusRow(customKey).querySelector('[data-status-role]').value = 'todo';
     setStatusLabel(customKey, '待评审中');
-    clickStatusAction(customKey, 'save');
+    await clickStatusAction(customKey, 'save');
     await expectToast('状态已保存');
     await until(
       () =>
@@ -1198,7 +1201,8 @@ window.runScenarios = async function () {
       '自定义状态改类别与改名生效',
     );
     const startIndex = state().statuses.findIndex((entry) => entry.key === customKey);
-    clickStatusAction(customKey, 'up');
+    await until(() => !$('#config-statuses').dataset.pending, '状态保存的防抖锁已释放');
+    await clickStatusAction(customKey, 'up');
     await until(
       () => state().statuses[startIndex - 1].key === customKey,
       `自定义状态应上移一位：${state().statuses.map((entry) => entry.key)}`,
@@ -1247,7 +1251,7 @@ window.runScenarios = async function () {
     // 名下有工单的自定义状态删不掉；换掉工单状态之后才能删
     click('#section-tab-config');
     await until(() => state().section === 'config', '再回到配置页');
-    clickStatusAction(customKey, 'delete');
+    await clickStatusAction(customKey, 'delete');
     await until(
       () => state().configStatusError.includes('还有 1 条工单'),
       `有工单时应拦下删除：${state().configStatusError}`,
@@ -1272,7 +1276,7 @@ window.runScenarios = async function () {
 
     click('#section-tab-config');
     await until(() => state().section === 'config', '回到配置页删除状态');
-    clickStatusAction(customKey, 'delete');
+    await clickStatusAction(customKey, 'delete');
     await expectToast('状态已删除');
     await until(() => state().statuses.length === 4, '自定义状态被删除');
     expect(
@@ -1296,6 +1300,8 @@ window.runScenarios = async function () {
 
     click('#section-tab-items');
     await until(() => state().section === 'items', '回到工单页删项目');
+    await until(() => state().project === '配置演示三', '工单区已切到「配置演示三」');
+    await until(() => !$('#delete-project').dataset.pending, '删除项目按钮可用');
     click('#delete-project');
     await until(() => dialogOpen('confirm-dialog'), '确认框打开');
     click('#confirm-ok');
@@ -1314,6 +1320,8 @@ window.runScenarios = async function () {
 
     click('#section-tab-items');
     await until(() => state().section === 'items', '回到工单页');
+    await until(() => state().project === '配置演示二', '工单区已切到「配置演示二」');
+    await until(() => !$('#delete-project').dataset.pending, '删除项目按钮可用');
     click('#delete-project');
     await until(() => dialogOpen('confirm-dialog'), '确认框打开');
     click('#confirm-ok');

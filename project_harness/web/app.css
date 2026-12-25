@@ -1308,13 +1308,14 @@ tr[data-role="cancelled"] .item__text {
   white-space: normal;
 }
 
+/* 验收标准/期望结果按行拆成列表，用短横线标记，而不是会让人误以为可勾选的方框 */
 .checklist li::before {
   content: "";
-  width: 12px;
-  height: 12px;
-  margin-top: var(--space-4);
-  border: 1.5px solid var(--border-strong);
-  border-radius: 3px;
+  width: 8px;
+  height: 2px;
+  margin-top: 9px;
+  border-radius: 1px;
+  background: var(--border-strong);
 }
 
 .checklist li.is-empty {
@@ -1657,7 +1658,8 @@ tr[data-role="cancelled"] .item__text {
 }
 
 .field > .segmented {
-  align-self: flex-start; // 纵向排列的字段里，分段控件保持自身宽度，不拉伸到整行
+  /* 纵向排列的字段里，分段控件保持自身宽度，不拉伸到整行 */
+  align-self: flex-start;
 }
 
 .field--pair {
@@ -3371,10 +3373,11 @@ tr[data-tested='false'] .time {
   font-size: var(--text-sm);
 }
 
-/* 看板：四列状态，与列表共享同一份筛选 */
+/* 看板：按项目状态配置的列横向排列，列多时横向滚动，而不是写死四列把后加的列挤爆 */
 .board {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(220px, 1fr);
   gap: var(--space-6);
   padding: var(--space-6);
   overflow: auto;
@@ -3441,12 +3444,12 @@ tr[data-tested='false'] .time {
 }
 
 .board__card:hover {
-  border-color: var(--accent);
+  border-color: var(--border-strong);
 }
 
 .board__card[aria-current="true"] {
-  border-color: var(--accent);
-  outline: 1px solid var(--accent);
+  border-color: var(--border-strong);
+  background: var(--surface-active);
 }
 
 .board__card-ref {
@@ -3534,7 +3537,7 @@ tr[data-tested='false'] .time {
 
 .overview-section__title {
   font-weight: var(--w-semibold);
-  font-size: var(--text-md, 15px);
+  font-size: var(--text-base);
 }
 
 .overview-divider {
@@ -3798,7 +3801,7 @@ tr[data-tested='false'] .time {
   display: block;
   height: 100%;
   border-radius: inherit;
-  background: var(--ov-color, var(--accent));
+  background: var(--accent);
 }
 
 .ov-card__next {
@@ -4002,7 +4005,7 @@ tr[data-tested='false'] .time {
 
 .config-card__title {
   font-weight: var(--w-semibold);
-  font-size: var(--text-md, 15px);
+  font-size: var(--text-base);
 }
 
 .config-card__hint {
