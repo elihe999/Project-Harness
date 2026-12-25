@@ -61,16 +61,34 @@ from .models import (
     WorkItemCase,
 )
 
+_UNSET = object()
+
 _PROJECTS_TABLE = """CREATE TABLE IF NOT EXISTS projects (
     id          TEXT PRIMARY KEY,
     name        TEXT NOT NULL UNIQUE,
     description TEXT NOT NULL DEFAULT '',
     status      TEXT NOT NULL DEFAULT 'active',
     path        TEXT NOT NULL DEFAULT '',
+    prompt_path TEXT NOT NULL DEFAULT '',
     created_at  TEXT NOT NULL,
     updated_at  TEXT NOT NULL,
     archived_at TEXT NOT NULL DEFAULT ''
 )"""
+
+# 项目可配置多个文件夹路径：path 是展示用的默认路径（= 列表里第一个），完整有序列表存这里。
+# 需要文件夹路径的操作（执行 AI 开发、代码测试、打开目录、验收命令、提示词模板）在有多条时让用户选。
+_PROJECT_PATHS_TABLE = """CREATE TABLE IF NOT EXISTS project_paths (
+    id         TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    path       TEXT NOT NULL,
+    position   INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+)"""
+
+_PROJECT_PATHS_INDEX = (
+    "CREATE INDEX IF NOT EXISTS idx_project_paths_project ON project_paths(project_id)"
+)
 
 # 工单类型：内置的需求、缺陷和用户自己加的类型都是这一张表里的一行
 _ITEM_TYPES_TABLE = """CREATE TABLE IF NOT EXISTS item_types (
@@ -342,9 +360,18 @@ _PROMPT_TEMPLATES_INDEX = (
     "CREATE INDEX IF NOT EXISTS idx_prompt_templates_project ON prompt_templates(project_id)",
 )
 
+# 项目级自定义变量：整个项目共用一套，所有模板（通用 / 按类型 / 命名模板）渲染时都合并这一份。
+# 独立成表后可以单独编辑保存，不与任何模板正文一起提交；按项目隔离。
+_PROJECT_PROMPT_VARIABLES_TABLE = """CREATE TABLE IF NOT EXISTS project_prompt_variables (
+    project_id TEXT PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE,
+    variables  TEXT NOT NULL DEFAULT '{}',
+    updated_at TEXT NOT NULL DEFAULT ''
+)"""
+
 _SCHEMA = "\n".join(
     f"{statement};" for statement in (
         _PROJECTS_TABLE, _PROJECT_STATUSES_TABLE, _ITEM_TYPES_TABLE, _WORK_ITEMS_TABLE, _WORK_ITEMS_INDEX,
+        _PROJECT_PATHS_TABLE, _PROJECT_PATHS_INDEX,
         _TEST_CASES_TABLE, _TEST_STEPS_TABLE, _TEST_PLANS_TABLE, _TEST_RUNS_TABLE,
         *_TEST_INDEXES,
         _TODOIST_LINKS_TABLE,
@@ -363,6 +390,7 @@ _SCHEMA = "\n".join(
         *_ACTIVITIES_INDEXES,
         _SETTINGS_TABLE,
         _PROJECT_PROMPTS_TABLE,
+        _PROJECT_PROMPT_VARIABLES_TABLE,
         _PROMPT_TEMPLATES_TABLE,
         *_PROMPT_TEMPLATES_INDEX,
     )
@@ -534,6 +562,38 @@ def _validate_project(fields: Dict[str, object]) -> None:
     for key in ("description", "path"):
         if key in fields:
             fields[key] = _clean(fields[key])
+
+
+def _normalize_project_paths(paths) -> List[str]:
+    """规范化一组项目文件夹路径：去空白、丢空项、按大小写不敏感去重、限制数量与长度。
+
+    返回保留用户输入顺序与写法的路径列表（第一个即默认路径）。不在这里做 abspath，
+    与单个 path 字段的既有习惯保持一致：用户填什么就存什么。
+    """
+    if paths is None:
+        return []
+    if not isinstance(paths, (list, tuple)):
+        raise ValidationError("项目路径必须是一组文件夹", field="paths")
+    result: List[str] = []
+    seen = set()
+    for raw in paths:
+        if raw is None:
+            continue
+        if not isinstance(raw, str):
+            raise ValidationError("项目路径必须是文本", field="paths")
+        text = raw.strip()
+        if not text:
+            continue
+        if len(text) > 1000:
+            raise ValidationError("项目路径过长", field="paths")
+        key = os.path.normcase(os.path.abspath(os.path.expanduser(text)))
+        if key in seen:
+            continue
+        seen.add(key)
+        result.append(text)
+    if len(result) > 20:
+        raise ValidationError("一个项目最多配置 20 个文件夹路径", field="paths")
+    return result
 
 
 def _validate_app_name(text: str) -> str:
@@ -1045,10 +1105,13 @@ class Store:
             self._migrate_work_item_softdelete()
             self._migrate_iteration_description()
             self._migrate_project_prompts()
+            self._migrate_project_variables()
             self._migrate_work_item_prompt_template()
+            self._migrate_project_prompt_path()
             self._seed_item_types()
             self._migrate_requirements()
             self._seed_project_statuses()
+            self._seed_project_paths()
         except BaseException:
             self._conn.close()  # 打开或升级失败时不留下占着数据库文件的连接
             raise
@@ -1066,12 +1129,18 @@ class Store:
     # ── 项目 ────────────────────────────────────────────────
 
     @_synchronized
-    def create_project(self, name, description="", status="active", path="") -> Project:
+    def create_project(self, name, description="", status="active", path="", paths=None) -> Project:
+        """新建项目。path 是单个默认路径（兼容旧调用）；paths 是完整的多文件夹列表，优先使用它。"""
+        if paths is None:
+            paths_norm = _normalize_project_paths([path])
+        else:
+            paths_norm = _normalize_project_paths(paths)
+        default_path = paths_norm[0] if paths_norm else ""
         fields: Dict[str, object] = {
             "name": name,
             "description": description,
             "status": status,
-            "path": path,
+            "path": default_path,
         }
         _validate_project(fields)
         project_id = uuid.uuid4().hex
@@ -1094,6 +1163,8 @@ class Store:
         except sqlite3.IntegrityError as exc:
             raise DuplicateNameError(f"项目名称已存在：{fields['name']}") from exc
         self._seed_statuses_for(project_id)
+        if paths_norm:
+            self._write_project_paths(project_id, paths_norm, touch=False)
         return self.get_project(project_id)
 
     @_synchronized
@@ -1103,7 +1174,9 @@ class Store:
         ).fetchone()
         if row is None:
             raise NotFoundError("项目不存在或已被删除")
-        return Project(**dict(row))
+        project = Project(**dict(row))
+        project.paths = self._project_paths(project_id)
+        return project
 
     @_synchronized
     def list_projects(self, include_archived: bool = True) -> List[Project]:
@@ -1120,14 +1193,28 @@ class Store:
             "LEFT JOIN project_statuses ps ON ps.project_id = p.id AND ps.key = w.status "
             f"{where}GROUP BY p.id ORDER BY p.created_at, p.rowid"
         )
-        return [Project(**dict(row)) for row in rows]
+        projects = []
+        for row in rows:
+            project = Project(**dict(row))
+            project.paths = self._project_paths(project.id)
+            projects.append(project)
+        return projects
 
     @_synchronized
     def update_project(self, project_id: str, **fields) -> Project:
-        """修改项目；只传入要改的字段。内容没有变化时不会更新 updated_at。"""
+        """修改项目；只传入要改的字段。内容没有变化时不会更新 updated_at。
+
+        paths 是完整的多文件夹列表（有序）；只改 path（旧调用）时把列表收敛为单条。
+        默认路径始终同步为列表里的第一个。
+        """
+        new_paths = fields.pop("paths", _UNSET)
+        if new_paths is not _UNSET:
+            normalized = _normalize_project_paths(new_paths)
+            fields["path"] = normalized[0] if normalized else ""
         self._check_fields("项目", fields, _PROJECT_FIELDS)
         _validate_project(fields)
         current = self.get_project(project_id)
+        paths_changed = new_paths is not _UNSET and normalized != current.paths
         changes = {
             key: value for key, value in fields.items() if value != getattr(current, key)
         }
@@ -1135,6 +1222,11 @@ class Store:
         if "status" in changes:
             changes["archived_at"] = now if changes["status"] == "archived" else ""
         self._apply("projects", project_id, "项目", changes)
+        if new_paths is not _UNSET:
+            self._write_project_paths(project_id, normalized, touch=bool(changes) or paths_changed)
+        elif "path" in changes:
+            # 只传了单个 path：把多路径列表收敛为这一条（备份默认路径的语义）
+            self._write_project_paths(project_id, [changes["path"]] if changes["path"] else [], touch=False)
         return self.get_project(project_id)
 
     @_synchronized
@@ -1142,23 +1234,96 @@ class Store:
         """删除项目；其下的工单随外键级联删除。"""
         self._delete("projects", project_id, "项目")
 
+    def _project_paths(self, project_id: str) -> List[str]:
+        """按显示顺序返回项目的全部文件夹路径。"""
+        rows = self._conn.execute(
+            "SELECT path FROM project_paths WHERE project_id = ? ORDER BY position, rowid",
+            (project_id,),
+        ).fetchall()
+        return [row["path"] for row in rows]
+
+    def _write_project_paths(self, project_id: str, paths: List[str], touch: bool = True) -> None:
+        """整组替换项目的文件夹路径，并把默认 path 同步成第一条。touch=False 时不改 updated_at。"""
+        now = _now()
+        self._conn.execute("DELETE FROM project_paths WHERE project_id = ?", (project_id,))
+        for position, path in enumerate(paths):
+            self._conn.execute(
+                "INSERT INTO project_paths (id, project_id, path, position, created_at, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (uuid.uuid4().hex, project_id, path, position, now, now),
+            )
+        default_path = paths[0] if paths else ""
+        if touch:
+            self._conn.execute(
+                "UPDATE projects SET path = ?, updated_at = ? WHERE id = ?",
+                (default_path, now, project_id),
+            )
+        else:
+            self._conn.execute(
+                "UPDATE projects SET path = ? WHERE id = ?", (default_path, project_id)
+            )
+
+    @_synchronized
+    def list_project_paths(self, project_id: str) -> List[str]:
+        """公开的读取接口：按顺序返回项目配置的文件夹路径。"""
+        self.get_project(project_id)
+        return self._project_paths(project_id)
+
+    @_synchronized
+    def set_project_paths(self, project_id: str, paths) -> List[str]:
+        """整组设置项目的文件夹路径（有序，第一条为默认）；返回规范化后的列表。"""
+        self.get_project(project_id)
+        normalized = _normalize_project_paths(paths)
+        self._write_project_paths(project_id, normalized, touch=True)
+        return normalized
+
+    @_synchronized
+    def set_project_prompt_path(self, project_id: str, path: str = "") -> str:
+        """设置提示词模板落盘所用的文件夹；只接受属于该项目的路径，空串表示回到默认（第一个）。"""
+        project = self.get_project(project_id)
+        text = (path or "").strip()
+        if text:
+            match = next(
+                (p for p in project.paths if os.path.normcase(p) == os.path.normcase(text)), None
+            )
+            if match is None:
+                if os.path.normcase(text) == os.path.normcase(project.path or "") and project.path:
+                    match = project.path
+                else:
+                    raise ValidationError("选择的文件夹不属于这个项目", field="path")
+            text = match
+        self._conn.execute(
+            "UPDATE projects SET prompt_path = ?, updated_at = ? WHERE id = ?",
+            (text, _now(), project_id),
+        )
+        return text
+
+
     # ── 项目级提示词模板（通用 + 按工单类型） ─────────────────
 
-    def _project_prompt_file(self, project: Project, type_key: str) -> Optional[Path]:
+    def _project_prompt_file(self, project: Project, type_key: str, path: str = "") -> Optional[Path]:
         """项目目录下某个模板文件的预期路径；项目没设路径时返回 None。
 
         通用模板（type_key 为空）用 prompt.md，各类型各用一个 <type_key>.md。
+        path 非空时用它（多文件夹时用户在提示词配置里选定的落盘目录），否则用项目默认路径。
         """
-        path = (project.path or "").strip()
-        if not path:
+        root = (path or "").strip() or self._project_prompt_root(project)
+        if not root:
             return None
         name = f"{type_key}.md" if type_key else "prompt.md"
-        return Path(path).expanduser() / ".pjm-harness" / "prompt-template" / name
+        return Path(root).expanduser() / ".pjm-harness" / "prompt-template" / name
 
-    def _project_has_dir(self, project: Project) -> bool:
-        """项目设置了路径且目录确实存在，才认为可以往目录里写文件。"""
-        path = (project.path or "").strip()
-        return bool(path) and Path(path).expanduser().is_dir()
+    def _project_prompt_root(self, project: Project) -> str:
+        """提示词模板落盘用的默认目录：优先 prompt_path，否则项目默认 path。"""
+        prompt_path = (getattr(project, "prompt_path", "") or "").strip()
+        if prompt_path:
+            return prompt_path
+        return (project.path or "").strip()
+
+    def _project_has_dir(self, project: Project, path: str = "") -> bool:
+        """目录确实存在，才认为可以往目录里写文件。"""
+        root = (path or "").strip() or self._project_prompt_root(project)
+        return bool(root) and Path(root).expanduser().is_dir()
 
     def _read_prompt_row(self, project_id: str, type_key: str):
         return self._conn.execute(
@@ -1179,20 +1344,23 @@ class Store:
         return {str(key): ("" if value is None else str(value)) for key, value in data.items()}
 
     @_synchronized
-    def get_project_prompt(self, project_id: str, type_key: str = "") -> Dict[str, object]:
+    def get_project_prompt(self, project_id: str, type_key: str = "", path: str = "") -> Dict[str, object]:
         """读一个项目某个范围的模板（type_key 空＝通用）：目录文件优先，其次数据库；都没有时 content 为空。
 
-        返回里带 source（file / db / none）、file_path、has_path 和自定义变量 variables。
-        自定义变量只存数据库（文件里只有模板正文），所以 content 来自文件时变量仍取数据库那份。
+        返回里带 source（file / db / none）、file_path、has_path，以及项目级自定义变量 variables
+        （variables 是项目级一份，见 get_project_variables；这里顺带返回便于调用方一次拿全）。
+        path 非空时用它作为模板目录（多文件夹时用户选定），否则用项目默认/prompt_path。
         """
         project = self.get_project(project_id)
         type_key = type_key or ""
-        file_path = self._project_prompt_file(project, type_key)
-        has_path = self._project_has_dir(project)
+        file_path = self._project_prompt_file(project, type_key, path)
+        has_path = self._project_has_dir(project, path)
         row = self._read_prompt_row(project_id, type_key)
-        variables = self._parse_prompt_vars(row["variables"]) if row is not None else {}
         base = {"type_key": type_key, "has_path": has_path,
-                "file_path": str(file_path) if file_path else "", "variables": variables}
+                "file_path": str(file_path) if file_path else "",
+                "prompt_path": getattr(project, "prompt_path", "") or "",
+                "paths": list(project.paths),
+                "variables": self.get_project_variables(project_id)}
         if file_path is not None:
             try:
                 content = file_path.read_text(encoding="utf-8")
@@ -1205,29 +1373,53 @@ class Store:
         return {**base, "content": "", "source": "none", "updated_at": ""}
 
     @_synchronized
+    def get_project_variables(self, project_id: str) -> Dict[str, str]:
+        """项目级自定义变量（整个项目共用一套）：按项目隔离，只存数据库。"""
+        self.get_project(project_id)
+        row = self._conn.execute(
+            "SELECT variables FROM project_prompt_variables WHERE project_id = ?", (project_id,)
+        ).fetchone()
+        return self._parse_prompt_vars(row["variables"]) if row is not None else {}
+
+    @_synchronized
+    def save_project_variables(
+        self, project_id: str, variables: Optional[Dict[str, str]] = None
+    ) -> Dict[str, str]:
+        """单独保存项目级自定义变量；不影响任何模板正文，也不写文件。"""
+        self.get_project(project_id)
+        data = {str(key): ("" if value is None else str(value)) for key, value in (variables or {}).items()}
+        self._conn.execute(
+            "INSERT INTO project_prompt_variables (project_id, variables, updated_at) VALUES (?, ?, ?) "
+            "ON CONFLICT(project_id) DO UPDATE SET variables = excluded.variables, "
+            "updated_at = excluded.updated_at",
+            (project_id, json.dumps(data, ensure_ascii=False), _now()),
+        )
+        return data
+
+    @_synchronized
     def save_project_prompt(
         self, project_id: str, content: str, type_key: str = "",
-        variables: Optional[Dict[str, str]] = None,
+        variables: Optional[Dict[str, str]] = None, path: str = "",
     ) -> Dict[str, object]:
-        """保存一个项目某个范围的模板（type_key 空＝通用）；空内容＝清除这一份（删库行、删文件）。
+        """保存一个项目某个范围的模板正文（type_key 空＝通用）；空内容＝清除这一份（删库行、删文件）。
 
-        数据库存正文 + 自定义变量（无本地路径时的兜底，也是变量的唯一存放处）；
-        项目有有效路径时再把正文同步写到
+        正文之外，项目有有效路径时再同步写到
         <path>/.pjm-harness/prompt-template/{<type_key>.md | prompt.md}，让模板随项目目录走。
+        path 非空时用它作为落盘目录（多文件夹时用户选定），否则用默认/prompt_path。
+        variables 传入时才写项目级自定义变量（兼容旧调用；界面里变量已单独保存，不随正文提交）。
         文件写失败不影响数据库那份，通过返回值的 file_error 告知调用方。
         """
         project = self.get_project(project_id)
         type_key = type_key or ""
         text = content if isinstance(content, str) else ""
-        vars_text = json.dumps(variables or {}, ensure_ascii=False)
         now = _now()
         if text.strip():
             self._conn.execute(
-                "INSERT INTO project_prompts (project_id, type_key, content, variables, updated_at) "
-                "VALUES (?, ?, ?, ?, ?) "
+                "INSERT INTO project_prompts (project_id, type_key, content, updated_at) "
+                "VALUES (?, ?, ?, ?) "
                 "ON CONFLICT(project_id, type_key) DO UPDATE SET content = excluded.content, "
-                "variables = excluded.variables, updated_at = excluded.updated_at",
-                (project_id, type_key, text, vars_text, now),
+                "updated_at = excluded.updated_at",
+                (project_id, type_key, text, now),
             )
         else:
             self._conn.execute(
@@ -1235,10 +1427,13 @@ class Store:
                 (project_id, type_key),
             )
 
+        if variables is not None:
+            self.save_project_variables(project_id, variables)
+
         file_written = False
         file_error = ""
-        file_path = self._project_prompt_file(project, type_key)
-        if file_path is not None and self._project_has_dir(project):
+        file_path = self._project_prompt_file(project, type_key, path)
+        if file_path is not None and self._project_has_dir(project, path):
             try:
                 if text.strip():
                     file_path.parent.mkdir(parents=True, exist_ok=True)
@@ -1251,7 +1446,7 @@ class Store:
                         pass
             except OSError as exc:
                 file_error = f"模板文件没有写入：{exc}"
-        data = self.get_project_prompt(project_id, type_key)
+        data = self.get_project_prompt(project_id, type_key, path)
         data["file_written"] = file_written
         data["file_error"] = file_error
         return data
@@ -1276,6 +1471,46 @@ class Store:
                 "ALTER TABLE project_prompts ADD COLUMN variables TEXT NOT NULL DEFAULT '{}'"
             )
 
+    def _migrate_project_variables(self) -> None:
+        """把旧版按范围存放的自定义变量合并进「项目级一套」的新表（project_prompt_variables）。
+
+        旧版把 variables 存在 project_prompts / prompt_templates 的行里；改成项目级共享后，
+        首次升级时按 通用 → 类型 → 命名模板 的顺序合并（同名先到先得）。某项目在新表已有记录就跳过，
+        这样用户后续在项目级里删改变量不会被旧列“复活”。
+        """
+        prompt_cols = {row["name"] for row in self._conn.execute("PRAGMA table_info(project_prompts)")}
+        tpl_cols = {row["name"] for row in self._conn.execute("PRAGMA table_info(prompt_templates)")}
+        projects = [row["id"] for row in self._conn.execute("SELECT id FROM projects")]
+        for project_id in projects:
+            if self._conn.execute(
+                "SELECT 1 FROM project_prompt_variables WHERE project_id = ?", (project_id,)
+            ).fetchone() is not None:
+                continue
+            merged: Dict[str, str] = {}
+            if "variables" in prompt_cols:
+                rows = self._conn.execute(
+                    "SELECT variables FROM project_prompts WHERE project_id = ? "
+                    "ORDER BY (type_key = '') DESC, type_key",
+                    (project_id,),
+                ).fetchall()
+                for row in rows:
+                    for key, value in self._parse_prompt_vars(row["variables"]).items():
+                        merged.setdefault(key, value)
+            if "variables" in tpl_cols:
+                rows = self._conn.execute(
+                    "SELECT variables FROM prompt_templates WHERE project_id = ? ORDER BY name",
+                    (project_id,),
+                ).fetchall()
+                for row in rows:
+                    for key, value in self._parse_prompt_vars(row["variables"]).items():
+                        merged.setdefault(key, value)
+            if merged:
+                self._conn.execute(
+                    "INSERT INTO project_prompt_variables (project_id, variables, updated_at) "
+                    "VALUES (?, ?, ?)",
+                    (project_id, json.dumps(merged, ensure_ascii=False), _now()),
+                )
+
     def _migrate_work_item_prompt_template(self) -> None:
         """给旧库补上 work_items.prompt_template_id（工单选用的命名模板）；已有列就跳过。"""
         columns = {item["name"] for item in self._conn.execute("PRAGMA table_info(work_items)")}
@@ -1293,7 +1528,7 @@ class Store:
             "project_id": row["project_id"],
             "name": row["name"],
             "content": row["content"],
-            "variables": Store._parse_prompt_vars(row["variables"]),
+
             "created_at": row["created_at"],
             "updated_at": row["updated_at"],
         }
@@ -1315,9 +1550,8 @@ class Store:
     @_synchronized
     def save_prompt_template(
         self, project_id: str, template_id: str, name: str, content: str,
-        variables: Optional[Dict[str, str]] = None,
     ) -> Dict[str, object]:
-        """新建或更新一套命名模板；名称在项目内唯一。"""
+        """新建或更新一套命名模板；名称在项目内唯一。自定义变量是项目级一份，不在这里存。"""
         if not self._exists("projects", project_id):
             raise NotFoundError("项目不存在或已被删除")
         clean_name = _clean(name)
@@ -1326,7 +1560,6 @@ class Store:
         if len(clean_name) > 100:
             raise ValidationError("模板名称最多 100 字", field="name")
         text = content if isinstance(content, str) else ""
-        vars_text = json.dumps(variables or {}, ensure_ascii=False)
         now = _now()
         template_id = _clean(template_id)
         if template_id:
@@ -1340,9 +1573,8 @@ class Store:
             if clash is not None:
                 raise DuplicateNameError("已经有同名的模板了", field="name")
             self._conn.execute(
-                "UPDATE prompt_templates SET name = ?, content = ?, variables = ?, updated_at = ? "
-                "WHERE id = ?",
-                (clean_name, text, vars_text, now, template_id),
+                "UPDATE prompt_templates SET name = ?, content = ?, updated_at = ? WHERE id = ?",
+                (clean_name, text, now, template_id),
             )
         else:
             clash = self._conn.execute(
@@ -1354,9 +1586,9 @@ class Store:
             template_id = uuid.uuid4().hex
             self._conn.execute(
                 "INSERT INTO prompt_templates "
-                "(id, project_id, name, content, variables, created_at, updated_at) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?)",
-                (template_id, project_id, clean_name, text, vars_text, now, now),
+                "(id, project_id, name, content, created_at, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (template_id, project_id, clean_name, text, now, now),
             )
         return self.get_prompt_template(template_id)
 
@@ -1667,6 +1899,35 @@ class Store:
         rows = self._conn.execute("SELECT id FROM projects").fetchall()
         for row in rows:
             self._seed_statuses_for(row["id"])
+
+    def _migrate_project_prompt_path(self) -> None:
+        """旧库的 projects 表没有 prompt_path 列时补上；新库建表时已包含。"""
+        columns = {
+            row["name"] for row in self._conn.execute("PRAGMA table_info(projects)").fetchall()
+        }
+        if "prompt_path" not in columns:
+            self._conn.execute(
+                "ALTER TABLE projects ADD COLUMN prompt_path TEXT NOT NULL DEFAULT ''"
+            )
+
+    def _seed_project_paths(self) -> None:
+        """给存量项目补一条 project_paths：把旧的单 path 变成列表里的第一条，数据不丢。"""
+        rows = self._conn.execute("SELECT id, path FROM projects").fetchall()
+        for row in rows:
+            path = (row["path"] or "").strip()
+            if not path:
+                continue
+            exists = self._conn.execute(
+                "SELECT 1 FROM project_paths WHERE project_id = ? LIMIT 1", (row["id"],)
+            ).fetchone()
+            if exists is not None:
+                continue
+            now = _now()
+            self._conn.execute(
+                "INSERT INTO project_paths (id, project_id, path, position, created_at, updated_at) "
+                "VALUES (?, ?, ?, 0, ?, ?)",
+                (uuid.uuid4().hex, row["id"], path, now, now),
+            )
 
     # ── 工单 ────────────────────────────────────────────────
 

@@ -16,8 +16,9 @@ from project_harness.bridge import Api
 from project_harness.storage import Store
 
 PUBLIC_METHODS = {
-    "app_info", "list_projects", "projects_overview", "list_work_items", "build_prompt", "export_work_item",
+    "app_info", "list_projects", "projects_overview", "list_project_paths", "list_work_items", "build_prompt", "export_work_item",
     "get_project_prompt", "save_project_prompt", "preview_item_prompt",
+    "get_project_variables", "save_project_variables", "save_project_prompt_path",
     "list_prompt_templates", "save_prompt_template", "delete_prompt_template", "set_item_prompt_template",
     "export_project", "save_project", "delete_project", "save_work_item",
     "set_work_item_status", "delete_work_item", "list_deleted_work_items",

@@ -200,11 +200,11 @@ def item_prompt(project: Project, item: WorkItem) -> str:
 
 # 默认模板：项目没自定义时用它。用 {{变量}} 占位，渲染时按工单字段替换。
 # 两段正文的标题走 {{detail_title}} / {{extra_title}}，所以换工单类型也不用改模板。
+# 自动生成的默认提示词不含「优先级」「状态」——它们对编码 Agent 没指导意义；
+# {{priority}} / {{status}} 变量仍在，供自定义模板按需使用。
 DEFAULT_PROMPT_TEMPLATE = """请为项目「{{project}}」处理以下{{type}}。
 
 ## {{ref}}：{{title}}
-
-优先级：{{priority}}　　状态：{{status}}
 
 ### {{detail_title}}
 

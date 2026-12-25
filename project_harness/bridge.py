@@ -471,18 +471,18 @@ class Api:
     # ── 项目级提示词模板（通用 + 按工单类型，{{变量}} 渲染） ──
 
     def _resolve_project_prompt(self, project_id: str, type_key: str) -> tuple:
-        """按 类型模板 → 通用模板 → 内置默认 解析出 内容 / 来源 / 自定义变量。"""
+        """按 类型模板 → 通用模板 → 内置默认 解析出 内容 / 来源。"""
         if type_key:
             data = self._store.get_project_prompt(project_id, type_key)
             if (data.get("content") or "").strip():
-                return data["content"], data.get("source", "none"), data.get("variables") or {}
+                return data["content"], data.get("source", "none")
         general = self._store.get_project_prompt(project_id, "")
         if (general.get("content") or "").strip():
-            return general["content"], general.get("source", "none"), general.get("variables") or {}
-        return export.DEFAULT_PROMPT_TEMPLATE, "default", {}
+            return general["content"], general.get("source", "none")
+        return export.DEFAULT_PROMPT_TEMPLATE, "default"
 
     def _prompt_payload(self, project_id: str, type_key: str) -> Dict[str, Any]:
-        """组装「提示词配置」要用的数据：当前范围的内容、来源、是否已单独覆盖。"""
+        """组装「提示词配置」要用的数据：当前范围的内容、来源、是否已单独覆盖，以及项目级自定义变量。"""
         type_key = type_key or ""
         own = self._store.get_project_prompt(project_id, type_key)
         own_content = (own.get("content") or "").strip()
@@ -492,7 +492,7 @@ class Api:
             source = own.get("source", "none")
             override = True
         elif type_key:
-            content, general_source, _general_vars = self._resolve_project_prompt(project_id, "")
+            content, general_source = self._resolve_project_prompt(project_id, "")
             source = "inherit"
             override = False
             inherit_from = "general" if general_source != "default" else "default"
@@ -508,7 +508,9 @@ class Api:
             "inherit_from": inherit_from,
             "has_path": bool(own.get("has_path")),
             "file_path": own.get("file_path", ""),
-            "custom_variables": own.get("variables", {}),
+            "prompt_path": own.get("prompt_path", ""),
+            "paths": own.get("paths", []),
+            "custom_variables": self._store.get_project_variables(project_id),
             "default_template": export.DEFAULT_PROMPT_TEMPLATE,
             "variables": [{"name": name, "hint": hint} for name, hint in export.PROMPT_VARIABLES],
             "file_written": bool(own.get("file_written")),
@@ -525,7 +527,10 @@ class Api:
         self, project_id: str, content: str = "", type_key: str = "",
         custom_variables: Optional[Dict[str, str]] = None,
     ) -> Dict[str, Any]:
-        """保存某个范围的模板；空内容＝清除这一份（该类型回退通用）。有本地路径时同步落文件。"""
+        """保存某个范围的模板正文；空内容＝清除这一份（该类型回退通用）。有本地路径时同步落文件。
+
+        自定义变量是项目级一份、界面里单独保存（save_project_variables）；custom_variables 只在旧调用传入时才写。
+        """
         if not isinstance(content, str):
             raise ValidationError("提示词模板必须是文本", field="content")
         if custom_variables is not None and not isinstance(custom_variables, dict):
@@ -533,20 +538,46 @@ class Api:
         self._store.save_project_prompt(project_id, content, type_key, custom_variables)
         return self._prompt_payload(project_id, type_key)
 
+    @_endpoint(validation_field="path")
+    def save_project_prompt_path(self, project_id: str, path: str = "") -> Dict[str, Any]:
+        """选择提示词模板落盘用哪个项目文件夹（多文件夹时）；空串回到默认（第一个）。"""
+        value = self._store.set_project_prompt_path(project_id, path)
+        return {"prompt_path": value, "paths": self._store.list_project_paths(project_id)}
+
+    @_endpoint()
+    def get_project_variables(self, project_id: str) -> Dict[str, Any]:
+        """读取项目级自定义变量：整个项目共用一套，所有模板渲染时都合并这份。"""
+        return {"custom_variables": self._store.get_project_variables(project_id)}
+
+    @_endpoint()
+    def save_project_variables(
+        self, project_id: str, custom_variables: Optional[Dict[str, str]] = None,
+    ) -> Dict[str, Any]:
+        """单独保存项目级自定义变量，不影响任何模板正文。"""
+        if not isinstance(custom_variables, dict):
+            raise ValidationError("自定义变量必须是一组名称和值", field="custom_variables")
+        data = self._store.save_project_variables(project_id, custom_variables)
+        return {"custom_variables": data}
+
     @_endpoint()
     def preview_item_prompt(
         self, item_id: str, template: str = "",
         custom_variables: Optional[Dict[str, str]] = None,
     ) -> Dict[str, Any]:
-        """用一条工单渲染模板得到预览；template 为空时按该工单类型解析生效模板。"""
+        """用一条工单渲染模板得到预览；template 为空时按该工单类型解析生效模板。
+
+        custom_variables 传了就用它（实时预览草稿变量），否则用已保存的项目级变量。
+        """
         project, item = self._pair(item_id)
         if isinstance(template, str) and template.strip():
             content = template
-            extra = custom_variables if isinstance(custom_variables, dict) else None
         else:
-            # 用已保存的模板：自定义变量也要跟着已保存的那份，真实生成（vibe 预填）才不会丢变量
-            content, _source, saved_vars = self._resolve_item_prompt(project.id, item)
-            extra = custom_variables if isinstance(custom_variables, dict) else saved_vars
+            # 用已保存的模板：自定义变量取项目级那份，真实生成（vibe 预填）才不会丢变量
+            content, _source = self._resolve_item_prompt(project.id, item)
+        if isinstance(custom_variables, dict):
+            extra = custom_variables
+        else:
+            extra = self._store.get_project_variables(project.id)
         return {"content": export.render_prompt(content, project, item, extra), "ref": item.ref, "title": item.title}
 
     def _resolve_item_prompt(self, project_id: str, item) -> tuple:
@@ -555,7 +586,7 @@ class Api:
         if template_id:
             template = self._store.get_prompt_template(template_id)
             if template is not None and template["project_id"] == project_id:
-                return template["content"], "template", template.get("variables") or {}
+                return template["content"], "template"
         return self._resolve_project_prompt(project_id, item.type)
 
     @_endpoint()
@@ -566,13 +597,11 @@ class Api:
     @_endpoint()
     def save_prompt_template(
         self, project_id: str, template_id: str = "", name: str = "",
-        content: str = "", custom_variables: Optional[Dict[str, str]] = None,
+        content: str = "",
     ) -> Dict[str, Any]:
-        """新建或更新一套命名模板；名称在项目内唯一。"""
-        if custom_variables is not None and not isinstance(custom_variables, dict):
-            raise ValidationError("自定义变量必须是一组名称和值", field="custom_variables")
+        """新建或更新一套命名模板；名称在项目内唯一。自定义变量是项目级一份，不在这里存。"""
         template = self._store.save_prompt_template(
-            project_id, template_id, name, content, custom_variables
+            project_id, template_id, name, content
         )
         return {"template": template}
 
@@ -684,14 +713,17 @@ class Api:
         return {"verification": _verification_json(verification)}
 
     @_endpoint()
-    def verify_item(self, item_id: str) -> Dict[str, Any]:
-        """执行工单的验收命令：结果、耗时与输出摘要记入运行记录，不自动改工单状态。"""
+    def verify_item(self, item_id: str, path: str = "") -> Dict[str, Any]:
+        """执行工单的验收命令：结果、耗时与输出摘要记入运行记录，不自动改工单状态。
+
+        path 指定在哪个项目文件夹里执行（多文件夹时由用户选）；为空用默认路径。
+        """
         project, item = self._pair(item_id)
         verification = self._store.get_item_verification(item_id)
         command = verification.command.strip()
         if not command:
             return _fail("还没有配置验收命令", kind="validation", field="command")
-        workdir = (project.path or "").strip() or None
+        workdir = self._choose_path(project, path) or None
         started = time.monotonic()
         try:
             completed = subprocess.run(
@@ -877,16 +909,28 @@ class Api:
 
     @_endpoint(validation_field="name")
     def save_project(self, data: dict) -> Dict[str, Any]:
+        if not isinstance(data, dict):
+            raise ValidationError("提交的数据格式不正确")
         fields = _fields(data, PROJECT_FIELDS)
         project_id = fields.pop("id", "")
+        # 多文件夹路径：前端传 paths 数组（有序）；没传时退回单个 path。
+        if "paths" in data:
+            raw_paths = data.get("paths")
+            if not isinstance(raw_paths, (list, tuple)):
+                raise ValidationError("项目路径必须是一组文件夹", field="paths")
+            path_list: Optional[list] = list(raw_paths)
+        else:
+            single = fields.get("path", "")
+            path_list = [single] if single.strip() else []
+        fields.pop("path", None)  # 路径统一交给 paths 处理，避免与 list 冲突
         if project_id:
-            project = self._store.update_project(project_id, **fields)
+            project = self._store.update_project(project_id, paths=path_list, **fields)
             return {"project": _project_json(project), "created": False}
         project = self._store.create_project(
             fields.get("name", ""),
             description=fields.get("description", ""),
             status=fields.get("status", "active"),
-            path=fields.get("path", ""),
+            paths=path_list,
         )
         return {"project": _project_json(project), "created": True}
 
@@ -894,6 +938,30 @@ class Api:
     def delete_project(self, project_id: str) -> Dict[str, Any]:
         self._store.delete_project(project_id)
         return {}
+
+    @_endpoint()
+    def list_project_paths(self, project_id: str) -> Dict[str, Any]:
+        """项目的全部文件夹路径（有序，第一条为默认）。"""
+        return {"paths": self._store.list_project_paths(project_id)}
+
+    def _choose_path(self, project: Project, override: str = "") -> str:
+        """决定一次需要目录的操作该用哪个文件夹：override 必须在项目路径列表内，否则用默认（第一个）。
+
+        多文件夹时前端会先让用户选一个再传进来；这里做二次校验，避免把任意路径塞给后端。
+        """
+        available = list(getattr(project, "paths", []) or [])
+        default = (project.path or "").strip()
+        if default and not available:
+            available = [default]
+        chosen = (override or "").strip()
+        if not chosen:
+            return default or (available[0] if available else "")
+        for path in available:
+            if os.path.normcase(path) == os.path.normcase(chosen):
+                return path
+        if default and os.path.normcase(default) == os.path.normcase(chosen):
+            return default
+        raise ValidationError("选择的文件夹不属于这个项目", field="path")
 
     # ── 工单类型 ────────────────────────────────────────────
 
@@ -1277,27 +1345,31 @@ class Api:
 
     # ── 代码测试：项目目录里已有的单元测试 ────────────────────
 
-    def _scan_code(self, project: Project) -> Dict[str, Any]:
+    def _scan_code(self, project: Project, path: str = "") -> Dict[str, Any]:
         """扫一遍项目目录，顺手缓存（运行时要用同一份映射）。"""
-        data = codetests.scan(project.path)
+        root = (path or "").strip() or (project.path or "").strip()
+        data = codetests.scan(root)
         self._code_scan[project.id] = data
         return data
 
     @_endpoint()
-    def scan_code_tests(self, project_id: str) -> Dict[str, Any]:
-        """看看项目里哪些源文件有单元测试。没填路径的项目返回引导用的标记，不报错。"""
+    def scan_code_tests(self, project_id: str, path: str = "") -> Dict[str, Any]:
+        """看看项目里哪些源文件有单元测试。没填路径的项目返回引导用的标记，不报错。
+
+        path 指定扫哪个项目文件夹（多文件夹时由用户选）；为空用默认路径。
+        """
         project = self._store.get_project(project_id)
-        path = (project.path or "").strip()
+        resolved = (path or "").strip() or (project.path or "").strip()
         empty: Dict[str, Any] = {
-            "has_path": bool(path), "exists": False, "path": path,
+            "has_path": bool(resolved), "exists": False, "path": resolved,
             "files": [], "untested": [], "orphans": [], "totals": {}, "error": "",
         }
-        if not path:
+        if not resolved:
             return empty
-        if not Path(path).expanduser().is_dir():
+        if not Path(resolved).expanduser().is_dir():
             return {**empty, "error": "项目路径不存在，去项目设置里改一下"}
         try:
-            data = self._scan_code(project)
+            data = self._scan_code(project, resolved)
         except codetests.CodeTestError as exc:
             return {**empty, "exists": True, "error": str(exc)}
         except OSError as exc:
@@ -1305,20 +1377,23 @@ class Api:
         return {**data, "has_path": True, "exists": True, "error": ""}
 
     @_endpoint()
-    def run_code_tests(self, project_id: str, target: str = "") -> Dict[str, Any]:
-        """跑一个源文件的测试（target 为空 = 全项目）。结果走统一结构，失败原因放 status/message。"""
+    def run_code_tests(self, project_id: str, target: str = "", path: str = "") -> Dict[str, Any]:
+        """跑一个源文件的测试（target 为空 = 全项目）。结果走统一结构，失败原因放 status/message。
+
+        path 指定在哪个项目文件夹里跑（多文件夹时由用户选）；为空用默认路径。
+        """
         project = self._store.get_project(project_id)
-        path = (project.path or "").strip()
-        if not path:
+        chosen = (path or "").strip() or (project.path or "").strip()
+        if not chosen:
             return {"ok": False, "error": "项目没有填路径，先说清楚代码在哪"}
-        root = Path(path).expanduser()
+        root = Path(chosen).expanduser()
         if not root.is_dir():
             return {"ok": False, "error": "项目路径不存在，去项目设置里改一下"}
 
         data = self._code_scan.get(project.id)
         if data is None or data.get("root") != str(root):
             try:
-                data = self._scan_code(project)
+                data = self._scan_code(project, chosen)
             except (codetests.CodeTestError, OSError) as exc:
                 return {"ok": False, "error": str(exc)}
 
@@ -1386,14 +1461,16 @@ class Api:
         return {"prompt": aicoder.build_prompt(item), "ref": item.ref, "title": item.title}
 
     @_endpoint()
-    def start_vibe_coding(self, item_id: str, tool_key: str, prompt: str = "") -> Dict[str, Any]:
+    def start_vibe_coding(self, item_id: str, tool_key: str, prompt: str = "", path: str = "") -> Dict[str, Any]:
         """在项目目录里用选中的工具、带着提示词启动开发。
 
         提示词为空时用默认拼好的那份；工具只能从白名单里选，命令与参数都由后端决定。
+        path 指定在哪个项目文件夹里启动（多文件夹时由用户选）；为空用默认路径。
         """
         project, item = self._pair(item_id)
+        target = self._choose_path(project, path)
         text = (prompt or "").strip() or aicoder.build_prompt(item)
-        return aicoder.launch(tool_key, project.path or "", text)
+        return aicoder.launch(tool_key, target, text)
 
     # ── 内嵌终端（ConPTY + xterm.js） ──────────────────────
 
@@ -1403,11 +1480,15 @@ class Api:
 
     @_endpoint()
     def start_terminal(
-        self, item_id: str, tool_key: str, prompt: str = "", cols: int = 120, rows: int = 30
+        self, item_id: str, tool_key: str, prompt: str = "", cols: int = 120, rows: int = 30,
+        path: str = "",
     ) -> Dict[str, Any]:
-        """在项目目录的伪终端里启动工具，返回会话 id 供前端 xterm.js 显示与输入。"""
+        """在项目目录的伪终端里启动工具，返回会话 id 供前端 xterm.js 显示与输入。
+
+        path 指定在哪个项目文件夹里启动（多文件夹时由用户选）；为空用默认路径。
+        """
         project, item = self._pair(item_id)
-        path = (project.path or "").strip()
+        path = self._choose_path(project, path)
         if not path:
             return _fail("这个项目还没有设置项目路径，点「编辑」补上。", kind="info")
         if not Path(path).expanduser().is_dir():
@@ -1862,13 +1943,15 @@ class Api:
         return {"ok": True, "saved": path is not None, "path": path or ""}
 
     @_endpoint()
-    def open_folder(self, project_id: str) -> Dict[str, Any]:
+    def open_folder(self, project_id: str, path: str = "") -> Dict[str, Any]:
+        """用系统文件管理器打开项目目录；多文件夹时 path 指定打开哪个，为空用默认。"""
         project = self._store.get_project(project_id)
-        if not project.path:
+        target = self._choose_path(project, path)
+        if not target:
             return _fail("这个项目还没有设置项目路径，点「编辑」可以补上。", kind="info")
-        if not Path(project.path).is_dir():
-            return _fail(f"找不到目录：{project.path}", kind="info")
-        open_directory(project.path)
+        if not Path(target).is_dir():
+            return _fail(f"找不到目录：{target}", kind="info")
+        open_directory(target)
         return {}
 
     # ── 内部 ────────────────────────────────────────────────

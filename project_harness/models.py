@@ -140,12 +140,15 @@ class Project:
     description: str = ""
     status: str = "active"
     path: str = ""
+    prompt_path: str = ""
     created_at: str = ""
     updated_at: str = ""
     archived_at: str = ""
     total: int = 0
     done: int = 0
     cancelled: int = 0
+    # 项目配置的多个文件夹路径（有序，第一个为默认路径）。非数据库列，由存储层读取时填充。
+    paths: List[str] = field(default_factory=list)
 
     @property
     def status_label(self) -> str:

@@ -615,6 +615,7 @@
             <input type="search" class="search__input" id="test-search" placeholder="搜索用例" aria-label="搜索用例" autocomplete="off">
           </label>
           <div class="toolbar__end">
+            <select class="field__input field__input--sm" id="code-path-select" aria-label="选择代码目录" hidden></select>
             <button type="button" class="button button--ghost" id="code-rescan" hidden>
               <svg class="icon" aria-hidden="true"><use href="#i-search"></use></svg>重新扫描
             </button>
@@ -880,8 +881,14 @@
                 <textarea class="field__input field__input--area" id="config-desc" rows="3" maxlength="2000"></textarea>
               </div>
               <div class="field">
-                <label class="field__label" for="config-path">项目路径</label>
-                <input class="field__input" id="config-path" type="text" autocomplete="off">
+                <span class="field__label">项目文件夹路径</span>
+                <div class="path-editor" id="config-path-editor"></div>
+                <div class="field__row">
+                  <button type="button" class="button button--ghost" id="config-path-add">
+                    <svg class="icon" aria-hidden="true"><use href="#i-plus"></use></svg>添加文件夹
+                  </button>
+                </div>
+                <p class="field__hint">第一个为默认路径；可添加多个文件夹。</p>
               </div>
               <div class="field">
                 <label class="field__label" for="config-project-status">项目状态</label>
@@ -983,12 +990,14 @@
     </fieldset>
 
     <div class="field">
-      <label class="field__label" for="project-path">项目路径<span class="field__optional">选填</span></label>
+      <span class="field__label">项目文件夹路径<span class="field__optional">选填，可多个</span></span>
+      <div class="path-editor" id="project-path-editor"></div>
       <div class="field__row">
-        <input class="field__input" id="project-path" name="path" type="text" placeholder="D:\code\my-project" autocomplete="off" spellcheck="false" aria-describedby="project-path-hint">
-        <button type="button" class="button button--ghost" id="project-browse" hidden>浏览…</button>
+        <button type="button" class="button button--ghost" id="project-path-add">
+          <svg class="icon" aria-hidden="true"><use href="#i-plus"></use></svg>添加文件夹
+        </button>
       </div>
-      <p class="field__hint" id="project-path-hint">代码所在的目录，之后可以在这里直接打开它。</p>
+      <p class="field__hint" id="project-path-hint">第一个为默认路径。可添加多个文件夹；执行 AI 开发、跑测试、打开目录等操作时，有多个会先让你选具体用哪一个。</p>
     </div>
 
     <div class="field">
@@ -1438,7 +1447,7 @@
   </form>
 </dialog>
 
-<dialog class="dialog dialog--wide" id="prompt-dialog" aria-labelledby="prompt-dialog-title">
+<dialog class="dialog dialog--prompt" id="prompt-dialog" aria-labelledby="prompt-dialog-title">
   <form class="dialog__form" id="prompt-form" novalidate>
     <header class="dialog__head">
       <h2 class="dialog__title" id="prompt-dialog-title">提示词配置</h2>
@@ -1451,25 +1460,35 @@
       <label class="field__label" for="prompt-scope">作用对象</label>
       <select class="field__input" id="prompt-scope"></select>
     </div>
-    <div class="field">
-      <div class="prompt-tools">
-        <input class="field__input" id="prompt-new-name" type="text" maxlength="100" autocomplete="off" placeholder="新命名模板名称">
-        <button type="button" class="button button--ghost" id="prompt-create-template">存为新命名模板</button>
-        <button type="button" class="button button--ghost button--danger-text" id="prompt-delete-template" hidden>删除此模板</button>
+    <div class="field" id="prompt-path-field" hidden>
+      <label class="field__label" for="prompt-path-select">模板文件目录</label>
+      <select class="field__input" id="prompt-path-select"></select>
+      <p class="field__hint">项目有多个文件夹时，选择 .pjm-harness 模板落在哪个目录。</p>
+    </div>
+    <div class="prompt-config">
+      <div class="prompt-config__edit">
+        <div class="prompt-tools">
+          <input class="field__input" id="prompt-new-name" type="text" maxlength="100" autocomplete="off" placeholder="新命名模板名称">
+          <button type="button" class="button button--ghost" id="prompt-create-template">存为新命名模板</button>
+          <button type="button" class="button button--ghost button--danger-text" id="prompt-delete-template" hidden>删除此模板</button>
+        </div>
+        <div class="field">
+          <label class="field__label" for="prompt-template">模板（用 {{变量}} 注入工单内容，点下方变量插入）</label>
+          <div class="prompt-vars" id="prompt-vars"></div>
+          <textarea class="field__input field__input--area" id="prompt-template" rows="12" spellcheck="false"></textarea>
+        </div>
+        <div class="field">
+          <div class="prompt-variables-head">
+            <label class="field__label" for="prompt-variables">自定义变量（本项目所有模板共用一套，每行 名称=值）</label>
+            <button type="button" class="button button--ghost" id="prompt-save-variables">保存变量</button>
+          </div>
+          <textarea class="field__input field__input--area" id="prompt-variables" rows="4" spellcheck="false" placeholder="greeting=你好"></textarea>
+        </div>
       </div>
-    </div>
-    <div class="field">
-      <label class="field__label" for="prompt-template">模板（用 {{变量}} 注入工单内容，点下方变量插入）</label>
-      <div class="prompt-vars" id="prompt-vars"></div>
-      <textarea class="field__input field__input--area" id="prompt-template" rows="12" spellcheck="false"></textarea>
-    </div>
-    <div class="field">
-      <label class="field__label" for="prompt-variables">自定义变量（每行 名称=值，模板里用 {{名称}} 引用）</label>
-      <textarea class="field__input field__input--area" id="prompt-variables" rows="3" spellcheck="false" placeholder="greeting=你好"></textarea>
-    </div>
-    <div class="field">
-      <span class="field__label">预览（针对当前工单）</span>
-      <pre class="prompt-preview" id="prompt-preview"></pre>
+      <div class="prompt-config__preview">
+        <span class="field__label">预览（针对当前工单）</span>
+        <pre class="prompt-preview" id="prompt-preview"></pre>
+      </div>
     </div>
     <p class="field__error" id="prompt-error" role="alert" hidden></p>
     <footer class="dialog__actions">
@@ -1540,6 +1559,20 @@
       <button type="button" class="button button--ghost" data-close>关闭</button>
     </footer>
   </div>
+</dialog>
+
+<dialog class="dialog dialog--confirm" id="project-path-picker" aria-labelledby="project-path-picker-title">
+  <div class="confirm">
+    <div class="confirm__text">
+      <h2 class="dialog__title" id="project-path-picker-title">选择文件夹</h2>
+      <p class="confirm__message">这个项目配置了多个文件夹，请选择本次操作使用哪一个。</p>
+    </div>
+  </div>
+  <ul class="pick-list" id="project-path-picker-list"></ul>
+  <footer class="dialog__foot">
+    <button type="button" class="button button--ghost" id="project-path-picker-cancel">取消</button>
+    <button type="button" class="button button--primary" id="project-path-picker-ok">确定</button>
+  </footer>
 </dialog>
 
 <dialog class="dialog dialog--confirm" id="confirm-dialog" role="alertdialog" aria-modal="true" aria-labelledby="confirm-title" aria-describedby="confirm-message">

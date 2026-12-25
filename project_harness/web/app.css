@@ -2657,6 +2657,11 @@ tr[data-role="cancelled"] .item__text {
   width: min(720px, calc(100vw - 48px));
 }
 
+/* 提示词配置：左右两栏（左侧编辑、右侧实时预览），比常规宽对话框更宽 */
+.dialog--prompt {
+  width: min(1080px, calc(100vw - 48px));
+}
+
 /* 内嵌终端：对话框加宽，终端区域占大半屏 */
 .dialog--terminal {
   width: min(1000px, calc(100vw - 48px));
@@ -2770,6 +2775,54 @@ tr[data-role="cancelled"] .item__text {
   white-space: pre-wrap;
   word-break: break-word;
   color: var(--fg-2);
+}
+
+/* 提示词配置左右布局：左栏编辑、右栏预览；窄窗口时堆叠成上下 */
+.prompt-config {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: var(--space-16);
+  align-items: start;
+}
+
+.prompt-config__edit {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-12);
+  min-width: 0;
+}
+
+.prompt-config__preview {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-8);
+  min-width: 0;
+  position: sticky;
+  top: 0;
+}
+
+.prompt-config__preview .prompt-preview {
+  flex: 1;
+  min-height: 320px;
+  max-height: 460px;
+}
+
+.prompt-variables-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-8);
+  margin-bottom: var(--space-4);
+}
+
+@media (max-width: 760px) {
+  .prompt-config {
+    grid-template-columns: 1fr;
+  }
+
+  .prompt-config__preview {
+    position: static;
+  }
 }
 
 /* 设置页 · 终端外观：实时预览 + 配色网格 */
@@ -3247,6 +3300,35 @@ tr[data-tested='false'] .time {
 /* 「自动 vibe coding」对话框里的工具选项 */
 .vibe-tools li {
   padding: 0;
+}
+
+/* 项目多文件夹路径编辑器：一行一个目录，可增删、可浏览 */
+.path-editor {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+.path-editor__row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+}
+
+.path-editor__input {
+  flex: 1 1 auto;
+}
+
+.path-editor__default {
+  flex: none;
+  font-size: var(--text-xs);
+  color: var(--fg-2);
+  min-width: 3.5rem;
+}
+
+.path-editor__empty {
+  color: var(--fg-2);
+  font-size: var(--text-sm);
 }
 
 .vibe-tool {

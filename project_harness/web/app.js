@@ -155,6 +155,7 @@ const state = {
   promptScope: '', // 「提示词配置」当前编辑的范围：''＝通用，工单类型 key，或 tpl:<id>＝命名模板
   promptTemplates: [], // 当前项目下的命名提示词模板
   promptBuiltinVariables: [], // 内置变量清单（渲染变量按钮用）
+  promptCustomVariables: {}, // 项目级自定义变量（整个项目共用一套）
   verification: null, // 当前工单的验收命令配置
   iterations: [], // 项目下的时间盒
   iterationFilter: '', // '' = 全部；'none' = 无归属；其余是迭代 id
@@ -183,6 +184,7 @@ const state = {
   codeHasPath: true,
   codeKeyword: '',
   codeSelected: null,
+  codePath: '', // 代码测试在当前项目下的哪个文件夹里扫描/运行（多文件夹时选）
   codeScanned: null, // 这份扫描结果是哪个项目的（切项目要重扫）
   codeShowUntested: false,
   codeScanning: false,
@@ -395,12 +397,15 @@ const el = {
   promptPreview: $('prompt-preview'),
   promptError: $('prompt-error'),
   promptScope: $('prompt-scope'),
+  promptPathField: $('prompt-path-field'),
+  promptPathSelect: $('prompt-path-select'),
   promptNewName: $('prompt-new-name'),
   promptCreateTemplate: $('prompt-create-template'),
   promptDeleteTemplate: $('prompt-delete-template'),
   promptSource: $('prompt-source'),
   promptReset: $('prompt-reset'),
   promptSave: $('prompt-save'),
+  promptSaveVariables: $('prompt-save-variables'),
   editItem: $('edit-item'),
   deleteItem: $('delete-item'),
   menu: $('menu'),
@@ -411,10 +416,14 @@ const el = {
   projectName: $('project-name'),
   projectNameError: $('project-name-error'),
   projectStatusGroup: $('project-status-group'),
-  projectPath: $('project-path'),
-  projectBrowse: $('project-browse'),
+  projectPathEditor: $('project-path-editor'),
+  projectPathAdd: $('project-path-add'),
   projectDesc: $('project-desc'),
   projectSubmit: $('project-submit'),
+  projectPathPicker: $('project-path-picker'),
+  projectPathPickerList: $('project-path-picker-list'),
+  projectPathPickerOk: $('project-path-picker-ok'),
+  projectPathPickerCancel: $('project-path-picker-cancel'),
   itemDialog: $('item-dialog'),
   itemForm: $('item-form'),
   itemDialogTitle: $('item-dialog-title'),
@@ -479,6 +488,7 @@ const el = {
   testCodeCount: $('test-code-count'),
   codeTable: $('code-table'),
   codeRows: $('code-rows'),
+  codePathSelect: $('code-path-select'),
   codeRescan: $('code-rescan'),
   codeRunAll: $('code-run-all'),
   codeBody: $('code-body'),
@@ -657,7 +667,8 @@ const el = {
   configName: $('config-name'),
   configNameError: $('config-name-error'),
   configDesc: $('config-desc'),
-  configPath: $('config-path'),
+  configPathEditor: $('config-path-editor'),
+  configPathAdd: $('config-path-add'),
   configProjectStatus: $('config-project-status'),
   configSave: $('config-save'),
   configStatuses: $('config-statuses'),
@@ -3037,7 +3048,8 @@ async function openVibeDialog(itemId) {
 }
 
 function renderVibeTools(tools) {
-  const list = tools || [];
+  // 只列出本机已安装的工具，没装的直接不显示，免得列表里一堆点不动的「未安装」
+  const list = (tools || []).filter((tool) => tool.installed);
   if (!list.length) {
     const empty = document.createElement('li');
     empty.className = 'pick-empty';
@@ -3095,8 +3107,10 @@ async function startVibeCoding(event) {
   }
   const prompt = el.vibePrompt.value.trim();
   const toolName = (state.vibeTools.find((tool) => tool.key === toolKey) || {}).name || toolKey;
+  const chosenPath = await chooseProjectPath('选择启动开发的文件夹');
+  if (chosenPath === null) return;
   const result = await busy(el.vibeStart, '启动中…', () =>
-    call('start_terminal', itemId, toolKey, prompt, 120, 30),
+    call('start_terminal', itemId, toolKey, prompt, 120, 30, chosenPath),
   );
   if (result.ok) {
     closeDialog(el.vibeDialog);
@@ -3105,7 +3119,7 @@ async function startVibeCoding(event) {
   }
   if (result.kind === 'unsupported') {
     // 本机没有内嵌终端能力时退回“外部终端窗口”启动
-    const ext = await call('start_vibe_coding', itemId, toolKey, prompt);
+    const ext = await call('start_vibe_coding', itemId, toolKey, prompt, chosenPath);
     if (!ext.ok) {
       showVibeError(ext.error || '启动失败');
       return;
@@ -3664,6 +3678,8 @@ async function runVerification() {
     toast('先保存一条验收命令', 'error');
     return;
   }
+  const chosenPath = await chooseProjectPath('选择执行验收命令的文件夹');
+  if (chosenPath === null) return;
   const originalLabel = el.runVerify.textContent;
   el.runVerify.disabled = true;
   el.runVerify.setAttribute('aria-busy', 'true');
@@ -4032,6 +4048,10 @@ function renderTests() {
   el.testExport.hidden = code;
   el.codeRescan.hidden = !code;
   el.codeRunAll.hidden = !code;
+  if (el.codePathSelect) {
+    syncCodePathSelect();
+    if (!code) el.codePathSelect.hidden = true;
+  }
   el.testNewLabel.textContent = cases ? '新增用例' : '新建计划';
   el.testNew.setAttribute('aria-label', cases ? '新增用例' : '新建计划');
   el.testColumnTitle.textContent = cases ? '用例' : '计划';
@@ -4670,7 +4690,8 @@ function renderConfig() {
     state.configProjectId = project.id;
     el.configName.value = project.name || '';
     el.configDesc.value = project.description || '';
-    el.configPath.value = project.path || '';
+    const configPaths = project.paths && project.paths.length ? project.paths : project.path ? [project.path] : [];
+    renderPathEditor(el.configPathEditor, configPaths, { inputId: 'config-path' });
     el.configProjectStatus.value = project.status || 'active';
     el.configNameError.hidden = true;
     showConfigStatusError('');
@@ -4775,7 +4796,7 @@ async function saveConfigBasic(event) {
     id: project.id,
     name,
     description: el.configDesc.value,
-    path: el.configPath.value.trim(),
+    paths: collectPathEditor(el.configPathEditor),
     status: el.configProjectStatus.value,
   }));
   if (!result.ok) {
@@ -5096,6 +5117,7 @@ async function refreshCodeTests(force = false) {
       codeTotals: {},
       codeError: '',
       codeSelected: null,
+      codePath: '',
       codeScanned: null,
       codeRuns: {},
       codeShowUntested: false,
@@ -5109,9 +5131,11 @@ async function refreshCodeTests(force = false) {
     return;
   }
   const projectId = state.projectId;
+  syncCodePathSelect();
+  const scanPath = currentCodePath();
   state.codeScanning = true;
   renderTests();
-  const result = await call('scan_code_tests', projectId);
+  const result = await call('scan_code_tests', projectId, scanPath);
   if (projectId !== state.projectId) return; // 扫的时候换了项目
   state.codeScanning = false;
   if (!result.ok) {
@@ -5130,6 +5154,30 @@ async function refreshCodeTests(force = false) {
   renderTests();
 }
 
+/** 当前项目的文件夹列表（有序）。 */
+function projectPathList() {
+  const project = state.project || {};
+  if (project.paths && project.paths.length) return project.paths.slice();
+  return project.path ? [project.path] : [];
+}
+
+/** 代码测试当前选用的文件夹：记着的那个若还在列表里就用它，否则用第一个。 */
+function currentCodePath() {
+  const list = projectPathList();
+  if (state.codePath && list.includes(state.codePath)) return state.codePath;
+  return list[0] || '';
+}
+
+/** 项目有多个文件夹时，代码测试工具栏上显示「选择代码目录」下拉。 */
+function syncCodePathSelect() {
+  if (!el.codePathSelect) return;
+  const list = projectPathList();
+  const current = currentCodePath();
+  state.codePath = current;
+  el.codePathSelect.replaceChildren(...list.map((path) => new Option(path, path, false, path === current)));
+  el.codePathSelect.hidden = list.length <= 1;
+}
+
 function selectCodeFile(path) {
   if (state.codeSelected === path) return;
   state.codeSelected = path;
@@ -5142,7 +5190,7 @@ async function runCode(target) {
   if (!state.projectId || state.codeRunning) return;
   state.codeRunning = true;
   renderTests();
-  const result = await call('run_code_tests', state.projectId, target || '');
+  const result = await call('run_code_tests', state.projectId, target || '', currentCodePath());
   state.codeRunning = false;
   if (!result.ok) {
     toast(result.error || '跑不起来', 'error');
@@ -5379,7 +5427,9 @@ async function askDeleteProject() {
 async function openFolder() {
   const project = currentProject();
   if (!project) return;
-  const result = await call('open_folder', project.id);
+  const chosenPath = await chooseProjectPath('选择要打开的文件夹');
+  if (chosenPath === null) return;
+  const result = await call('open_folder', project.id, chosenPath);
   if (!result.ok) toast(result.error || '目录打不开', 'info');
 }
 
@@ -5481,6 +5531,9 @@ async function openPromptConfigDialog() {
   el.promptContext.textContent = `${item.ref} ${item.title}`;
   el.promptError.hidden = true;
   await loadPromptTemplates(item.project_id);
+  const varsResult = await call('get_project_variables', item.project_id);
+  state.promptCustomVariables = varsResult.ok ? (varsResult.custom_variables || {}) : {};
+  el.promptVariables.value = serializePromptVariables(state.promptCustomVariables);
   buildPromptScopeOptions(item.type);
   await loadPromptScope(item.type);
   openDialog(el.promptDialog);
@@ -5511,9 +5564,10 @@ async function loadPromptScope(scope) {
   el.promptDeleteTemplate.hidden = !isTemplate;
   el.promptReset.hidden = isTemplate;
   if (isTemplate) {
+    if (el.promptPathField) el.promptPathField.hidden = true;
     const template = (state.promptTemplates || []).find((row) => row.id === scope.slice(4));
     el.promptTemplate.value = template ? template.content : '';
-    el.promptVariables.value = serializePromptVariables(template ? template.variables : {});
+
     el.promptSource.textContent = template ? `命名模板「${template.name}」` : '命名模板';
     renderPromptVars(state.promptBuiltinVariables || []);
     renderPromptPreview();
@@ -5526,10 +5580,27 @@ async function loadPromptScope(scope) {
   }
   state.promptBuiltinVariables = result.variables || [];
   el.promptTemplate.value = result.content || '';
-  el.promptVariables.value = serializePromptVariables(result.custom_variables);
+
+  syncPromptPathSelect(result);
   el.promptSource.textContent = promptSourceText(result);
   renderPromptVars(result.variables || []);
   renderPromptPreview();
+}
+
+/** 项目有多个文件夹时，提示词配置里显示「模板文件目录」下拉，决定 .pjm-harness 落在哪个目录。 */
+function syncPromptPathSelect(data) {
+  if (!el.promptPathField || !el.promptPathSelect) return;
+  const paths = (data && data.paths) || [];
+  if (paths.length <= 1) {
+    el.promptPathField.hidden = true;
+    el.promptPathSelect.replaceChildren();
+    return;
+  }
+  el.promptPathField.hidden = false;
+  const selected = (data && data.prompt_path) || paths[0] || '';
+  el.promptPathSelect.replaceChildren(
+    ...paths.map((path) => new Option(path, path, false, path === selected)),
+  );
 }
 
 /** 切换应用范围：重新加载对应范围的模板。 */
@@ -5624,15 +5695,14 @@ async function savePromptConfig(event) {
   if (!item) return;
   const scope = state.promptScope || '';
   const content = el.promptTemplate.value;
-  const custom = parsePromptVariables();
   el.promptError.hidden = true;
   const isTemplate = scope.indexOf('tpl:') === 0;
   const result = await busy(el.promptSave, '保存中…', () => {
     if (isTemplate) {
       const template = (state.promptTemplates || []).find((row) => row.id === scope.slice(4));
-      return call('save_prompt_template', item.project_id, scope.slice(4), template ? template.name : '', content, custom);
+      return call('save_prompt_template', item.project_id, scope.slice(4), template ? template.name : '', content);
     }
-    return call('save_project_prompt', item.project_id, content, scope, custom);
+    return call('save_project_prompt', item.project_id, content, scope);
   });
   if (!result.ok) {
     el.promptError.textContent = result.error || '保存失败';
@@ -5645,6 +5715,24 @@ async function savePromptConfig(event) {
   await loadPromptTemplates(item.project_id);
   buildPromptScopeOptions(scope);
   await loadPromptScope(scope);
+}
+
+/** 单独保存项目级自定义变量：不影响模板正文，也不重新加载模板。 */
+async function savePromptVariables() {
+  const item = state.promptItemId ? findItem(state.promptItemId) : null;
+  if (!item) return;
+  const custom = parsePromptVariables();
+  const result = await busy(el.promptSaveVariables, '保存中…', () =>
+    call('save_project_variables', item.project_id, custom),
+  );
+  if (!result.ok) {
+    toast(result.error || '自定义变量没有保存', 'error');
+    return;
+  }
+  state.promptCustomVariables = result.custom_variables || {};
+  el.promptVariables.value = serializePromptVariables(state.promptCustomVariables);
+  renderPromptPreview();
+  toast('自定义变量已保存');
 }
 
 async function resetPromptConfig() {
@@ -5671,9 +5759,8 @@ async function createPromptTemplate() {
     return;
   }
   const content = el.promptTemplate.value;
-  const custom = parsePromptVariables();
   const result = await busy(el.promptCreateTemplate, '创建中…', () =>
-    call('save_prompt_template', item.project_id, '', name, content, custom),
+    call('save_prompt_template', item.project_id, '', name, content),
   );
   if (!result.ok) {
     toast(result.error || '创建失败', 'error');
@@ -5807,6 +5894,134 @@ function choiceValue(container, fallback) {
   return active ? active.dataset.value : fallback;
 }
 
+function relabelPathEditor(container) {
+  [...container.querySelectorAll('.path-editor__row')].forEach((row, index) => {
+    const tag = row.querySelector('.path-editor__default');
+    if (tag) tag.textContent = index === 0 ? '默认' : '';
+  });
+}
+
+function buildPathRow(container, value, ids = null) {
+  const row = document.createElement('div');
+  row.className = 'path-editor__row';
+  const input = document.createElement('input');
+  input.className = 'field__input path-editor__input';
+  input.type = 'text';
+  input.value = value || '';
+  input.placeholder = 'D:\\code\\my-project';
+  input.autocomplete = 'off';
+  input.spellcheck = false;
+  if (ids && ids.inputId) input.id = ids.inputId;
+  const tag = document.createElement('span');
+  tag.className = 'path-editor__default';
+  row.append(input, tag);
+  if (state.hasDialogs) {
+    const browse = document.createElement('button');
+    browse.type = 'button';
+    browse.className = 'button button--ghost';
+    browse.textContent = '浏览…';
+    if (ids && ids.browseId) browse.id = ids.browseId;
+    browse.addEventListener(
+      'click',
+      guard(async () => {
+        const result = await call('pick_folder', input.value.trim());
+        if (result && result.ok && result.path) input.value = result.path;
+      }),
+    );
+    row.append(browse);
+  }
+  const remove = document.createElement('button');
+  remove.type = 'button';
+  remove.className = 'button button--ghost button--danger-text';
+  remove.textContent = '移除';
+  remove.addEventListener(
+    'click',
+    guard(() => {
+      row.remove();
+      if (!container.querySelector('.path-editor__row')) addPathRow(container);
+      relabelPathEditor(container);
+    }),
+  );
+  row.append(remove);
+  return row;
+}
+
+function addPathRow(container) {
+  const row = buildPathRow(container, '');
+  container.append(row);
+  relabelPathEditor(container);
+  return row;
+}
+
+function renderPathEditor(container, paths, ids = null) {
+  const list = Array.isArray(paths) && paths.length ? paths.slice() : [''];
+  container.replaceChildren(...list.map((value, index) => buildPathRow(container, value, index === 0 ? ids : null)));
+  relabelPathEditor(container);
+}
+
+function collectPathEditor(container) {
+  return [...container.querySelectorAll('.path-editor__input')]
+    .map((input) => input.value.trim())
+    .filter((value) => value);
+}
+
+/** 需要文件夹路径的操作在项目有多个路径时，先弹一个选择框；只有一个就直��用它，没有就返回空串。
+ *  返回 Promise<string|null>：选了返回路径，取消返回 null。 */
+function chooseProjectPath(title = '') {
+  const project = state.project || {};
+  const list = project.paths && project.paths.length
+    ? project.paths.slice()
+    : project.path ? [project.path] : [];
+  if (list.length <= 1) return Promise.resolve(list[0] || '');
+  return new Promise((resolve) => {
+    el.projectPathPickerList.replaceChildren(
+      ...list.map((path, index) => {
+        const li = document.createElement('li');
+        const label = document.createElement('label');
+        label.className = 'vibe-tool';
+        const radio = document.createElement('input');
+        radio.type = 'radio';
+        radio.name = 'project-path-pick';
+        radio.value = path;
+        if (index === 0) radio.checked = true;
+        const name = document.createElement('span');
+        name.className = 'vibe-tool__name';
+        name.textContent = path;
+        label.append(radio, name);
+        if (index === 0) {
+          const meta = document.createElement('span');
+          meta.className = 'pick-meta';
+          meta.textContent = '默认';
+          label.append(meta);
+        }
+        li.append(label);
+        return li;
+      }),
+    );
+    el.projectPathPicker.querySelector('.dialog__title').textContent = title || '选择文件夹';
+    let settled = false;
+    const finish = (value) => {
+      if (settled) return;
+      settled = true;
+      el.projectPathPickerOk.removeEventListener('click', onOk);
+      el.projectPathPickerCancel.removeEventListener('click', onCancel);
+      el.projectPathPicker.removeEventListener('close', onClose);
+      if (el.projectPathPicker.open) el.projectPathPicker.close();
+      resolve(value);
+    };
+    const onOk = () => {
+      const checked = el.projectPathPickerList.querySelector('input:checked');
+      finish(checked ? checked.value : '');
+    };
+    const onCancel = () => finish(null);
+    const onClose = () => finish(null);
+    el.projectPathPickerOk.addEventListener('click', onOk);
+    el.projectPathPickerCancel.addEventListener('click', onCancel);
+    el.projectPathPicker.addEventListener('close', onClose);
+    openDialog(el.projectPathPicker);
+  });
+}
+
 function openProjectDialog(project) {
   projectDialog.editingId = project ? project.id : null;
   el.projectForm.reset();
@@ -5815,7 +6030,10 @@ function openProjectDialog(project) {
   el.projectDialogTitle.textContent = project ? '编辑项目' : '新建项目';
   el.projectSubmit.textContent = project ? '保存项目' : '创建项目';
   el.projectName.value = project ? project.name : '';
-  el.projectPath.value = project ? project.path : '';
+  const projectPaths = project
+    ? (project.paths && project.paths.length ? project.paths : project.path ? [project.path] : [])
+    : [];
+  renderPathEditor(el.projectPathEditor, projectPaths, { inputId: 'project-path', browseId: 'project-browse' });
   el.projectDesc.value = project ? project.description : '';
   buildChoices(
     el.projectStatusGroup,
@@ -6565,6 +6783,15 @@ function bind() {
       await refreshCodeTests(true);
     }),
   );
+  if (el.codePathSelect) {
+    el.codePathSelect.addEventListener(
+      'change',
+      guard(async () => {
+        state.codePath = el.codePathSelect.value;
+        await refreshCodeTests(true);
+      }),
+    );
+  }
   el.codeRunAll.addEventListener(
     'click',
     guard(async () => {
@@ -6854,8 +7081,25 @@ function bind() {
   el.promptTemplate.addEventListener('input', () => renderPromptPreview());
   el.promptVariables.addEventListener('input', () => renderPromptPreview());
   el.promptScope.addEventListener('change', guard(onPromptScopeChange));
+  if (el.promptPathSelect) {
+    el.promptPathSelect.addEventListener(
+      'change',
+      guard(async () => {
+        const item = state.promptItemId ? findItem(state.promptItemId) : null;
+        if (!item) return;
+        const result = await call('save_project_prompt_path', item.project_id, el.promptPathSelect.value);
+        if (!result.ok) {
+          toast(result.error || '模板目录没有切换成功', 'error');
+          return;
+        }
+        if (state.project) state.project.prompt_path = result.prompt_path;
+        await loadPromptScope(el.promptScope.value);
+      }),
+    );
+  }
   el.promptCreateTemplate.addEventListener('click', guard(createPromptTemplate));
   el.promptDeleteTemplate.addEventListener('click', guard(deletePromptTemplate));
+  el.promptSaveVariables.addEventListener('click', guard(savePromptVariables));
   el.editItem.addEventListener('click', () => {
     if (state.selectedId) openItemDialog(state.selectedId);
   });
@@ -6945,6 +7189,7 @@ function bind() {
 
   // 项目配置页
   el.configBasicForm.addEventListener('submit', guard(saveConfigBasic));
+  el.configPathAdd.addEventListener('click', guard(() => addPathRow(el.configPathEditor)));
   el.configStatusForm.addEventListener('submit', guard(addConfigStatus));
   el.configStatuses.addEventListener('click', guard(handleConfigStatusClick));
   el.recycleList.addEventListener('click', (event) => {
@@ -6971,7 +7216,7 @@ function bind() {
         id: projectDialog.editingId || '',
         name,
         status: choiceValue(el.projectStatusGroup, 'active'),
-        path: el.projectPath.value.trim(),
+        paths: collectPathEditor(el.projectPathEditor),
         description: el.projectDesc.value,
       };
       const result = await busy(el.projectSubmit, '保存中…', () => call('save_project', data));
@@ -6996,13 +7241,7 @@ function bind() {
     }),
   );
 
-  el.projectBrowse.addEventListener(
-    'click',
-    guard(async () => {
-      const result = await call('pick_folder', el.projectPath.value.trim());
-      if (result.ok && result.path) el.projectPath.value = result.path;
-    }),
-  );
+  el.projectPathAdd.addEventListener('click', guard(() => addPathRow(el.projectPathEditor)));
 
   // 工单对话框
   el.itemForm.addEventListener(
@@ -7198,7 +7437,7 @@ async function boot() {
     el.settingsAppName.value = state.settings.app_name || '';
     applyDensity(state.settings.density);
     state.projectId = state.settings.last_project || null;
-    el.projectBrowse.hidden = !state.hasDialogs;
+
     el.loading.hidden = true;
     bind();
     setSettingsTab('general');

@@ -192,6 +192,28 @@ class ProjectTestCase(StoreTestCase):
         with self.assertRaises(NotFoundError):
             self.store.update_project("missing", name="x")
 
+    def test_multiple_paths(self):
+        project = self.store.create_project("多目录", paths=["D:/a", "D:/b", "d:/A"])
+        self.assertEqual(project.paths, ["D:/a", "D:/b"])
+        self.assertEqual(project.path, "D:/a")
+        updated = self.store.update_project(project.id, paths=["D:/b", "D:/a"])
+        self.assertEqual(updated.paths, ["D:/b", "D:/a"])
+        self.assertEqual(updated.path, "D:/b")
+        # 只传单个 path（旧调用）会把列表收敛成这一条
+        single = self.store.update_project(project.id, path="E:/only")
+        self.assertEqual(single.paths, ["E:/only"])
+        self.assertEqual(single.path, "E:/only")
+        cleared = self.store.update_project(project.id, paths=[])
+        self.assertEqual(cleared.paths, [])
+        self.assertEqual(cleared.path, "")
+
+    def test_prompt_path_must_belong_to_project(self):
+        project = self.store.create_project("多目录", paths=["D:/a", "D:/b"])
+        self.assertEqual(self.store.set_project_prompt_path(project.id, "D:/b"), "D:/b")
+        self.assertEqual(self.store.get_project(project.id).prompt_path, "D:/b")
+        with self.assertRaises(ValidationError):
+            self.store.set_project_prompt_path(project.id, "D:/nope")
+
     def test_delete_cascades_to_work_items(self):
         project = self.store.create_project("博客系统")
         self.store.create_work_item(project.id, "用户登录")
