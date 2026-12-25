@@ -2689,9 +2689,10 @@ tr[data-role="cancelled"] .item__text {
   width: min(720px, calc(100vw - 48px));
 }
 
-/* 提示词配置：左右两栏（左侧编辑、右侧实时预览），比常规宽对话框更宽 */
+/* 提示词配置：占主界面约 80% 宽度，左中右三栏（列表 / 编辑 / 预览） */
 .dialog--prompt {
-  width: min(1080px, calc(100vw - 48px));
+  width: 80vw;
+  max-width: calc(100vw - 32px);
 }
 
 /* 内嵌终端：对话框加宽，终端区域占大半屏 */
@@ -2917,6 +2918,79 @@ tr[data-role="cancelled"] .item__text {
   gap: var(--space-6);
   align-items: center;
   margin-bottom: var(--space-6);
+}
+
+/* 变量管理入口 + 输入 {{ 时的下拉 */
+.prompt-vars-manage {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-8);
+}
+
+.prompt-vars-manage .field__hint {
+  margin: 0;
+}
+
+.prompt-content-wrap {
+  position: relative;
+}
+
+.prompt-var-suggest {
+  position: fixed;
+  z-index: 40;
+  margin: 0;
+  padding: var(--space-4);
+  width: 260px;
+  max-height: 220px;
+  overflow: auto;
+  list-style: none;
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.18);
+}
+
+.prompt-var-suggest__item {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-8);
+  padding: var(--space-6) var(--space-8);
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+}
+
+.prompt-var-suggest__item code {
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  color: var(--fg);
+}
+
+.prompt-var-suggest__item .prompt-var-suggest__hint {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--text-xs);
+  color: var(--fg-2);
+}
+
+.prompt-var-suggest__item.is-active {
+  background: var(--surface-hover);
+}
+
+/* 变量对话框：表头与行网格对齐 */
+.dialog--vars {
+  width: min(680px, calc(100vw - 48px));
+}
+
+.prompt-var-table-head {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr) minmax(0, 1.4fr) 56px;
+  gap: var(--space-6);
+  padding: 0 var(--space-4);
+  margin: var(--space-8) 0 var(--space-4);
+  font-size: var(--text-xs);
+  color: var(--fg-2);
 }
 
 @media (max-width: 760px) {

@@ -71,7 +71,7 @@ class WindowEndToEndTestCase(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        completed = _run([sys.executable, str(RUNNER)], timeout=240)
+        completed = _run([sys.executable, str(RUNNER)], timeout=360)
         cls.stderr = completed.stderr
         line = next((entry for entry in reversed(completed.stdout.splitlines()) if entry.startswith("{")), "")
         cls.returncode = completed.returncode

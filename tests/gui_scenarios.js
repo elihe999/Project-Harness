@@ -453,6 +453,34 @@ window.runScenarios = async function () {
     await until(() => !dialogOpen('prompt-dialog'), '关闭管理 AI 提示词对话框');
   });
 
+  await scenario('管理 AI 提示词：独立变量管理与输入 { 下拉', async () => {
+    row('REQ-001').click();
+    await until(() => state().selectedRef === 'REQ-001', '选中 REQ-001');
+    click('#copy-prompt');
+    await until(() => dialogOpen('prompt-dialog'), '打开管理 AI 提示词');
+
+    // 变量独立对话框：新增一条并保存
+    click('#prompt-manage-variables');
+    await until(() => dialogOpen('prompt-vars-dialog'), '打开变量管理对话框');
+    type('#prompt-vars-rows .prompt-variable-row:nth-child(1) .prompt-var-key', 'greeting');
+    type('#prompt-vars-rows .prompt-variable-row:nth-child(1) .prompt-var-value', '你好');
+    type('#prompt-vars-rows .prompt-variable-row:nth-child(1) .prompt-var-remark', '问候语');
+    submit('prompt-vars-form');
+    await expectToast('项目级变量已保存');
+    await until(() => !dialogOpen('prompt-vars-dialog'), '变量对话框关闭');
+    expect(text('#prompt-vars-count').includes('1'), `变量计数应显示 1：${text('#prompt-vars-count')}`);
+
+    // 在内容里输入 { 触发下拉，选择自定义变量插入
+    type('#prompt-template', '前缀 {greet');
+    await until(() => shown('#prompt-var-suggest'), '输入 { 后出现变量下拉');
+    expect(text('#prompt-var-suggest').includes('greeting'), '下拉里应有自定义变量 greeting');
+    press($('#prompt-template'), 'Enter');
+    await until(() => $('#prompt-template').value.includes('{{greeting}}'), '选择后插入 {{greeting}}');
+
+    cancelDialog('prompt-dialog');
+    await until(() => !dialogOpen('prompt-dialog'), '关闭管理 AI 提示词对话框');
+  });
+
   await scenario('导出：整个项目与当前需求', async () => {
     click('#export-button');
     await until(() => state().menuOpen, '导出菜单打开');
@@ -1787,7 +1815,7 @@ window.runScenarios = async function () {
 
   await scenario('资料：选中后在右栏查看并修改备注', async () => {
     await until(() => state().project === '测试工程', '当前项目是测试工程');
-    await window.harness.submitFileDialog('D:/docs/设计说明.md', '设计稿/说明.md', '初稿备注');
+    await window.harness.submitFileDialog('D:/docs/说明.md', '设计稿/说明.md', '初稿备注');
     await until(() => state().files.some((entry) => entry.vpath === '设计稿/说明.md'), '登记带备注的资料');
     const file = state().files.find((entry) => entry.vpath === '设计稿/说明.md');
     expect(file.note === '初稿备注', `登记时备注应落库：${file.note}`);

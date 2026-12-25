@@ -1482,17 +1482,17 @@
           <label class="field__label" for="prompt-template-name">名称</label>
           <input class="field__input" id="prompt-template-name" type="text" maxlength="100" autocomplete="off">
         </div>
-        <div class="field">
-          <label class="field__label" for="prompt-template">提示词内容（用 {{变量}} 注入工单内容，点下方变量插入）</label>
+        <div class="field prompt-content-field">
+          <label class="field__label" for="prompt-template">提示词内容（用 {{变量}} 注入工单内容；在框内输入 { 会弹出可插入变量）</label>
           <div class="prompt-vars" id="prompt-vars"></div>
-          <textarea class="field__input field__input--area" id="prompt-template" rows="10" spellcheck="false"></textarea>
-        </div>
-        <div class="field">
-          <div class="prompt-variables-head">
-            <label class="field__label">项目级自定义变量（本项目所有提示词共用，含名称 / 值 / 备注）</label>
-            <button type="button" class="button button--ghost" id="prompt-add-variable">添加变量</button>
+          <div class="prompt-content-wrap">
+            <textarea class="field__input field__input--area" id="prompt-template" rows="10" spellcheck="false"></textarea>
+            <ul class="prompt-var-suggest" id="prompt-var-suggest" hidden></ul>
           </div>
-          <div class="prompt-variable-rows" id="prompt-variable-rows"></div>
+        </div>
+        <div class="prompt-vars-manage">
+          <span class="field__hint" id="prompt-vars-count">项目级变量：0 个</span>
+          <button type="button" class="button button--ghost" id="prompt-manage-variables">管理变量</button>
         </div>
       </div>
       <div class="prompt-config__preview">
@@ -1506,6 +1506,28 @@
       <button type="button" class="button button--ghost button--danger-text" id="prompt-delete-template">删除此提示词</button>
       <button type="button" class="button button--ghost" data-close>取消</button>
       <button type="submit" class="button button--primary" id="prompt-save">保存</button>
+    </footer>
+  </form>
+</dialog>
+
+<dialog class="dialog dialog--vars" id="prompt-vars-dialog" aria-labelledby="prompt-vars-title">
+  <form class="dialog__form" id="prompt-vars-form" novalidate>
+    <header class="dialog__head">
+      <h2 class="dialog__title" id="prompt-vars-title">项目级变量</h2>
+      <button type="button" class="icon-button" data-close aria-label="关闭对话框">
+        <svg class="icon" aria-hidden="true"><use href="#i-close"></use></svg>
+      </button>
+    </header>
+    <p class="dialog__hint" id="prompt-vars-hint">这些变量在本项目所有提示词里都能用；在提示词里输入 { 会列出可插入的变量。</p>
+    <div class="prompt-var-table-head">
+      <span>变量名</span><span>值</span><span>备注</span><span></span>
+    </div>
+    <div class="prompt-variable-rows" id="prompt-vars-rows"></div>
+    <button type="button" class="button button--ghost" id="prompt-vars-add">添加变量</button>
+    <p class="field__error" id="prompt-vars-error" role="alert" hidden></p>
+    <footer class="dialog__actions">
+      <button type="button" class="button button--ghost" data-close>取消</button>
+      <button type="submit" class="button button--primary" id="prompt-vars-save">保存变量</button>
     </footer>
   </form>
 </dialog>

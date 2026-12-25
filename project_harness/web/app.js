@@ -413,8 +413,15 @@ const el = {
   promptDeleteTemplate: $('prompt-delete-template'),
   promptSource: $('prompt-source'),
   promptSave: $('prompt-save'),
-  promptVariableRows: $('prompt-variable-rows'),
-  promptAddVariable: $('prompt-add-variable'),
+  promptVarSuggest: $('prompt-var-suggest'),
+  promptVarsCount: $('prompt-vars-count'),
+  promptManageVariables: $('prompt-manage-variables'),
+  promptVarsDialog: $('prompt-vars-dialog'),
+  promptVarsForm: $('prompt-vars-form'),
+  promptVarsRows: $('prompt-vars-rows'),
+  promptVarsAdd: $('prompt-vars-add'),
+  promptVarsSave: $('prompt-vars-save'),
+  promptVarsError: $('prompt-vars-error'),
   editItem: $('edit-item'),
   deleteItem: $('delete-item'),
   menu: $('menu'),
@@ -5614,8 +5621,8 @@ async function openPromptConfigDialog() {
   syncPromptPathSelect(listResult);
   const varsResult = await call('get_project_variables', item.project_id);
   state.promptCustomVariables = varsResult.ok ? (varsResult.variables || []) : [];
-  renderPromptVariableRows(state.promptCustomVariables);
-  renderPromptVars(state.promptBuiltinVariables);
+  updatePromptVarsCount();
+  renderPromptVars(promptVariableOptions());
   let selected = item.prompt_template_id || defaultPromptTemplateId(item.type);
   if (!state.promptTemplates.some((t) => t.id === selected)) {
     selected = state.promptTemplates.length ? state.promptTemplates[0].id : '';
@@ -5703,6 +5710,24 @@ function syncPromptPathSelect(data) {
   );
 }
 
+/** 可插入的变量：内置字段变量 + 项目级自定义变量（名称去重，内置优先）。 */
+function promptVariableOptions() {
+  const options = [];
+  const seen = new Set();
+  (state.promptBuiltinVariables || []).forEach((entry) => {
+    if (seen.has(entry.name)) return;
+    seen.add(entry.name);
+    options.push({ name: entry.name, hint: entry.hint || '', kind: '内置' });
+  });
+  (state.promptCustomVariables || []).forEach((entry) => {
+    const name = (entry.key || '').trim();
+    if (!name || seen.has(name)) return;
+    seen.add(name);
+    options.push({ name, hint: entry.remark || entry.value || '项目变量', kind: '项目' });
+  });
+  return options;
+}
+
 /** 可用变量做成一排可点的小按钮，点一下把 {{name}} 插到光标处。 */
 function renderPromptVars(variables) {
   el.promptVars.replaceChildren(
@@ -5730,17 +5755,173 @@ function insertPromptVar(name) {
   renderPromptPreview();
 }
 
-/** 项目级自定义变量：每行 名称 / 值 / 备注，可增删；渲染时按 名称→值 合并。 */
-function renderPromptVariableRows(rows) {
-  el.promptVariableRows.replaceChildren(...(rows || []).map(buildPromptVariableRow));
+/** 项目级变量映射（变量名 → 值），渲染预览用。 */
+function promptVariablesMap() {
+  const map = {};
+  (state.promptCustomVariables || []).forEach((row) => {
+    if (row.key) map[row.key] = row.value;
+  });
+  return map;
 }
 
-function buildPromptVariableRow(entry) {
+// ── 输入 {{ 触发的变量下拉 ──────────────────────────────
+
+let promptSuggest = { open: false, items: [], index: 0, start: 0 };
+
+/** 计算 textarea 光标所在的视口坐标，用于定位下拉（用复刻 textarea 样式的镜像 div 测量）。 */
+function textareaCaretPoint(area) {
+  const div = document.createElement('div');
+  const style = window.getComputedStyle(area);
+  const copied = [
+    'boxSizing', 'borderTopWidth', 'borderRightWidth', 'borderBottomWidth', 'borderLeftWidth',
+    'paddingTop', 'paddingRight', 'paddingBottom', 'paddingLeft', 'fontStyle', 'fontVariant',
+    'fontWeight', 'fontSize', 'fontFamily', 'lineHeight', 'letterSpacing', 'textTransform',
+    'textIndent', 'wordSpacing', 'tabSize', 'wordWrap', 'overflowWrap',
+  ];
+  copied.forEach((prop) => { div.style[prop] = style[prop]; });
+  div.style.position = 'absolute';
+  div.style.visibility = 'hidden';
+  div.style.top = '0';
+  div.style.left = '0';
+  div.style.overflow = 'hidden';
+  div.style.whiteSpace = 'pre-wrap';
+  div.style.width = `${area.offsetWidth}px`;
+  div.textContent = area.value.slice(0, area.selectionStart);
+  const marker = document.createElement('span');
+  marker.textContent = area.value.slice(area.selectionStart) || '.';
+  div.appendChild(marker);
+  document.body.appendChild(div);
+  const rect = area.getBoundingClientRect();
+  const point = {
+    top: rect.top + marker.offsetTop - area.scrollTop,
+    left: rect.left + marker.offsetLeft - area.scrollLeft,
+    lineHeight: parseFloat(style.lineHeight) || 18,
+  };
+  document.body.removeChild(div);
+  return point;
+}
+
+/** 光标前若正在输入 {{名称，就按已输入前缀过滤变量并弹出下拉。 */
+function updatePromptSuggest() {
+  const area = el.promptTemplate;
+  if (!el.promptDialog.open) { hidePromptSuggest(); return; }
+  const caret = area.selectionStart == null ? area.value.length : area.selectionStart;
+  const before = area.value.slice(0, caret);
+  const match = /\{+([A-Za-z0-9_]*)$/.exec(before);
+  if (!match) { hidePromptSuggest(); return; }
+  const prefix = match[1].toLowerCase();
+  const items = promptVariableOptions().filter(
+    (entry) => !prefix || entry.name.toLowerCase().startsWith(prefix),
+  );
+  if (!items.length) { hidePromptSuggest(); return; }
+  promptSuggest = { open: true, items, index: 0, start: caret - match[0].length };
+  renderPromptSuggest();
+}
+
+function renderPromptSuggest() {
+  const list = el.promptVarSuggest;
+  if (!promptSuggest.open) { list.hidden = true; list.replaceChildren(); return; }
+  list.replaceChildren(
+    ...promptSuggest.items.map((entry, index) => {
+      const li = document.createElement('li');
+      li.className = 'prompt-var-suggest__item' + (index === promptSuggest.index ? ' is-active' : '');
+      const name = document.createElement('code');
+      name.textContent = `{{${entry.name}}}`;
+      const hint = document.createElement('span');
+      hint.className = 'prompt-var-suggest__hint';
+      hint.textContent = entry.kind === '项目' ? `项目 · ${entry.hint}` : entry.hint;
+      li.append(name, hint);
+      li.addEventListener('mousedown', (event) => {
+        event.preventDefault();
+        applyPromptSuggest(index);
+      });
+      return li;
+    }),
+  );
+  list.hidden = false;
+  const point = textareaCaretPoint(el.promptTemplate);
+  list.style.top = `${Math.min(point.top + point.lineHeight + 4, window.innerHeight - 240)}px`;
+  list.style.left = `${Math.min(point.left, window.innerWidth - 280)}px`;
+}
+
+function hidePromptSuggest() {
+  promptSuggest.open = false;
+  promptSuggest.items = [];
+  if (el.promptVarSuggest) {
+    el.promptVarSuggest.hidden = true;
+    el.promptVarSuggest.replaceChildren();
+  }
+}
+
+function movePromptSuggest(delta) {
+  if (!promptSuggest.open) return;
+  const count = promptSuggest.items.length;
+  if (!count) return;
+  promptSuggest.index = (promptSuggest.index + delta + count) % count;
+  renderPromptSuggest();
+}
+
+/** 选中候选项：把光标前的 {{前缀 替换成 {{名称}}。 */
+function applyPromptSuggest(index) {
+  const entry = promptSuggest.items[index];
+  if (!entry) return;
+  const area = el.promptTemplate;
+  const caret = area.selectionStart == null ? area.value.length : area.selectionStart;
+  const token = `{{${entry.name}}}`;
+  const text = area.value;
+  area.value = text.slice(0, promptSuggest.start) + token + text.slice(caret);
+  const next = promptSuggest.start + token.length;
+  hidePromptSuggest();
+  area.focus();
+  area.setSelectionRange(next, next);
+  renderPromptPreview();
+}
+
+function onPromptTemplateKeydown(event) {
+  if (!promptSuggest.open) return;
+  if (event.key === 'ArrowDown') {
+    event.preventDefault();
+    movePromptSuggest(1);
+  } else if (event.key === 'ArrowUp') {
+    event.preventDefault();
+    movePromptSuggest(-1);
+  } else if (event.key === 'Enter' || event.key === 'Tab') {
+    event.preventDefault();
+    applyPromptSuggest(promptSuggest.index);
+  } else if (event.key === 'Escape') {
+    event.preventDefault();
+    hidePromptSuggest();
+  }
+}
+
+// ── 项目级变量对话框 ────────────────────────────────────
+
+function updatePromptVarsCount() {
+  if (!el.promptVarsCount) return;
+  const count = (state.promptCustomVariables || []).filter((row) => row.key).length;
+  el.promptVarsCount.textContent = `项目级变量：${count} 个`;
+}
+
+function openPromptVarsDialog() {
+  const item = state.promptItemId ? findItem(state.promptItemId) : null;
+  if (!item) return;
+  el.promptVarsError.hidden = true;
+  renderPromptVarsRows(state.promptCustomVariables || []);
+  openDialog(el.promptVarsDialog);
+}
+
+function renderPromptVarsRows(rows) {
+  const list = (rows && rows.length) ? rows : [{ key: '', value: '', remark: '' }];
+  el.promptVarsRows.replaceChildren(...list.map(buildPromptVarsRow));
+}
+
+function buildPromptVarsRow(entry) {
   const row = document.createElement('div');
   row.className = 'prompt-variable-row';
   const key = document.createElement('input');
   key.className = 'field__input prompt-var-key';
-  key.placeholder = '变量名';
+  key.placeholder = '变量名（英文/数字/下划线）';
+  key.autocomplete = 'off';
   key.value = entry.key || '';
   const value = document.createElement('input');
   value.className = 'field__input prompt-var-value';
@@ -5750,27 +5931,22 @@ function buildPromptVariableRow(entry) {
   remark.className = 'field__input prompt-var-remark';
   remark.placeholder = '备注';
   remark.value = entry.remark || '';
-  [key, value, remark].forEach((input) => input.addEventListener('input', renderPromptPreview));
   const remove = document.createElement('button');
   remove.type = 'button';
   remove.className = 'button button--ghost button--danger-text';
   remove.textContent = '删除';
-  remove.addEventListener('click', () => {
-    row.remove();
-    renderPromptPreview();
-  });
+  remove.addEventListener('click', () => row.remove());
   row.append(key, value, remark, remove);
   return row;
 }
 
-function addPromptVariableRow() {
-  el.promptVariableRows.append(buildPromptVariableRow({ key: '', value: '', remark: '' }));
+function addPromptVarRow() {
+  el.promptVarsRows.append(buildPromptVarsRow({ key: '', value: '', remark: '' }));
 }
 
-/** 把变量编辑区收集成 [{key,value,remark}]（跳过空名称）。 */
-function collectPromptVariables() {
+function collectPromptVarsRows() {
   const rows = [];
-  el.promptVariableRows.querySelectorAll('.prompt-variable-row').forEach((row) => {
+  el.promptVarsRows.querySelectorAll('.prompt-variable-row').forEach((row) => {
     const key = row.querySelector('.prompt-var-key').value.trim();
     if (!key) return;
     rows.push({
@@ -5782,12 +5958,31 @@ function collectPromptVariables() {
   return rows;
 }
 
-function promptVariablesMap() {
-  const map = {};
-  collectPromptVariables().forEach((row) => {
-    map[row.key] = row.value;
-  });
-  return map;
+async function savePromptVars(event) {
+  event.preventDefault();
+  const item = state.promptItemId ? findItem(state.promptItemId) : null;
+  if (!item) return;
+  const rows = collectPromptVarsRows();
+  const invalid = rows.find((row) => !/^[A-Za-z_][A-Za-z0-9_]*$/.test(row.key));
+  if (invalid) {
+    el.promptVarsError.textContent = `变量名只能含英文、数字、下划线，且不能以数字开头：${invalid.key}`;
+    el.promptVarsError.hidden = false;
+    return;
+  }
+  el.promptVarsError.hidden = true;
+  const result = await busy(el.promptVarsSave, '保存中…', () =>
+    call('save_project_variables', item.project_id, rows),
+  );
+  if (!result.ok) {
+    el.promptVarsError.textContent = result.error || '变量保存失败';
+    el.promptVarsError.hidden = false;
+    return;
+  }
+  state.promptCustomVariables = result.variables || [];
+  updatePromptVarsCount();
+  renderPromptVars(promptVariableOptions());
+  closeDialog(el.promptVarsDialog);
+  toast('项目级变量已保存');
 }
 
 let promptPreviewTimer = null;
@@ -5844,12 +6039,7 @@ async function savePromptConfig(event) {
     showPromptError(result.error || '保存失败');
     return;
   }
-  const varResult = await call('save_project_variables', item.project_id, collectPromptVariables());
-  if (!varResult.ok) {
-    showPromptError(varResult.error || '变量保存失败');
-    return;
-  }
-  state.promptCustomVariables = varResult.variables || [];
+
   if (result.template && result.template.file_error) toast(result.template.file_error, 'error');
   toast('提示词已保存');
   await reloadPromptTemplates(item.project_id, result.template ? result.template.id : '');
@@ -7230,7 +7420,12 @@ function bind() {
   });
   el.copyPrompt.addEventListener('click', guard(openPromptConfigDialog));
   el.promptForm.addEventListener('submit', guard(savePromptConfig));
-  el.promptTemplate.addEventListener('input', () => renderPromptPreview());
+  el.promptTemplate.addEventListener('input', () => {
+    renderPromptPreview();
+    updatePromptSuggest();
+  });
+  el.promptTemplate.addEventListener('keydown', onPromptTemplateKeydown);
+  el.promptTemplate.addEventListener('blur', () => window.setTimeout(hidePromptSuggest, 120));
   if (el.promptPathSelect) {
     el.promptPathSelect.addEventListener(
       'change',
@@ -7249,7 +7444,9 @@ function bind() {
   }
   el.promptCreateTemplate.addEventListener('click', guard(createPromptTemplate));
   el.promptDeleteTemplate.addEventListener('click', guard(deletePromptTemplate));
-  el.promptAddVariable.addEventListener('click', () => addPromptVariableRow());
+  el.promptManageVariables.addEventListener('click', guard(openPromptVarsDialog));
+  el.promptVarsForm.addEventListener('submit', guard(savePromptVars));
+  el.promptVarsAdd.addEventListener('click', () => addPromptVarRow());
   el.editItem.addEventListener('click', () => {
     if (state.selectedId) openItemDialog(state.selectedId);
   });
