@@ -1512,6 +1512,34 @@ tr[data-role="cancelled"] .item__text {
   margin-top: var(--space-8);
 }
 
+.inline-error {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-8);
+  padding: var(--space-8) var(--space-10);
+  border: 1px solid var(--danger);
+  border-radius: var(--radius-md);
+  background: var(--danger-soft);
+  color: var(--danger-text);
+  font-size: var(--text-xs);
+  line-height: 1.5;
+}
+
+.inline-error__text {
+  flex: 1 1 160px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+#projects-error {
+  margin: 0 var(--space-8) var(--space-8);
+}
+
+#items-error {
+  margin: var(--space-8) var(--space-12);
+}
+
 /* ── 菜单 ─────────────────────────────────────────────── */
 
 .menu {
@@ -1544,7 +1572,11 @@ tr[data-role="cancelled"] .item__text {
 .menu [role^="menuitem"]:hover,
 .menu [role^="menuitem"]:focus-visible {
   background: var(--surface-hover);
-  outline: none;
+}
+
+.menu [role^="menuitem"]:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
 }
 
 .menu [role^="menuitem"]:disabled {
@@ -1715,9 +1747,7 @@ tr[data-role="cancelled"] .item__text {
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-md);
   background: var(--surface);
-  transition:
-    border-color var(--dur-fast) var(--ease),
-    box-shadow var(--dur-fast) var(--ease);
+  transition: border-color var(--dur-fast) var(--ease);
 }
 
 .field__input--area {
@@ -1730,8 +1760,8 @@ tr[data-role="cancelled"] .item__text {
 
 .field__input:focus-visible {
   outline: none;
-  border-color: var(--fg-2);
-  box-shadow: 0 0 0 3px var(--surface-active);
+  border-color: var(--focus);
+  box-shadow: 0 0 0 3px var(--focus);
 }
 
 .field__input:user-invalid,
@@ -2779,10 +2809,10 @@ tr[data-role="cancelled"] .item__text {
   color: var(--fg-2);
 }
 
-/* 提示词配置左右布局：左栏编辑、右栏预览；窄窗口时堆叠成上下 */
+/* 提示词配置左右布局：左栏列表、中栏编辑、右栏预览；窄窗口时堆叠成上下 */
 .prompt-config {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  grid-template-columns: minmax(0, 200px) minmax(0, 1fr) minmax(0, 1fr);
   gap: var(--space-16);
   align-items: start;
 }
@@ -2815,6 +2845,78 @@ tr[data-role="cancelled"] .item__text {
   justify-content: space-between;
   gap: var(--space-8);
   margin-bottom: var(--space-4);
+}
+
+/* 提示词池：左侧列表 */
+.prompt-config__list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-8);
+  min-width: 0;
+}
+
+.prompt-config__list .prompt-tools {
+  flex-wrap: wrap;
+}
+
+.prompt-config__list .prompt-tools .field__input {
+  min-width: 100%;
+}
+
+.prompt-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 420px;
+  overflow: auto;
+}
+
+.prompt-list__item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-8);
+  padding: var(--space-6) var(--space-8);
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+}
+
+.prompt-list__item:hover {
+  background: var(--surface-hover);
+}
+
+.prompt-list__item.is-active {
+  background: var(--surface-hover);
+  border-color: var(--border-strong);
+}
+
+.prompt-list__name {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: var(--text-sm);
+}
+
+.prompt-list__badge {
+  flex: none;
+  padding: 0 var(--space-4);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  font-size: var(--text-xs);
+  color: var(--fg-2);
+}
+
+/* 项目级变量：每行 名称 / 值 / 备注 / 删除 */
+.prompt-variable-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr) minmax(0, 1.4fr) auto;
+  gap: var(--space-6);
+  align-items: center;
+  margin-bottom: var(--space-6);
 }
 
 @media (max-width: 760px) {

@@ -391,6 +391,39 @@ window.runScenarios = async function () {
     await until(() => state().dialogs.length === 0, '对话框关闭');
   });
 
+  await scenario('加载失败：列表内提示、旧数据标记与重试', async () => {
+    const original = window.pywebview.api.list_work_items;
+    const before = state().refs.slice();
+    try {
+      window.pywebview.api.list_work_items = () => Promise.resolve({ ok: false, error: '模拟工单加载失败' });
+      click('#tab-bug');
+      await until(() => state().type === 'bug' && shown('#items-error'), '首次加载失败显示列表内错误');
+      expect(state().refs.length === 0, '首次失败时没有旧工单');
+      expect(!shown('#blank-items') && !shown('.item-table'), '首次失败不应误显示空状态或空表格');
+      expect(!text('#items-error').includes('旧数据'), '没有旧数据时不应显示过期提示');
+
+      window.pywebview.api.list_work_items = original;
+      click('#items-retry');
+      await until(() => !shown('#items-error') && state().blank !== null, '重试成功后显示真正的空状态');
+      click('#tab-requirement');
+      await until(() => state().type === 'requirement' && state().refs.length === before.length, '回到需求列表');
+
+      window.pywebview.api.list_work_items = () => Promise.resolve({ ok: false, error: '模拟刷新失败' });
+      click('#priority-filter [data-value="high"]');
+      await until(() => shown('#items-error'), '刷新失败显示列表内错误');
+      expect(state().refs.join() === before.join(), '刷新失败应保留旧数据');
+      expect(shown('.item-table') && text('#items-error').includes('旧数据'), '旧数据应保留并标注可能过期');
+
+      window.pywebview.api.list_work_items = original;
+      click('#items-retry');
+      await until(() => !shown('#items-error'), '重试成功后撤掉错误提示');
+      click('#priority-filter [data-value="all"]');
+      await until(() => state().priority === 'all' && state().refs.join() === before.join(), '恢复完整需求列表');
+    } finally {
+      window.pywebview.api.list_work_items = original;
+    }
+  });
+
   await scenario('编辑需求：双击行，改标题', async () => {
     row('REQ-002').dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
     await until(() => dialogOpen('item-dialog'), '编辑对话框打开');
@@ -402,20 +435,22 @@ window.runScenarios = async function () {
     expect(state().refs.length === 3, '编辑不应新增行');
   });
 
-  await scenario('复制 AI 提示词：打开提示词配置', async () => {
+  await scenario('管理 AI 提示词：打开提示词池', async () => {
     row('REQ-001').click();
     await until(() => state().selectedRef === 'REQ-001', '选中 REQ-001');
-    // 详情底部的「复制 AI 提示词」按钮现在打开「提示词配置」对话框（可查看/编辑模板并预览）
+    // 详情底部的「管理 AI 提示词」按钮打开「管理 AI 提示词」对话框（提示词池 + 预览）
     click('#copy-prompt');
-    await until(() => dialogOpen('prompt-dialog'), '打开提示词配置对话框');
+    await until(() => dialogOpen('prompt-dialog'), '打开管理 AI 提示词对话框');
     expect(text('#prompt-context').includes('REQ-001'), `对话框应显示当前工单：${text('#prompt-context')}`);
-    expect($('#prompt-template').value.length > 0, '模板编辑区应有内容（内置默认模板）');
+    expect($('#prompt-list').children.length >= 2, '提示词列表应含内置的需求/缺陷默认');
+    expect(text('#prompt-list').includes('需求默认'), '应有「需求默认」提示词');
+    expect($('#prompt-template').value.length > 0, '提示词内容区应有内容');
     await until(
       () => (text('#prompt-preview') || '').includes('输入正确的邮箱和密码能进入首页'),
       '提示词预览应带上验收标准',
     );
     cancelDialog('prompt-dialog');
-    await until(() => !dialogOpen('prompt-dialog'), '关闭提示词配置对话框');
+    await until(() => !dialogOpen('prompt-dialog'), '关闭管理 AI 提示词对话框');
   });
 
   await scenario('导出：整个项目与当前需求', async () => {
@@ -935,17 +970,17 @@ window.runScenarios = async function () {
     await expectToast('状态已改为「进行中」');
     expect(text('#detail-status-label') === '进行中', '详情里的状态应更新');
 
-    // 「复制 AI 提示词」按钮打开「提示词配置」对话框；第二段标题随类型变化，预览里带上期望结果
+    // 「管理 AI 提示词」按钮打开对话框；缺陷默认提示词预览里带上期望结果
     click('#copy-prompt');
-    await until(() => dialogOpen('prompt-dialog'), '缺陷也打开提示词配置对话框');
+    await until(() => dialogOpen('prompt-dialog'), '缺陷也打开管理 AI 提示词对话框');
     expect(text('#prompt-context').includes('BUG-001'), `对话框应显示当前缺陷：${text('#prompt-context')}`);
-    expect($('#prompt-template').value.length > 0, '模板内容应非空');
+    expect($('#prompt-template').value.length > 0, '提示词内容应非空');
     await until(
       () => (text('#prompt-preview') || '').includes('头像显示为新上传的图片'),
       '提示词预览应带上缺陷的期望结果',
     );
     cancelDialog('prompt-dialog');
-    await until(() => !dialogOpen('prompt-dialog'), '关闭提示词配置对话框');
+    await until(() => !dialogOpen('prompt-dialog'), '关闭管理 AI 提示词对话框');
 
     // 导出菜单的当前项随类型变化；导出整个项目仍是同一个文件名
     click('#export-button');
@@ -1161,7 +1196,16 @@ window.runScenarios = async function () {
     // 内置状态可以改名，但不能改类别、也不能删除
     expect(statusRow('in_progress').querySelector('[data-status-role]').disabled, '内置状态不能改类别');
     expect(!statusRow('in_progress').querySelector('[data-status-action="delete"]'), '内置状态不应有删除按钮');
-    setStatusLabel('in_progress', '处理中');
+    type('#config-statuses .config-status[data-key="in_progress"] [data-status-label]', '处理中');
+    click('#section-tab-items');
+    await until(() => state().section === 'items', '离开配置页触发整页重绘');
+    await until(() => !$('#section-tabs').dataset.pending, '分区切换的防抖锁已释放');
+    click('#section-tab-config');
+    await until(() => state().section === 'config', '回到配置页');
+    expect(
+      statusRow('in_progress').querySelector('[data-status-label]').value === '处理中',
+      '未保存的状态名不应被重绘还原',
+    );
     await clickStatusAction('in_progress', 'save');
     await expectToast('状态已保存');
     await until(() => state().configStatusLabels.includes('处理中'), '状态改名生效');
@@ -1298,6 +1342,26 @@ window.runScenarios = async function () {
       `新项目应使用默认状态：${state().configStatusLabels}`,
     );
 
+    // 基本信息没保存时，切项目先确认；取消保留草稿，确认才丢弃
+    const currentId = state().projectId;
+    const other = state().projects.find((entry) => entry[0] !== currentId);
+    type('#config-name', '配置演示三（未保存）');
+    clickNode($(`#project-list .project[data-id="${other[0]}"]`), '有未保存修改时切换到另一个项目');
+    await until(() => dialogOpen('confirm-dialog'), '切项目前出现未保存确认框');
+    expect(text('#confirm-title') === '切换项目？', '确认框标题不对');
+    click('#confirm-cancel');
+    await until(() => !dialogOpen('confirm-dialog'), '取消切项目');
+    expect(state().projectId === currentId, '取消后仍留在原项目');
+    expect(state().configName === '配置演示三（未保存）', '取消后未保存内容仍在');
+    await until(() => !$('#project-list').dataset.pending, '项目切换的防抖锁已释放');
+    clickNode($(`#project-list .project[data-id="${other[0]}"]`), '再次切换到另一个项目');
+    await until(() => dialogOpen('confirm-dialog'), '再次打开未保存确认框');
+    click('#confirm-ok');
+    await until(() => state().projectId === other[0], '确认放弃后切到另一个项目');
+    await until(() => !$('#project-list').dataset.pending, '确认切换后的防抖锁已释放');
+    clickNode($(`#project-list .project[data-id="${currentId}"]`), '回到配置演示三');
+    await until(() => state().projectId === currentId && state().configName === '配置演示三', '回来后显示已保存的项目名');
+
     click('#section-tab-items');
     await until(() => state().section === 'items', '回到工单页删项目');
     await until(() => state().project === '配置演示三', '工单区已切到「配置演示三」');
@@ -1384,6 +1448,29 @@ window.runScenarios = async function () {
     expect(state().caseRefs[0] === 'TC-002', `搜索结果不对：${state().caseRefs}`);
     type('#test-search', '');
     await until(() => state().caseRefs.length === 2, '清空搜索后恢复两条', 20000);
+
+    // 用例行支持上下键，选中与焦点一起移动
+    await until(() => $$('#case-rows tr[data-id]').length === 2, '两条用例行都渲染出来');
+    const caseRows = $$('#case-rows tr[data-id]');
+    const secondCase = caseRows[1];
+    secondCase.focus();
+    press(secondCase, 'ArrowUp');
+    await until(() => state().caseDetailRef === 'TC-001', '上方向键选中上一条用例');
+    expect(document.activeElement === $$('#case-rows tr[data-id]')[0], '用例行焦点跟随选中项');
+    await until(() => !$('#case-rows').dataset.pending, '上一次用例行按键处理完成');
+    press(document.activeElement, 'ArrowDown');
+    await until(() => state().caseDetailRef === 'TC-002', '下方向键选中下一条用例');
+    expect(document.activeElement === $$('#case-rows tr[data-id]')[1], '重绘后用例行焦点仍正确');
+
+    // 测试页签支持左右键，并按 APG 的漫游 tabindex 切换
+    const casesTab = $('#test-tabs [data-view="cases"]');
+    casesTab.focus();
+    press(casesTab, 'ArrowRight');
+    await until(() => state().testView === 'plans', '右方向键切到测试计划');
+    expect(document.activeElement === $('#test-tabs [data-view="plans"]'), '焦点跟随测试页签');
+    press(document.activeElement, 'ArrowLeft');
+    await until(() => state().testView === 'cases' && state().caseRefs.length === 2, '左方向键切回用例库');
+    expect(document.activeElement === casesTab, '焦点跟随切回用例库页签');
   });
 
   await scenario('测试计划：勾选用例、记结果、失败提缺陷', async () => {
@@ -1453,6 +1540,22 @@ window.runScenarios = async function () {
     );
     await until(() => state().runs[1].result === 'skipped', '第二条记为跳过');
     expect(state().planProgress.executed === 2, '两条都执行过了');
+
+    // 再加一个空计划，验证计划行也能用上下键选中并保持焦点
+    click('#test-new');
+    await until(() => state().planDialog, '第二个计划对话框打开');
+    type('#plan-name-input', '第二轮回归');
+    submit('plan-form');
+    await until(() => state().planNames.length === 2 && state().planName === '第二轮回归', '第二个计划出现并选中');
+    const planRows = $$('#plan-rows tr[data-id]');
+    const currentPlanIndex = planRows.findIndex((node) => node.getAttribute('aria-current') === 'true');
+    const planKey = currentPlanIndex < planRows.length - 1 ? 'ArrowDown' : 'ArrowUp';
+    const targetPlanIndex = currentPlanIndex + (planKey === 'ArrowDown' ? 1 : -1);
+    const targetPlanName = planRows[targetPlanIndex].querySelector('.item__text').textContent;
+    planRows[currentPlanIndex].focus();
+    press(planRows[currentPlanIndex], planKey);
+    await until(() => state().planName === targetPlanName, '方向键切换选中的计划');
+    expect(document.activeElement === $$('#plan-rows tr[data-id]')[targetPlanIndex], '计划行焦点跟随选中项');
 
     // 回到工单区：缺陷页签里能看到刚提的这条
     click('#section-tab-items');
@@ -1695,13 +1798,18 @@ window.runScenarios = async function () {
     await until(() => $$('#files-rows tr[data-id]').some((node) => node.dataset.id === file.id), '资料行出现');
 
     const fileRow = $$('#files-rows tr[data-id]').find((node) => node.dataset.id === file.id);
-    clickNode(fileRow, '设计稿/说明.md 这一行');
-    await until(() => state().fileSelectedId === file.id, '资料被选中');
+    expect(fileRow.tabIndex === 0, '未选中资料时第一行应进入 Tab 顺序');
+    fileRow.focus();
+    press(fileRow, 'Enter');
+    await until(() => state().fileSelectedId === file.id, '资料通过键盘选中');
     await until(() => shown('#files-detail-body'), '右侧详情显示出来');
     expect(state().fileDetail.title === '说明.md', `详情标题应是文件名：${state().fileDetail.title}`);
     expect(state().fileDetail.note === '初稿备注', `右栏应显示已写的备注：${state().fileDetail.note}`);
     expect(!state().fileDetail.saveEnabled, '备注没改时保存按钮应禁用');
-    expect(fileRow.getAttribute('aria-current') === 'true', '选中的行应有高亮标记');
+    expect(
+      $$('#files-rows tr[data-id]').find((node) => node.dataset.id === file.id).getAttribute('aria-current') === 'true',
+      '选中的行应有高亮标记',
+    );
 
     type('#file-detail-note', '定稿：已评审通过');
     await until(() => state().fileDetail.saveEnabled, '改过备注后保存按钮可用');
@@ -1762,6 +1870,15 @@ window.runScenarios = async function () {
       '没有测试的 models.py 应该归到「没有单元测试」',
     );
     expect(text('#test-code-count') === String(state().codeTotals.tested), '页签上的数字应是有测试的文件数');
+
+    await until(() => $$('#code-rows tr[data-path]').length >= 2, '代码文件行渲染出来');
+    const navigableCodeRows = $$('#code-rows tr[data-path]');
+    expect(navigableCodeRows.length >= 2, '至少两个代码文件才能验证方向键');
+    const nextCodePath = navigableCodeRows[1].dataset.path;
+    navigableCodeRows[0].focus();
+    press(navigableCodeRows[0], 'ArrowDown');
+    await until(() => state().codeSelected === nextCodePath, '方向键选中下一个代码文件');
+    expect(document.activeElement === $$('#code-rows tr[data-path]')[1], '代码文件行焦点跟随选中项');
 
     const storageRow = $$('#code-rows tr[data-path]').find(
       (node) => node.dataset.path === 'project_harness/storage.py',
@@ -2143,6 +2260,27 @@ window.runScenarios = async function () {
     await until(() => dialogOpen('confirm-dialog'), '确认框打开');
     click('#confirm-ok');
     await until(() => state().projects.length === 0, '演示项目已删除');
+  });
+
+  await scenario('项目列表首次加载失败：区域内重试，不误报没有项目', async () => {
+    const original = window.pywebview.api.list_projects;
+    try {
+      window.pywebview.api.list_projects = () => Promise.resolve({ ok: false, error: '模拟项目加载失败' });
+      await openSettingsTab('general');
+      clickNode($('#settings-show-archived'), '触发项目列表重新加载');
+      await until(() => shown('#projects-error'), '项目区域内显示加载错误');
+      await closeSettings();
+      expect(state().projects.length === 0, '首次失败时没有旧项目列表');
+      expect(!shown('#blank-projects'), '加载失败不应误显示“还没有项目”');
+      expect(!text('#projects-error').includes('旧数据'), '没有旧项目时不显示过期提示');
+
+      window.pywebview.api.list_projects = original;
+      click('#projects-retry');
+      await until(() => !shown('#projects-error') && shown('#blank-projects'), '重试成功后恢复真正的空项目状态');
+      await toggleShowArchived();
+    } finally {
+      window.pywebview.api.list_projects = original;
+    }
   });
 
   await scenario('界面偏好记在数据库里，浏览器的存储里什么都没有', async () => {

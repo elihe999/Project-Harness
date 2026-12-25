@@ -17,7 +17,7 @@ from project_harness.storage import Store
 
 PUBLIC_METHODS = {
     "app_info", "list_projects", "projects_overview", "list_project_paths", "list_work_items", "build_prompt", "export_work_item",
-    "get_project_prompt", "save_project_prompt", "preview_item_prompt",
+    "preview_item_prompt",
     "get_project_variables", "save_project_variables", "save_project_prompt_path",
     "list_prompt_templates", "save_prompt_template", "delete_prompt_template", "set_item_prompt_template",
     "export_project", "save_project", "delete_project", "save_work_item",
@@ -320,104 +320,69 @@ class ApiTestCase(unittest.TestCase):
         self.assertEqual(result["ref"], "REQ-001")
         self.assertIn("请为项目「博客系统」实现以下需求。", result["content"])
 
-    def test_project_prompt_template_roundtrip(self):
-        # 没自定义时给内置默认模板，并带上可用变量表
-        got = self.api.get_project_prompt(self.blog.id)
-        self.assertEqual(got["source"], "default")
-        self.assertIn("{{title}}", got["content"])
+    def test_prompt_pool_seeds_builtin_templates(self):
+        got = self.api.list_prompt_templates(self.blog.id)
+        names = {t["name"]: t["builtin"] for t in got["templates"]}
+        self.assertTrue(names.get("需求默认"))
+        self.assertTrue(names.get("缺陷默认"))
         self.assertTrue(any(v["name"] == "title" for v in got["variables"]))
 
-        # 保存自定义模板后能读回来（有本地路径时会同时落文件）
-        saved = self.api.save_project_prompt(self.blog.id, "自定义：{{ref}} {{title}}")
-        self.assertIn(saved["source"], ("db", "file"))
-        again = self.api.get_project_prompt(self.blog.id)
-        self.assertEqual(again["content"], "自定义：{{ref}} {{title}}")
+    def test_default_prompt_by_item_type(self):
+        # 需求工单没显式选用时回退「需求默认」，缺陷回退「缺陷默认」
+        self.assertIn("实现以下需求", self.api.preview_item_prompt(self.login.id)["content"])
+        bug = self.store.create_work_item(self.blog.id, "登录白屏", type="bug")
+        self.assertIn("修复项目", self.api.preview_item_prompt(bug.id)["content"])
 
-        # 预览按当前工单渲染
+    def test_preview_renders_given_template(self):
         preview = self.api.preview_item_prompt(self.login.id, "工单 {{ref}} {{title}}")
         self.assertEqual(preview["ref"], "REQ-001")
         self.assertIn("REQ-001", preview["content"])
         self.assertIn("用户登录", preview["content"])
 
-        # 空内容＝恢复默认
-        reset = self.api.save_project_prompt(self.blog.id, "")
-        self.assertEqual(reset["source"], "default")
-
-    def test_type_scope_inherits_general_then_overrides(self):
-        self.api.save_project_prompt(self.blog.id, "通用版 {{title}}")
-        inherited = self.api.get_project_prompt(self.blog.id, "requirement")
-        self.assertFalse(inherited["override"])
-        self.assertEqual(inherited["source"], "inherit")
-        self.assertEqual(inherited["content"], "通用版 {{title}}")
-
-        self.api.save_project_prompt(self.blog.id, "需求版 {{ref}}", type_key="requirement")
-        overridden = self.api.get_project_prompt(self.blog.id, "requirement")
-        self.assertTrue(overridden["override"])
-        self.assertEqual(overridden["content"], "需求版 {{ref}}")
-        # 通用范围不受影响
-        self.assertEqual(self.api.get_project_prompt(self.blog.id, "")["content"], "通用版 {{title}}")
-
-        # 清除该类型 → 回退通用
-        self.api.save_project_prompt(self.blog.id, "", type_key="requirement")
-        again = self.api.get_project_prompt(self.blog.id, "requirement")
-        self.assertFalse(again["override"])
-        self.assertEqual(again["source"], "inherit")
-        self.assertEqual(again["content"], "通用版 {{title}}")
-
-    def test_type_scope_inherits_default_when_nothing_set(self):
-        inherited = self.api.get_project_prompt(self.blog.id, "requirement")
-        self.assertFalse(inherited["override"])
-        self.assertEqual(inherited["source"], "inherit")
-        self.assertEqual(inherited["inherit_from"], "default")
-        self.assertIn("{{title}}", inherited["content"])
-
-    def test_preview_uses_the_items_type_template(self):
-        self.api.save_project_prompt(self.blog.id, "通用 {{title}}")
-        self.api.save_project_prompt(self.blog.id, "需求专属 {{ref}} {{title}}", type_key="requirement")
-        preview = self.api.preview_item_prompt(self.login.id)
-        self.assertIn("需求专属", preview["content"])
-        self.assertIn("REQ-001", preview["content"])
-        # 缺陷工单没单独配 → 回退通用
-        bug = self.store.create_work_item(self.blog.id, "登录白屏", type="bug")
-        bug_preview = self.api.preview_item_prompt(bug.id)
-        self.assertIn("通用", bug_preview["content"])
-
-    def test_custom_variables_saved_and_used_in_preview(self):
-        saved = self.api.save_project_prompt(
-            self.blog.id, "{{greeting}} · {{title}}", "", {"greeting": "你好"}
-        )
-        self.assertEqual(saved["custom_variables"], {"greeting": "你好"})
-        got = self.api.get_project_prompt(self.blog.id, "")
-        self.assertEqual(got["custom_variables"], {"greeting": "你好"})
-        preview = self.api.preview_item_prompt(self.login.id, "{{greeting}}打头", {"greeting": "你好"})
-        self.assertIn("你好打头", preview["content"])
-
-    def test_preview_without_args_uses_saved_custom_variables(self):
-        self.api.save_project_prompt(
-            self.blog.id, "{{greeting}} · {{title}}", "", {"greeting": "你好"}
-        )
-        # 不传 template / 不传变量 → 用已保存的模板 + 已保存的自定义变量
-        preview = self.api.preview_item_prompt(self.login.id)
-        self.assertIn("你好", preview["content"])
-        self.assertIn("用户登录", preview["content"])
-
-    def test_named_prompt_template_used_by_item(self):
+    def test_create_and_bind_custom_prompt(self):
         created = self.api.save_prompt_template(self.blog.id, "", "精简", "{{ref}} 只做这件事")
         template = created["template"]
+        self.assertFalse(template["builtin"])
         self.assertEqual(template["name"], "精简")
         listed = self.api.list_prompt_templates(self.blog.id)["templates"]
-        self.assertEqual([row["name"] for row in listed], ["精简"])
+        self.assertIn("精简", [row["name"] for row in listed])
 
-        # 绑定到工单后，预览用这套命名模板
+        # 绑定到工单后，预览用这条自定义提示词
         self.api.set_item_prompt_template(self.login.id, template["id"])
         preview = self.api.preview_item_prompt(self.login.id)
         self.assertIn("只做这件事", preview["content"])
         self.assertIn("REQ-001", preview["content"])
 
-        # 删除模板 → 工单回退自动按类型，预览不再用这套
+        # 删除后工单回退默认，预览不再用它
         self.api.delete_prompt_template(template["id"])
         self.assertEqual(self.store.get_work_item(self.login.id).prompt_template_id, "")
         self.assertNotIn("只做这件事", self.api.preview_item_prompt(self.login.id)["content"])
+
+    def test_builtin_prompt_cannot_be_deleted(self):
+        builtin = next(
+            t for t in self.api.list_prompt_templates(self.blog.id)["templates"] if t["builtin"]
+        )
+        result = self.api.delete_prompt_template(builtin["id"])
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["kind"], "validation")
+
+    def test_project_variables_roundtrip(self):
+        saved = self.api.save_project_variables(
+            self.blog.id, [{"key": "greeting", "value": "你好", "remark": "问候"}]
+        )
+        self.assertEqual(saved["variables"], [{"key": "greeting", "value": "你好", "remark": "问候"}])
+        got = self.api.get_project_variables(self.blog.id)
+        self.assertEqual(got["variables"][0]["remark"], "问候")
+        preview = self.api.preview_item_prompt(self.login.id, "{{greeting}}打头", {"greeting": "你好"})
+        self.assertIn("你好打头", preview["content"])
+
+    def test_preview_uses_saved_variables(self):
+        self.api.save_project_variables(self.blog.id, [{"key": "greeting", "value": "你好", "remark": ""}])
+        tpl = self.api.save_prompt_template(self.blog.id, "", "带变量", "{{greeting}} · {{title}}")["template"]
+        self.api.set_item_prompt_template(self.login.id, tpl["id"])
+        preview = self.api.preview_item_prompt(self.login.id)
+        self.assertIn("你好", preview["content"])
+        self.assertIn("用户登录", preview["content"])
 
     def test_exports(self):
         titled = self.store.create_work_item(self.blog.id, "带/斜杠:的名字")

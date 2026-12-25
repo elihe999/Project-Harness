@@ -1645,98 +1645,66 @@ class ProjectPromptTestCase(unittest.TestCase):
         self.dir.mkdir()
         self.project = self.store.create_project("P", path=str(self.dir))
 
-    def _file(self):
-        return Path(self.dir) / ".pjm-harness" / "prompt-template" / "prompt.md"
+    def _file(self, name):
+        return Path(self.dir) / ".pjm-harness" / "prompt-template" / f"{name}.md"
 
-    def test_default_when_never_set(self):
-        data = self.store.get_project_prompt(self.project.id)
-        self.assertEqual(data["source"], "none")
-        self.assertEqual(data["content"], "")
+    def _template(self, name):
+        return next(t for t in self.store.list_prompt_templates(self.project.id) if t["name"] == name)
+
+    def test_builtins_seeded_on_create(self):
+        names = {t["name"]: t["builtin"] for t in self.store.list_prompt_templates(self.project.id)}
+        self.assertTrue(names.get("需求默认"))
+        self.assertTrue(names.get("缺陷默认"))
 
     def test_save_writes_file_and_reads_from_file(self):
-        self.store.save_project_prompt(self.project.id, "模板 {{title}}")
-        data = self.store.get_project_prompt(self.project.id)
-        self.assertEqual(data["source"], "file")
-        self.assertEqual(data["content"], "模板 {{title}}")
-        self.assertTrue(self._file().is_file())
-        self.assertEqual(self._file().read_text(encoding="utf-8"), "模板 {{title}}")
+        self.store.save_prompt_template(self.project.id, "", "自定义", "模板 {{title}}")
+        self.assertTrue(self._file("自定义").is_file())
+        self.assertEqual(self._file("自定义").read_text(encoding="utf-8"), "模板 {{title}}")
+        row = self._template("自定义")
+        self.assertEqual(row["source"], "file")
+        self.assertEqual(row["content"], "模板 {{title}}")
 
     def test_no_path_falls_back_to_db(self):
         project = self.store.create_project("NP")
-        self.store.save_project_prompt(project.id, "只进库 {{ref}}")
-        data = self.store.get_project_prompt(project.id)
-        self.assertEqual(data["source"], "db")
-        self.assertEqual(data["content"], "只进库 {{ref}}")
+        self.store.save_prompt_template(project.id, "", "只进库", "只进库 {{ref}}")
+        row = next(t for t in self.store.list_prompt_templates(project.id) if t["name"] == "只进库")
+        self.assertEqual(row["source"], "db")
+        self.assertEqual(row["content"], "只进库 {{ref}}")
 
-    def test_clearing_removes_db_row_and_file(self):
-        self.store.save_project_prompt(self.project.id, "x")
-        data = self.store.save_project_prompt(self.project.id, "")
-        self.assertEqual(data["source"], "none")
-        self.assertEqual(data["content"], "")
-        self.assertFalse(self._file().exists())
+    def test_delete_removes_row_and_file(self):
+        self.store.save_prompt_template(self.project.id, "", "待删", "x")
+        self.assertTrue(self._file("待删").is_file())
+        template = self._template("待删")
+        self.store.delete_prompt_template(template["id"])
+        self.assertFalse(self._file("待删").exists())
+        self.assertNotIn("待删", [t["name"] for t in self.store.list_prompt_templates(self.project.id)])
 
-    def test_type_specific_template_is_separate_from_general(self):
-        self.store.save_project_prompt(self.project.id, "需求版 {{title}}", type_key="requirement")
-        req = self.store.get_project_prompt(self.project.id, "requirement")
-        self.assertEqual(req["source"], "file")
-        self.assertEqual(req["content"], "需求版 {{title}}")
-        self.assertTrue((Path(self.dir) / ".pjm-harness" / "prompt-template" / "requirement.md").is_file())
-        # 通用 scope 不受影响，仍是空
-        self.assertEqual(self.store.get_project_prompt(self.project.id, "")["source"], "none")
+    def test_builtin_cannot_be_deleted(self):
+        builtin = next(t for t in self.store.list_prompt_templates(self.project.id) if t["builtin"])
+        with self.assertRaises(ValidationError):
+            self.store.delete_prompt_template(builtin["id"])
 
-    def test_migrates_single_key_table_to_typed(self):
+    def test_variables_rows_roundtrip(self):
+        self.store.save_project_variables(
+            self.project.id, [{"key": "greeting", "value": "你好", "remark": "问候"}]
+        )
+        self.assertEqual(self.store.get_project_variables(self.project.id), {"greeting": "你好"})
+        rows = self.store.list_project_variables(self.project.id)
+        self.assertEqual(rows, [{"key": "greeting", "value": "你好", "remark": "问候"}])
+
+    def test_migrates_old_type_templates_into_builtins(self):
         db_path = Path(self._tmp.name) / "mig.db"
         first = Store(db_path)
-        project = first.create_project("迁移项目")
+        project = first.create_project("旧项目")
         first.close()
         conn = sqlite3.connect(str(db_path))
         try:
             conn.execute("PRAGMA foreign_keys = OFF")
-            conn.execute("DROP TABLE project_prompts")
-            conn.execute(
-                "CREATE TABLE project_prompts ("
-                "project_id TEXT PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE, "
-                "content TEXT DEFAULT '', updated_at TEXT DEFAULT '')"
-            )
-            conn.execute(
-                "INSERT INTO project_prompts (project_id, content, updated_at) VALUES (?, '旧通用', 't')",
-                (project.id,),
-            )
-            conn.commit()
-        finally:
-            conn.close()
-        reopened = Store(db_path)
-        self.addCleanup(reopened.close)
-        data = reopened.get_project_prompt(project.id, "")
-        self.assertEqual(data["content"], "旧通用")
-        self.assertEqual(data["source"], "db")
-
-    def test_custom_variables_roundtrip(self):
-        self.store.save_project_prompt(
-            self.project.id, "{{greeting}} {{title}}", type_key="requirement",
-            variables={"greeting": "你好"},
-        )
-        data = self.store.get_project_prompt(self.project.id, "requirement")
-        self.assertEqual(data["variables"], {"greeting": "你好"})
-
-    def test_migrates_type_key_table_adds_variables(self):
-        db_path = Path(self._tmp.name) / "mig2.db"
-        first = Store(db_path)
-        project = first.create_project("阶段二")
-        first.close()
-        conn = sqlite3.connect(str(db_path))
-        try:
-            conn.execute("PRAGMA foreign_keys = OFF")
-            conn.execute("DROP TABLE project_prompts")
-            conn.execute(
-                "CREATE TABLE project_prompts ("
-                "project_id TEXT NOT NULL, type_key TEXT NOT NULL DEFAULT '', "
-                "content TEXT DEFAULT '', updated_at TEXT DEFAULT '', "
-                "PRIMARY KEY (project_id, type_key))"
-            )
+            # 模拟旧库：没有内置提示词，旧「按类型模板」里存着需求内容
+            conn.execute("DELETE FROM prompt_templates")
             conn.execute(
                 "INSERT INTO project_prompts (project_id, type_key, content, updated_at) "
-                "VALUES (?, '', '旧复合', 't')",
+                "VALUES (?, 'requirement', '旧需求模板 {{ref}}', 't')",
                 (project.id,),
             )
             conn.commit()
@@ -1744,9 +1712,35 @@ class ProjectPromptTestCase(unittest.TestCase):
             conn.close()
         reopened = Store(db_path)
         self.addCleanup(reopened.close)
-        data = reopened.get_project_prompt(project.id, "")
-        self.assertEqual(data["content"], "旧复合")
-        self.assertEqual(data["variables"], {})
+        names = {t["name"]: t["content"] for t in reopened.list_prompt_templates(project.id)}
+        self.assertEqual(names.get("需求默认"), "旧需求模板 {{ref}}")
+
+    def test_migrates_old_variables_json_to_rows(self):
+        db_path = Path(self._tmp.name) / "migv.db"
+        first = Store(db_path)
+        project = first.create_project("旧变量")
+        first.close()
+        conn = sqlite3.connect(str(db_path))
+        try:
+            conn.execute("PRAGMA foreign_keys = OFF")
+            conn.execute("DROP TABLE project_prompt_variables")
+            conn.execute(
+                "CREATE TABLE project_prompt_variables ("
+                "project_id TEXT PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE, "
+                "variables TEXT NOT NULL DEFAULT '{}', updated_at TEXT NOT NULL DEFAULT '')"
+            )
+            conn.execute(
+                "INSERT INTO project_prompt_variables (project_id, variables, updated_at) "
+                "VALUES (?, ?, 't')",
+                (project.id, json.dumps({"greeting": "你好"})),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+        reopened = Store(db_path)
+        self.addCleanup(reopened.close)
+        rows = reopened.list_project_variables(project.id)
+        self.assertEqual(rows, [{"key": "greeting", "value": "你好", "remark": ""}])
 
 
 if __name__ == "__main__":

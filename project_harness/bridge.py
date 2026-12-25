@@ -27,7 +27,7 @@ import uuid
 from dataclasses import asdict
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Callable, Dict, Optional
+from typing import Any, Callable, Dict, List, Optional
 from urllib.parse import urlparse
 
 from . import __version__, aicoder, codetests, environment, export, secrets, terminal, todoist, zentao
@@ -468,103 +468,84 @@ class Api:
         project, item = self._pair(item_id)
         return {"ref": item.ref, "content": export.item_prompt(project, item)}
 
-    # ── 项目级提示词模板（通用 + 按工单类型，{{变量}} 渲染） ──
+    # ── 项目级 AI 提示词池（{{变量}} 渲染） ─────────────────
 
-    def _resolve_project_prompt(self, project_id: str, type_key: str) -> tuple:
-        """按 类型模板 → 通用模板 → 内置默认 解析出 内容 / 来源。"""
-        if type_key:
-            data = self._store.get_project_prompt(project_id, type_key)
-            if (data.get("content") or "").strip():
-                return data["content"], data.get("source", "none")
-        general = self._store.get_project_prompt(project_id, "")
-        if (general.get("content") or "").strip():
-            return general["content"], general.get("source", "none")
+    def _resolve_item_prompt(self, project_id: str, item) -> tuple:
+        """工单最终生效的提示词：选用的模板优先，否则按工单类型回退内置默认，再否则第一条。"""
+        template_id = (getattr(item, "prompt_template_id", "") or "").strip()
+        if template_id:
+            template = self._store.get_prompt_template(template_id)
+            if template is not None and template["project_id"] == project_id:
+                return template["content"], "template"
+        templates = self._store.list_prompt_templates(project_id)
+        want = {"requirement": "需求默认", "bug": "缺陷默认"}.get(getattr(item, "type", ""))
+        if want:
+            for template in templates:
+                if template["name"] == want:
+                    return template["content"], "builtin"
+        if templates:
+            return templates[0]["content"], "builtin"
         return export.DEFAULT_PROMPT_TEMPLATE, "default"
 
-    def _prompt_payload(self, project_id: str, type_key: str) -> Dict[str, Any]:
-        """组装「提示词配置」要用的数据：当前范围的内容、来源、是否已单独覆盖，以及项目级自定义变量。"""
-        type_key = type_key or ""
-        own = self._store.get_project_prompt(project_id, type_key)
-        own_content = (own.get("content") or "").strip()
-        inherit_from = ""
-        if own_content:
-            content = own["content"]
-            source = own.get("source", "none")
-            override = True
-        elif type_key:
-            content, general_source = self._resolve_project_prompt(project_id, "")
-            source = "inherit"
-            override = False
-            inherit_from = "general" if general_source != "default" else "default"
-        else:
-            content = export.DEFAULT_PROMPT_TEMPLATE
-            source = "default"
-            override = False
+    @_endpoint()
+    def list_prompt_templates(self, project_id: str) -> Dict[str, Any]:
+        """项目下所有 AI 提示词（内置默认 + 自定义）+ 落盘目录信息 + 可用的内置变量。"""
+        project = self._store.get_project(project_id)
         return {
-            "scope": type_key,
-            "content": content,
-            "source": source,
-            "override": override,
-            "inherit_from": inherit_from,
-            "has_path": bool(own.get("has_path")),
-            "file_path": own.get("file_path", ""),
-            "prompt_path": own.get("prompt_path", ""),
-            "paths": own.get("paths", []),
-            "custom_variables": self._store.get_project_variables(project_id),
-            "default_template": export.DEFAULT_PROMPT_TEMPLATE,
+            "templates": self._store.list_prompt_templates(project_id),
+            "prompt_path": getattr(project, "prompt_path", "") or "",
+            "paths": list(project.paths),
+            "has_path": bool((project.path or "").strip() or (getattr(project, "prompt_path", "") or "").strip()),
             "variables": [{"name": name, "hint": hint} for name, hint in export.PROMPT_VARIABLES],
-            "file_written": bool(own.get("file_written")),
-            "file_error": own.get("file_error", ""),
         }
 
     @_endpoint()
-    def get_project_prompt(self, project_id: str, type_key: str = "") -> Dict[str, Any]:
-        """某个范围（type_key 空＝通用）当前生效的模板：按 类型→通用→默认 解析。"""
-        return self._prompt_payload(project_id, type_key)
+    def save_prompt_template(
+        self, project_id: str, template_id: str = "", name: str = "", content: str = "",
+    ) -> Dict[str, Any]:
+        """新建或更新一条 AI 提示词；名称在项目内唯一，内置提示词不可删但内容可改。"""
+        template = self._store.save_prompt_template(project_id, template_id, name, content)
+        return {"template": template}
 
     @_endpoint()
-    def save_project_prompt(
-        self, project_id: str, content: str = "", type_key: str = "",
-        custom_variables: Optional[Dict[str, str]] = None,
-    ) -> Dict[str, Any]:
-        """保存某个范围的模板正文；空内容＝清除这一份（该类型回退通用）。有本地路径时同步落文件。
+    def delete_prompt_template(self, template_id: str) -> Dict[str, Any]:
+        """删掉一条自定义提示词；内置提示词不允许删除。引用它的工单回退到按类型默认。"""
+        self._store.delete_prompt_template(template_id)
+        return {}
 
-        自定义变量是项目级一份、界面里单独保存（save_project_variables）；custom_variables 只在旧调用传入时才写。
-        """
-        if not isinstance(content, str):
-            raise ValidationError("提示词模板必须是文本", field="content")
-        if custom_variables is not None and not isinstance(custom_variables, dict):
-            raise ValidationError("自定义变量必须是一组名称和值", field="custom_variables")
-        self._store.save_project_prompt(project_id, content, type_key, custom_variables)
-        return self._prompt_payload(project_id, type_key)
+    @_endpoint()
+    def set_item_prompt_template(self, item_id: str, template_id: str = "") -> Dict[str, Any]:
+        """设置工单选用的提示词；空即恢复按类型默认。"""
+        self._store.set_item_prompt_template(item_id, template_id)
+        return {}
 
     @_endpoint(validation_field="path")
     def save_project_prompt_path(self, project_id: str, path: str = "") -> Dict[str, Any]:
-        """选择提示词模板落盘用哪个项目文件夹（多文件夹时）；空串回到默认（第一个）。"""
+        """选择提示词落盘用哪个项目文件夹（多文件夹时）；空串回到默认（第一个）。"""
         value = self._store.set_project_prompt_path(project_id, path)
         return {"prompt_path": value, "paths": self._store.list_project_paths(project_id)}
 
     @_endpoint()
     def get_project_variables(self, project_id: str) -> Dict[str, Any]:
-        """读取项目级自定义变量：整个项目共用一套，所有模板渲染时都合并这份。"""
-        return {"custom_variables": self._store.get_project_variables(project_id)}
+        """读取项目级自定义变量（行式，含备注）：整个项目共用一套，所有提示词都能用。"""
+        return {"variables": self._store.list_project_variables(project_id)}
 
     @_endpoint()
     def save_project_variables(
-        self, project_id: str, custom_variables: Optional[Dict[str, str]] = None,
+        self, project_id: str, variables: Optional[List[Dict[str, str]]] = None,
     ) -> Dict[str, Any]:
-        """单独保存项目级自定义变量，不影响任何模板正文。"""
-        if not isinstance(custom_variables, dict):
-            raise ValidationError("自定义变量必须是一组名称和值", field="custom_variables")
-        data = self._store.save_project_variables(project_id, custom_variables)
-        return {"custom_variables": data}
+        """整组保存项目级自定义变量（每个变量含 变量名 / 值 / 备注）。"""
+        if not isinstance(variables, list):
+            raise ValidationError("自定义变量必须是一组 key/value/remark", field="variables")
+        data = self._store.save_project_variables(project_id, variables)
+        return {"variables": data}
 
     @_endpoint()
     def preview_item_prompt(
         self, item_id: str, template: str = "",
         custom_variables: Optional[Dict[str, str]] = None,
     ) -> Dict[str, Any]:
-        """用一条工单渲染模板得到预览；template 为空时按该工单类型解析生效模板。
+        """用一条工单渲染提示词得到预览；template 为空时按该工单解析生效的提示词。
 
         custom_variables 传了就用它（实时预览草稿变量），否则用已保存的项目级变量。
         """
@@ -572,50 +553,12 @@ class Api:
         if isinstance(template, str) and template.strip():
             content = template
         else:
-            # 用已保存的模板：自定义变量取项目级那份，真实生成（vibe 预填）才不会丢变量
             content, _source = self._resolve_item_prompt(project.id, item)
         if isinstance(custom_variables, dict):
             extra = custom_variables
         else:
             extra = self._store.get_project_variables(project.id)
         return {"content": export.render_prompt(content, project, item, extra), "ref": item.ref, "title": item.title}
-
-    def _resolve_item_prompt(self, project_id: str, item) -> tuple:
-        """工单最终生效的模板：选用的命名模板优先，否则按 类型→通用→默认。"""
-        template_id = (getattr(item, "prompt_template_id", "") or "").strip()
-        if template_id:
-            template = self._store.get_prompt_template(template_id)
-            if template is not None and template["project_id"] == project_id:
-                return template["content"], "template"
-        return self._resolve_project_prompt(project_id, item.type)
-
-    @_endpoint()
-    def list_prompt_templates(self, project_id: str) -> Dict[str, Any]:
-        """项目下所有命名提示词模板。"""
-        return {"templates": self._store.list_prompt_templates(project_id)}
-
-    @_endpoint()
-    def save_prompt_template(
-        self, project_id: str, template_id: str = "", name: str = "",
-        content: str = "",
-    ) -> Dict[str, Any]:
-        """新建或更新一套命名模板；名称在项目内唯一。自定义变量是项目级一份，不在这里存。"""
-        template = self._store.save_prompt_template(
-            project_id, template_id, name, content
-        )
-        return {"template": template}
-
-    @_endpoint()
-    def delete_prompt_template(self, template_id: str) -> Dict[str, Any]:
-        """删掉一套命名模板；引用它的工单回退到自动按类型。"""
-        self._store.delete_prompt_template(template_id)
-        return {}
-
-    @_endpoint()
-    def set_item_prompt_template(self, item_id: str, template_id: str = "") -> Dict[str, Any]:
-        """设置工单选用的命名模板；空即恢复自动按类型。"""
-        self._store.set_item_prompt_template(item_id, template_id)
-        return {}
 
     @_endpoint()
     def export_work_item(self, item_id: str) -> Dict[str, Any]:

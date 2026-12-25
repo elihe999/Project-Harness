@@ -28,7 +28,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Dict, Iterable, List, Optional, Tuple
 
-from . import secrets
+from . import export, secrets
 from .models import (
     ACTIVITY_FIELDS,
     BUILTIN_TYPES,
@@ -331,9 +331,7 @@ _SETTINGS_TABLE = """CREATE TABLE IF NOT EXISTS settings (
     value       TEXT NOT NULL
 )"""
 
-# 项目级提示词模板：一个项目一份自定义模板；没有这份时用内置默认。
-# 数据库这份是无本地路径时的兜底；项目有路径时还会同步写到
-# <path>/.pjm-harness/prompt-template/prompt.md，让模板跟着项目目录走。
+# 旧版「通用 + 按类型」模板表：保留 DDL 仅用于旧库迁移时读取旧内容，新逻辑不再读写它。
 _PROJECT_PROMPTS_TABLE = """CREATE TABLE IF NOT EXISTS project_prompts (
     project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
     type_key   TEXT NOT NULL DEFAULT '',
@@ -343,14 +341,18 @@ _PROJECT_PROMPTS_TABLE = """CREATE TABLE IF NOT EXISTS project_prompts (
     PRIMARY KEY (project_id, type_key)
 )"""
 
-# 项目下的命名提示词模板：一个项目可以有多套，工单可选用其中一套（work_items.prompt_template_id）。
-# 与“通用 / 按类型模板”并存：工单选用的模板优先，没选才回退类型→通用→默认。
+# 项目提示词池：一个项目一份提示词列表。内置两条（需求默认 / 缺陷默认，builtin=1）不可删，
+# 其余为用户自定义的具名提示词。工单可选用其中一条（work_items.prompt_template_id），
+# 没选时按工单类型回退到对应的内置默认。
+# 数据库这份是无本地路径时的兜底；项目有路径时每条提示词还会同步写到
+# <path>/.pjm-harness/prompt-template/<名称>.md，让提示词跟着项目目录走。
 _PROMPT_TEMPLATES_TABLE = """CREATE TABLE IF NOT EXISTS prompt_templates (
     id         TEXT PRIMARY KEY,
     project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
     name       TEXT NOT NULL,
     content    TEXT NOT NULL DEFAULT '',
-    variables  TEXT NOT NULL DEFAULT '{}',
+    builtin    INTEGER NOT NULL DEFAULT 0,
+    position   INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL DEFAULT '',
     updated_at TEXT NOT NULL DEFAULT '',
     UNIQUE (project_id, name)
@@ -360,13 +362,29 @@ _PROMPT_TEMPLATES_INDEX = (
     "CREATE INDEX IF NOT EXISTS idx_prompt_templates_project ON prompt_templates(project_id)",
 )
 
-# 项目级自定义变量：整个项目共用一套，所有模板（通用 / 按类型 / 命名模板）渲染时都合并这一份。
-# 独立成表后可以单独编辑保存，不与任何模板正文一起提交；按项目隔离。
+# 项目级自定义变量：整个项目共用一套，所有提示词渲染时都合并这一份。
+# 行式存储：一个变量一行，含 变量名 / 值 / 备注；所有提示词都能看到并复用。
 _PROJECT_PROMPT_VARIABLES_TABLE = """CREATE TABLE IF NOT EXISTS project_prompt_variables (
-    project_id TEXT PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE,
-    variables  TEXT NOT NULL DEFAULT '{}',
-    updated_at TEXT NOT NULL DEFAULT ''
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    var_key    TEXT NOT NULL,
+    var_value  TEXT NOT NULL DEFAULT '',
+    remark     TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (project_id, var_key)
 )"""
+
+# 新建项目时自动灌入的两条内置提示词：(显示名, 默认正文, 对应的工单类型 key)。
+# 类型 key 只用于「工单没显式选用时按类型回退」，不是强绑定。
+_BUILTIN_PROMPT_TEMPLATES = (
+    ("需求默认", export.DEFAULT_REQUIREMENT_PROMPT, "requirement"),
+    ("缺陷默认", export.DEFAULT_BUG_PROMPT, "bug"),
+)
+
+
+def _safe_prompt_filename(name: str) -> str:
+    """把提示词名转成安全的文件名（保留中英文数字，其余字符与空白换成下划线）。"""
+    base = re.sub(r'[\\/:*?"<>|\s]+', "_", (name or "").strip()).strip("._")
+    return (base[:80] or "prompt")
 
 _SCHEMA = "\n".join(
     f"{statement};" for statement in (
@@ -1105,6 +1123,7 @@ class Store:
             self._migrate_work_item_softdelete()
             self._migrate_iteration_description()
             self._migrate_project_prompts()
+            self._migrate_prompt_templates_builtin()
             self._migrate_project_variables()
             self._migrate_work_item_prompt_template()
             self._migrate_project_prompt_path()
@@ -1112,6 +1131,7 @@ class Store:
             self._migrate_requirements()
             self._seed_project_statuses()
             self._seed_project_paths()
+            self._seed_prompt_templates()
         except BaseException:
             self._conn.close()  # 打开或升级失败时不留下占着数据库文件的连接
             raise
@@ -1163,6 +1183,7 @@ class Store:
         except sqlite3.IntegrityError as exc:
             raise DuplicateNameError(f"项目名称已存在：{fields['name']}") from exc
         self._seed_statuses_for(project_id)
+        self._seed_prompt_templates_for(project_id)
         if paths_norm:
             self._write_project_paths(project_id, paths_norm, touch=False)
         return self.get_project(project_id)
@@ -1301,17 +1322,17 @@ class Store:
 
     # ── 项目级提示词模板（通用 + 按工单类型） ─────────────────
 
-    def _project_prompt_file(self, project: Project, type_key: str, path: str = "") -> Optional[Path]:
-        """项目目录下某个模板文件的预期路径；项目没设路径时返回 None。
+    def _prompt_template_file(self, project: Project, name: str, path: str = "") -> Optional[Path]:
+        """项目目录下某条提示词落盘文件的预期路径；项目没设路径时返回 None。
 
-        通用模板（type_key 为空）用 prompt.md，各类型各用一个 <type_key>.md。
-        path 非空时用它（多文件夹时用户在提示词配置里选定的落盘目录），否则用项目默认路径。
+        每条提示词一个文件：<path>/.pjm-harness/prompt-template/<安全名称>.md。
+        path 非空时用它（多文件夹时用户选定的落盘目录），否则用项目默认/prompt_path。
         """
         root = (path or "").strip() or self._project_prompt_root(project)
         if not root:
             return None
-        name = f"{type_key}.md" if type_key else "prompt.md"
-        return Path(root).expanduser() / ".pjm-harness" / "prompt-template" / name
+        filename = f"{_safe_prompt_filename(name)}.md"
+        return Path(root).expanduser() / ".pjm-harness" / "prompt-template" / filename
 
     def _project_prompt_root(self, project: Project) -> str:
         """提示词模板落盘用的默认目录：优先 prompt_path，否则项目默认 path。"""
@@ -1325,16 +1346,9 @@ class Store:
         root = (path or "").strip() or self._project_prompt_root(project)
         return bool(root) and Path(root).expanduser().is_dir()
 
-    def _read_prompt_row(self, project_id: str, type_key: str):
-        return self._conn.execute(
-            "SELECT content, variables, updated_at FROM project_prompts "
-            "WHERE project_id = ? AND type_key = ?",
-            (project_id, type_key),
-        ).fetchone()
-
     @staticmethod
     def _parse_prompt_vars(text) -> Dict[str, str]:
-        """模板的自定义变量存在一列 JSON 里；解析失败当作没有。"""
+        """旧版本的变量存在一列 JSON 里；仅供迁移使用，解析失败当作没有。"""
         try:
             data = json.loads(text or "{}")
         except (ValueError, TypeError):
@@ -1343,113 +1357,75 @@ class Store:
             return {}
         return {str(key): ("" if value is None else str(value)) for key, value in data.items()}
 
-    @_synchronized
-    def get_project_prompt(self, project_id: str, type_key: str = "", path: str = "") -> Dict[str, object]:
-        """读一个项目某个范围的模板（type_key 空＝通用）：目录文件优先，其次数据库；都没有时 content 为空。
+    # ── 项目级自定义变量（行式：每个变量一行，含备注） ─────────
 
-        返回里带 source（file / db / none）、file_path、has_path，以及项目级自定义变量 variables
-        （variables 是项目级一份，见 get_project_variables；这里顺带返回便于调用方一次拿全）。
-        path 非空时用它作为模板目录（多文件夹时用户选定），否则用项目默认/prompt_path。
-        """
-        project = self.get_project(project_id)
-        type_key = type_key or ""
-        file_path = self._project_prompt_file(project, type_key, path)
-        has_path = self._project_has_dir(project, path)
-        row = self._read_prompt_row(project_id, type_key)
-        base = {"type_key": type_key, "has_path": has_path,
-                "file_path": str(file_path) if file_path else "",
-                "prompt_path": getattr(project, "prompt_path", "") or "",
-                "paths": list(project.paths),
-                "variables": self.get_project_variables(project_id)}
-        if file_path is not None:
-            try:
-                content = file_path.read_text(encoding="utf-8")
-            except OSError:
-                content = None
-            if content is not None and content.strip():
-                return {**base, "content": content, "source": "file", "updated_at": ""}
-        if row is not None and (row["content"] or "").strip():
-            return {**base, "content": row["content"], "source": "db", "updated_at": row["updated_at"]}
-        return {**base, "content": "", "source": "none", "updated_at": ""}
+    @_synchronized
+    def list_project_variables(self, project_id: str) -> List[Dict[str, str]]:
+        """项目级自定义变量（含备注），按录入顺序返回。"""
+        self.get_project(project_id)
+        rows = self._conn.execute(
+            "SELECT var_key, var_value, remark FROM project_prompt_variables "
+            "WHERE project_id = ? ORDER BY rowid",
+            (project_id,),
+        ).fetchall()
+        return [
+            {"key": row["var_key"], "value": row["var_value"], "remark": row["remark"]}
+            for row in rows
+        ]
 
     @_synchronized
     def get_project_variables(self, project_id: str) -> Dict[str, str]:
-        """项目级自定义变量（整个项目共用一套）：按项目隔离，只存数据库。"""
+        """渲染用的变量映射（变量名 → 值）；备注不参与渲染。"""
         self.get_project(project_id)
-        row = self._conn.execute(
-            "SELECT variables FROM project_prompt_variables WHERE project_id = ?", (project_id,)
-        ).fetchone()
-        return self._parse_prompt_vars(row["variables"]) if row is not None else {}
+        rows = self._conn.execute(
+            "SELECT var_key, var_value FROM project_prompt_variables WHERE project_id = ?",
+            (project_id,),
+        ).fetchall()
+        return {row["var_key"]: row["var_value"] for row in rows}
 
     @_synchronized
     def save_project_variables(
-        self, project_id: str, variables: Optional[Dict[str, str]] = None
-    ) -> Dict[str, str]:
-        """单独保存项目级自定义变量；不影响任何模板正文，也不写文件。"""
-        self.get_project(project_id)
-        data = {str(key): ("" if value is None else str(value)) for key, value in (variables or {}).items()}
-        self._conn.execute(
-            "INSERT INTO project_prompt_variables (project_id, variables, updated_at) VALUES (?, ?, ?) "
-            "ON CONFLICT(project_id) DO UPDATE SET variables = excluded.variables, "
-            "updated_at = excluded.updated_at",
-            (project_id, json.dumps(data, ensure_ascii=False), _now()),
-        )
-        return data
+        self, project_id: str, variables: Optional[object] = None
+    ) -> List[Dict[str, str]]:
+        """整组保存项目级变量；接受 [{key,value,remark}] 或旧的 {key: value} 字典。
 
-    @_synchronized
-    def save_project_prompt(
-        self, project_id: str, content: str, type_key: str = "",
-        variables: Optional[Dict[str, str]] = None, path: str = "",
-    ) -> Dict[str, object]:
-        """保存一个项目某个范围的模板正文（type_key 空＝通用）；空内容＝清除这一份（删库行、删文件）。
-
-        正文之外，项目有有效路径时再同步写到
-        <path>/.pjm-harness/prompt-template/{<type_key>.md | prompt.md}，让模板随项目目录走。
-        path 非空时用它作为落盘目录（多文件夹时用户选定），否则用默认/prompt_path。
-        variables 传入时才写项目级自定义变量（兼容旧调用；界面里变量已单独保存，不随正文提交）。
-        文件写失败不影响数据库那份，通过返回值的 file_error 告知调用方。
+        变量名在项目内唯一；同名以第一次出现为准；空变量名忽略。返回保存后的行式列表。
         """
-        project = self.get_project(project_id)
-        type_key = type_key or ""
-        text = content if isinstance(content, str) else ""
+        self.get_project(project_id)
+        rows: List[Dict[str, str]] = []
+        if isinstance(variables, dict):
+            for key, value in variables.items():
+                rows.append({"key": str(key), "value": "" if value is None else str(value), "remark": ""})
+        elif isinstance(variables, list):
+            for entry in variables:
+                if not isinstance(entry, dict):
+                    continue
+                key = str(entry.get("key") or "").strip()
+                if not key:
+                    continue
+                value = entry.get("value")
+                remark = entry.get("remark")
+                rows.append({
+                    "key": key,
+                    "value": "" if value is None else str(value),
+                    "remark": "" if remark is None else str(remark),
+                })
+        seen = set()
+        unique: List[Dict[str, str]] = []
+        for row in rows:
+            if row["key"] in seen:
+                continue
+            seen.add(row["key"])
+            unique.append(row)
         now = _now()
-        if text.strip():
+        self._conn.execute("DELETE FROM project_prompt_variables WHERE project_id = ?", (project_id,))
+        for row in unique:
             self._conn.execute(
-                "INSERT INTO project_prompts (project_id, type_key, content, updated_at) "
-                "VALUES (?, ?, ?, ?) "
-                "ON CONFLICT(project_id, type_key) DO UPDATE SET content = excluded.content, "
-                "updated_at = excluded.updated_at",
-                (project_id, type_key, text, now),
+                "INSERT INTO project_prompt_variables "
+                "(project_id, var_key, var_value, remark, updated_at) VALUES (?, ?, ?, ?, ?)",
+                (project_id, row["key"], row["value"], row["remark"], now),
             )
-        else:
-            self._conn.execute(
-                "DELETE FROM project_prompts WHERE project_id = ? AND type_key = ?",
-                (project_id, type_key),
-            )
-
-        if variables is not None:
-            self.save_project_variables(project_id, variables)
-
-        file_written = False
-        file_error = ""
-        file_path = self._project_prompt_file(project, type_key, path)
-        if file_path is not None and self._project_has_dir(project, path):
-            try:
-                if text.strip():
-                    file_path.parent.mkdir(parents=True, exist_ok=True)
-                    file_path.write_text(text, encoding="utf-8")
-                    file_written = True
-                else:
-                    try:
-                        file_path.unlink()
-                    except FileNotFoundError:
-                        pass
-            except OSError as exc:
-                file_error = f"模板文件没有写入：{exc}"
-        data = self.get_project_prompt(project_id, type_key, path)
-        data["file_written"] = file_written
-        data["file_error"] = file_error
-        return data
+        return self.list_project_variables(project_id)
 
     def _migrate_project_prompts(self) -> None:
         """升级提示词模板表：阶段一单模板表 → 复合主键；阶段二表 → 补 variables 列。"""
@@ -1472,44 +1448,53 @@ class Store:
             )
 
     def _migrate_project_variables(self) -> None:
-        """把旧版按范围存放的自定义变量合并进「项目级一套」的新表（project_prompt_variables）。
+        """把旧版 JSON 形式的项目变量迁成行式表（每个变量一行，备注先留空）。
 
-        旧版把 variables 存在 project_prompts / prompt_templates 的行里；改成项目级共享后，
-        首次升级时按 通用 → 类型 → 命名模板 的顺序合并（同名先到先得）。某项目在新表已有记录就跳过，
-        这样用户后续在项目级里删改变量不会被旧列“复活”。
+        旧变量可能分散存在 project_prompt_variables(JSON) / project_prompts / prompt_templates 的行里，
+        首次升级时按 通用 → 类型 → 提示词 的顺序合并（同名先到先得），再重建为行式表。
         """
+        columns = {row["name"] for row in self._conn.execute("PRAGMA table_info(project_prompt_variables)")}
+        if not columns:
+            return
+        if "var_key" in columns and "variables" not in columns:
+            return  # 已经是行式表
+        merged: Dict[str, Dict[str, str]] = {}
+        if "variables" in columns:
+            for row in self._conn.execute(
+                "SELECT project_id, variables FROM project_prompt_variables"
+            ).fetchall():
+                bucket = merged.setdefault(row["project_id"], {})
+                for key, value in self._parse_prompt_vars(row["variables"]).items():
+                    bucket.setdefault(key, value)
         prompt_cols = {row["name"] for row in self._conn.execute("PRAGMA table_info(project_prompts)")}
+        if "variables" in prompt_cols:
+            for row in self._conn.execute(
+                "SELECT project_id, variables FROM project_prompts "
+                "ORDER BY (type_key = '') DESC, type_key"
+            ).fetchall():
+                bucket = merged.setdefault(row["project_id"], {})
+                for key, value in self._parse_prompt_vars(row["variables"]).items():
+                    bucket.setdefault(key, value)
         tpl_cols = {row["name"] for row in self._conn.execute("PRAGMA table_info(prompt_templates)")}
-        projects = [row["id"] for row in self._conn.execute("SELECT id FROM projects")]
-        for project_id in projects:
-            if self._conn.execute(
-                "SELECT 1 FROM project_prompt_variables WHERE project_id = ?", (project_id,)
-            ).fetchone() is not None:
-                continue
-            merged: Dict[str, str] = {}
-            if "variables" in prompt_cols:
-                rows = self._conn.execute(
-                    "SELECT variables FROM project_prompts WHERE project_id = ? "
-                    "ORDER BY (type_key = '') DESC, type_key",
-                    (project_id,),
-                ).fetchall()
-                for row in rows:
-                    for key, value in self._parse_prompt_vars(row["variables"]).items():
-                        merged.setdefault(key, value)
-            if "variables" in tpl_cols:
-                rows = self._conn.execute(
-                    "SELECT variables FROM prompt_templates WHERE project_id = ? ORDER BY name",
-                    (project_id,),
-                ).fetchall()
-                for row in rows:
-                    for key, value in self._parse_prompt_vars(row["variables"]).items():
-                        merged.setdefault(key, value)
-            if merged:
+        if "variables" in tpl_cols:
+            for row in self._conn.execute(
+                "SELECT project_id, variables FROM prompt_templates ORDER BY name"
+            ).fetchall():
+                bucket = merged.setdefault(row["project_id"], {})
+                for key, value in self._parse_prompt_vars(row["variables"]).items():
+                    bucket.setdefault(key, value)
+        # 重建为行式表
+        self._conn.execute("ALTER TABLE project_prompt_variables RENAME TO project_prompt_variables_legacy")
+        self._conn.execute(_PROJECT_PROMPT_VARIABLES_TABLE)
+        now = _now()
+        for project_id, variables in merged.items():
+            for key, value in variables.items():
                 self._conn.execute(
-                    "INSERT INTO project_prompt_variables (project_id, variables, updated_at) "
-                    "VALUES (?, ?, ?)",
-                    (project_id, json.dumps(merged, ensure_ascii=False), _now()),
+                    "INSERT INTO project_prompt_variables "
+                    "(project_id, var_key, var_value, remark, updated_at) VALUES (?, ?, ?, '', ?)",
+                    (project_id, key, value, now),
                 )
+        self._conn.execute("DROP TABLE project_prompt_variables_legacy")
 
     def _migrate_work_item_prompt_template(self) -> None:
         """给旧库补上 work_items.prompt_template_id（工单选用的命名模板）；已有列就跳过。"""
@@ -1519,7 +1504,7 @@ class Store:
                 "ALTER TABLE work_items ADD COLUMN prompt_template_id TEXT NOT NULL DEFAULT ''"
             )
 
-    # ── 项目下的命名提示词模板 ──────────────────────────────
+    # ── 项目提示词池 ────────────────────────────────────────
 
     @staticmethod
     def _prompt_template_json(row) -> Dict[str, object]:
@@ -1528,50 +1513,83 @@ class Store:
             "project_id": row["project_id"],
             "name": row["name"],
             "content": row["content"],
-
+            "builtin": bool(row["builtin"]),
+            "position": row["position"],
             "created_at": row["created_at"],
             "updated_at": row["updated_at"],
         }
 
+    def _prompt_template_payload(self, project: Project, row) -> Dict[str, object]:
+        """在库内容之上叠加文件优先：项目目录里有同名文件且非空时用文件内容。"""
+        data = self._prompt_template_json(row)
+        data["source"] = "db" if (row["content"] or "").strip() else "none"
+        data["file_path"] = ""
+        if self._project_has_dir(project):
+            file_path = self._prompt_template_file(project, row["name"])
+            data["file_path"] = str(file_path) if file_path else ""
+            if file_path is not None:
+                try:
+                    text = file_path.read_text(encoding="utf-8")
+                except OSError:
+                    text = None
+                if text is not None and text.strip():
+                    data["content"] = text
+                    data["source"] = "file"
+        return data
+
     @_synchronized
     def list_prompt_templates(self, project_id: str) -> List[Dict[str, object]]:
+        """项目提示词池：内置在前、按 position 排序；逐条叠加文件优先。"""
+        project = self.get_project(project_id)
         rows = self._conn.execute(
-            "SELECT * FROM prompt_templates WHERE project_id = ? ORDER BY name", (project_id,)
+            "SELECT * FROM prompt_templates WHERE project_id = ? "
+            "ORDER BY builtin DESC, position, rowid",
+            (project_id,),
         ).fetchall()
-        return [self._prompt_template_json(row) for row in rows]
+        return [self._prompt_template_payload(project, row) for row in rows]
 
     @_synchronized
     def get_prompt_template(self, template_id: str) -> Optional[Dict[str, object]]:
         row = self._conn.execute(
             "SELECT * FROM prompt_templates WHERE id = ?", (template_id,)
         ).fetchone()
-        return self._prompt_template_json(row) if row is not None else None
+        if row is None:
+            return None
+        project = self.get_project(row["project_id"])
+        return self._prompt_template_payload(project, row)
 
     @_synchronized
     def save_prompt_template(
         self, project_id: str, template_id: str, name: str, content: str,
     ) -> Dict[str, object]:
-        """新建或更新一套命名模板；名称在项目内唯一。自定义变量是项目级一份，不在这里存。"""
-        if not self._exists("projects", project_id):
-            raise NotFoundError("项目不存在或已被删除")
+        """新建或更新一条提示词；名称在项目内唯一。内置提示词不可改名、不可删，但内容可改。
+
+        项目有有效路径时同步写入 <path>/.pjm-harness/prompt-template/<名称>.md；
+        文件写失败不影响数据库那份，通过 file_error 告知调用方。
+        """
+        project = self.get_project(project_id)
         clean_name = _clean(name)
         if not clean_name:
-            raise ValidationError("模板名称不能为空", field="name")
+            raise ValidationError("提示词名称不能为空", field="name")
         if len(clean_name) > 100:
-            raise ValidationError("模板名称最多 100 字", field="name")
+            raise ValidationError("提示词名称最多 100 字", field="name")
         text = content if isinstance(content, str) else ""
         now = _now()
         template_id = _clean(template_id)
+        old_name = ""
         if template_id:
             current = self.get_prompt_template(template_id)
             if current is None or current["project_id"] != project_id:
-                raise NotFoundError("模板不存在或已被删除")
+                raise NotFoundError("提示词不存在或已被删除")
+            old_name = current["name"]
+            if current["builtin"]:
+                clean_name = current["name"]  # 内置提示词名称固定，保证按类型回退仍能命中
             clash = self._conn.execute(
                 "SELECT 1 FROM prompt_templates WHERE project_id = ? AND name = ? AND id != ?",
                 (project_id, clean_name, template_id),
             ).fetchone()
             if clash is not None:
-                raise DuplicateNameError("已经有同名的模板了", field="name")
+                raise DuplicateNameError("已经有同名的提示词了", field="name")
             self._conn.execute(
                 "UPDATE prompt_templates SET name = ?, content = ?, updated_at = ? WHERE id = ?",
                 (clean_name, text, now, template_id),
@@ -1582,38 +1600,152 @@ class Store:
                 (project_id, clean_name),
             ).fetchone()
             if clash is not None:
-                raise DuplicateNameError("已经有同名的模板了", field="name")
+                raise DuplicateNameError("已经有同名的提示词了", field="name")
             template_id = uuid.uuid4().hex
+            position = self._conn.execute(
+                "SELECT COALESCE(MAX(position), -1) + 1 FROM prompt_templates WHERE project_id = ?",
+                (project_id,),
+            ).fetchone()[0]
             self._conn.execute(
                 "INSERT INTO prompt_templates "
-                "(id, project_id, name, content, created_at, updated_at) "
-                "VALUES (?, ?, ?, ?, ?, ?)",
-                (template_id, project_id, clean_name, text, now, now),
+                "(id, project_id, name, content, builtin, position, created_at, updated_at) "
+                "VALUES (?, ?, ?, ?, 0, ?, ?, ?)",
+                (template_id, project_id, clean_name, text, position, now, now),
             )
-        return self.get_prompt_template(template_id)
+
+        file_written = False
+        file_error = ""
+        if self._project_has_dir(project):
+            if old_name and old_name != clean_name:
+                old_file = self._prompt_template_file(project, old_name)
+                if old_file is not None:
+                    try:
+                        old_file.unlink()
+                    except OSError:
+                        pass
+            file_path = self._prompt_template_file(project, clean_name)
+            if file_path is not None:
+                try:
+                    if text.strip():
+                        file_path.parent.mkdir(parents=True, exist_ok=True)
+                        file_path.write_text(text, encoding="utf-8")
+                        file_written = True
+                    else:
+                        try:
+                            file_path.unlink()
+                        except FileNotFoundError:
+                            pass
+                except OSError as exc:
+                    file_error = f"提示词文件没有写入：{exc}"
+
+        data = self.get_prompt_template(template_id)
+        data["file_written"] = file_written
+        data["file_error"] = file_error
+        return data
 
     @_synchronized
     def delete_prompt_template(self, template_id: str) -> None:
-        """删掉一套命名模板；引用它的工单回退到“自动按类型”。"""
-        self._delete("prompt_templates", template_id, "提示词模板")
+        """删掉一条自定义提示词；内置提示词不能删。引用它的工单回退到按类型默认。"""
+        row = self._conn.execute(
+            "SELECT * FROM prompt_templates WHERE id = ?", (template_id,)
+        ).fetchone()
+        if row is None:
+            raise NotFoundError("提示词不存在或已被删除")
+        if row["builtin"]:
+            raise ValidationError("内置提示词不能删除", field="id")
+        project = self.get_project(row["project_id"])
+        self._conn.execute("DELETE FROM prompt_templates WHERE id = ?", (template_id,))
         self._conn.execute(
             "UPDATE work_items SET prompt_template_id = '' WHERE prompt_template_id = ?",
             (template_id,),
         )
+        if self._project_has_dir(project):
+            file_path = self._prompt_template_file(project, row["name"])
+            if file_path is not None:
+                try:
+                    file_path.unlink()
+                except FileNotFoundError:
+                    pass
 
     @_synchronized
     def set_item_prompt_template(self, item_id: str, template_id: str) -> None:
-        """设置某条工单选用的命名模板；空即恢复“自动按类型”。"""
+        """设置某条工单选用的提示词；空即恢复“按类型默认”。"""
         item = self.get_work_item(item_id)
         template_id = _clean(template_id)
         if template_id:
             template = self.get_prompt_template(template_id)
             if template is None or template["project_id"] != item.project_id:
-                raise NotFoundError("模板不存在或不属于这个项目")
+                raise NotFoundError("提示词不存在或不属于这个项目")
         self._conn.execute(
             "UPDATE work_items SET prompt_template_id = ?, updated_at = ? WHERE id = ?",
             (template_id, _now(), item_id),
         )
+
+    # ── 提示词灌种与迁移 ────────────────────────────────────
+
+    def _seed_prompt_templates_for(self, project_id: str, overrides: Optional[Dict[str, str]] = None) -> None:
+        """给一个项目灌入两条内置提示词（需求默认 / 缺陷默认）；已存在同名则跳过。
+
+        overrides 用于旧库迁移：把旧「按类型模板」的内容用作对应内置默认的初始正文。
+        """
+        overrides = overrides or {}
+        now = _now()
+        existing = {
+            row["name"]
+            for row in self._conn.execute(
+                "SELECT name FROM prompt_templates WHERE project_id = ?", (project_id,)
+            ).fetchall()
+        }
+        position = 0
+        for name, default_content, type_key in _BUILTIN_PROMPT_TEMPLATES:
+            if name not in existing:
+                content = overrides.get(type_key, default_content)
+                self._conn.execute(
+                    "INSERT INTO prompt_templates "
+                    "(id, project_id, name, content, builtin, position, created_at, updated_at) "
+                    "VALUES (?, ?, ?, ?, 1, ?, ?, ?)",
+                    (uuid.uuid4().hex, project_id, name, content, position, now, now),
+                )
+                existing.add(name)
+            position += 1
+        general = overrides.get("", "")
+        if general and "通用默认" not in existing:
+            self._conn.execute(
+                "INSERT INTO prompt_templates "
+                "(id, project_id, name, content, builtin, position, created_at, updated_at) "
+                "VALUES (?, ?, ?, ?, 0, ?, ?, ?)",
+                (uuid.uuid4().hex, project_id, "通用默认", general, position, now, now),
+            )
+
+    def _seed_prompt_templates(self) -> None:
+        """给存量项目补内置提示词；旧「按类型模板」的内容用作对应内置默认的初始正文。"""
+        projects = [row["id"] for row in self._conn.execute("SELECT id FROM projects").fetchall()]
+        prompt_cols = {row["name"] for row in self._conn.execute("PRAGMA table_info(project_prompts)")}
+        for project_id in projects:
+            overrides: Dict[str, str] = {}
+            if "content" in prompt_cols:
+                for row in self._conn.execute(
+                    "SELECT type_key, content FROM project_prompts WHERE project_id = ?",
+                    (project_id,),
+                ).fetchall():
+                    if (row["content"] or "").strip():
+                        overrides[row["type_key"]] = row["content"]
+            self._seed_prompt_templates_for(project_id, overrides)
+
+    def _migrate_prompt_templates_builtin(self) -> None:
+        """给旧库的 prompt_templates 补上 builtin / position 列。"""
+        columns = {row["name"] for row in self._conn.execute("PRAGMA table_info(prompt_templates)")}
+        if not columns:
+            return
+        if "builtin" not in columns:
+            self._conn.execute(
+                "ALTER TABLE prompt_templates ADD COLUMN builtin INTEGER NOT NULL DEFAULT 0"
+            )
+        if "position" not in columns:
+            self._conn.execute(
+                "ALTER TABLE prompt_templates ADD COLUMN position INTEGER NOT NULL DEFAULT 0"
+            )
+
 
     def _migrate_project_archived_at(self) -> None:
         """给旧库补上 projects.archived_at；已有列就跳过。"""

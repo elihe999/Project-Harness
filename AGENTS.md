@@ -19,8 +19,8 @@
 
 **关键设计原则**
 
-- 界面是 `project_harness/web` 下的 HTML / CSS / JS（无框架、无构建），通过 pywebview 装进原生窗口；
-  除了 pywebview 没有其它第三方依赖
+- 界面是 `project_harness/web` 下的 HTML / CSS / JS（无框架、无构建；内嵌终端用本地打包的 `web/vendor/xterm.js`），
+  通过 pywebview 装进原生窗口；除 pywebview（以及内嵌终端可选的 pywinpty）外没有其它第三方依赖
 - 界面不直接碰数据：所有读写经由 `bridge.Api` → `storage.Store`
 - **所有要落盘的东西都在同一个 SQLite 文件里**（项目、工单、工单类型、项目状态配置、界面偏好）。前端不用 `localStorage` /
   `sessionStorage` / cookie；窗口用 pywebview 的隐私模式打开，WebView2 的数据目录只在运行期间存在
@@ -36,7 +36,7 @@
 | 窗口 | pywebview 6.x（Windows 下是 WinForms + WebView2），高分屏缩放由它自己处理 |
 | 前端 | 原生 HTML / CSS / JS；`<dialog>`、容器查询、CSS 自定义属性 |
 | 存储 | `sqlite3`，单文件库，autocommit，线程安全 |
-| 依赖 | 仅 `pywebview`（见 `requirements.txt`） |
+| 依赖 | `pywebview`；内嵌终端可选 `pywinpty`（Windows ConPTY，未装则退回外部终端窗口），见 `requirements.txt` |
 | 测试 | `unittest`（可直接用 pytest 跑） |
 
 ---
@@ -61,6 +61,8 @@ project_harness/
   cli.py                    参数解析、默认数据库位置、main()
   codetests.py              扫项目目录里已有的单元测试（pytest / PHPUnit）、映射回源文件、真跑一遍
   environment.py            本机开发工具监测：Git / npm 是否安装（PATH 查找 + --version），设置页「环境」用
+  aicoder.py                自动 vibe coding：检测本机 AI 开发命令行工具、拼提示词、在项目目录代开终端启动
+  terminal.py               内嵌终端：用 pywinpty 的 Windows ConPTY 起伪终端，后台线程读、bridge 轮询转发
   todoist.py                Todoist REST v2 客户端（标准库 urllib）：projects / create / update /
                             close / reopen，以及 task_payload 这份工单→任务的字段映射
   secrets.py                机密设置项的加解密（AES-256-GCM，密钥文件 / DPAPI 兜底），
@@ -117,7 +119,7 @@ item_types    key(主键), name(唯一), prefix(唯一), detail_title, extra_tit
 work_items    id, project_id(外键, 级联删除), type(→ item_types.key), number, title,
               description, outcome, status, priority, start_at, end_at,
               created_at, updated_at, iteration_id(→ iterations.id, 删迭代置空),
-              parent_id(→ work_items.id, 删父置空)
+              parent_id(→ work_items.id, 删父置空), deleted_at（软删除标记，空＝未删除）
 settings      key(主键), value          界面偏好：theme / last_project / show_archived / density，
                                         以及 todoist_token / todoist_project
 todoist_links item_id(主键, → work_items.id, 级联删除), task_id, synced_at, synced_status
@@ -282,7 +284,7 @@ node <design 插件>/scripts/audit.mjs http://127.0.0.1:8765/ 1440,1180,900 --su
   要求带上每次启动随机生成、只注入到同源 `index.html` 里的 `Harness-Token`。
 - CSP 很严（`default-src 'none'`）：**不能有内联脚本、内联样式、`on*=` 事件处理器**。动态样式只能由脚本设置
   `element.style.x`，不能往 `innerHTML` 里塞 `style="…"` 属性（会被拦掉，而且不报错）。
-- 新增静态文件类型要登记到 `webapp._MIME`。
+- 新增静态文件类型要登记到 `webapp._MIME`。静态文件允许子目录（如 `web/vendor/xterm.js`），但仍禁止越出 `web/`。
 
 **前端**
 

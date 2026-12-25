@@ -73,6 +73,10 @@
     </nav>
 
     <div class="sidebar__heading"><span class="eyebrow">项目</span><span class="sidebar__count" id="project-count">0</span></div>
+    <div class="inline-error" id="projects-error" role="alert" hidden>
+      <span class="inline-error__text" id="projects-error-text"></span>
+      <button type="button" class="button button--tiny button--ghost" id="projects-retry">重试</button>
+    </div>
     <nav class="projects" id="project-list" aria-label="项目列表"></nav>
 
     <div class="sidebar__footer">
@@ -447,6 +451,10 @@
       <div class="content" id="items-content">
         <section class="board" id="item-board" hidden aria-label="工单看板"></section>
         <section class="list" id="item-pane" role="tabpanel" aria-label="工单列表">
+          <div class="inline-error" id="items-error" role="alert" hidden>
+            <span class="inline-error__text" id="items-error-text"></span>
+            <button type="button" class="button button--tiny button--ghost" id="items-retry">重试</button>
+          </div>
           <table class="item-table">
             <thead>
               <tr>
@@ -584,7 +592,7 @@
 
             <footer class="detail__actions">
               <button type="button" class="button button--inverse" id="copy-prompt">
-                <svg class="icon" aria-hidden="true"><use id="copy-icon" href="#i-spark"></use></svg><span id="copy-label">提示词配置</span>
+                <svg class="icon" aria-hidden="true"><use id="copy-icon" href="#i-spark"></use></svg><span id="copy-label">管理 AI 提示词</span>
               </button>
               <button type="button" class="button button--ghost" id="edit-item">编辑</button>
               <button type="button" class="icon-button button--danger-text" id="delete-item" aria-label="删除这条工单">
@@ -1450,39 +1458,41 @@
 <dialog class="dialog dialog--prompt" id="prompt-dialog" aria-labelledby="prompt-dialog-title">
   <form class="dialog__form" id="prompt-form" novalidate>
     <header class="dialog__head">
-      <h2 class="dialog__title" id="prompt-dialog-title">提示词配置</h2>
+      <h2 class="dialog__title" id="prompt-dialog-title">管理 AI 提示词</h2>
       <button type="button" class="icon-button" data-close aria-label="关闭对话框">
         <svg class="icon" aria-hidden="true"><use href="#i-close"></use></svg>
       </button>
     </header>
     <p class="dialog__hint" id="prompt-context"></p>
-    <div class="field">
-      <label class="field__label" for="prompt-scope">作用对象</label>
-      <select class="field__input" id="prompt-scope"></select>
-    </div>
     <div class="field" id="prompt-path-field" hidden>
-      <label class="field__label" for="prompt-path-select">模板文件目录</label>
+      <label class="field__label" for="prompt-path-select">提示词文件目录</label>
       <select class="field__input" id="prompt-path-select"></select>
-      <p class="field__hint">项目有多个文件夹时，选择 .pjm-harness 模板落在哪个目录。</p>
+      <p class="field__hint">项目有多个文件夹时，选择 .pjm-harness 提示词落在哪个目录。</p>
     </div>
     <div class="prompt-config">
-      <div class="prompt-config__edit">
+      <div class="prompt-config__list">
         <div class="prompt-tools">
-          <input class="field__input" id="prompt-new-name" type="text" maxlength="100" autocomplete="off" placeholder="新命名模板名称">
-          <button type="button" class="button button--ghost" id="prompt-create-template">存为新命名模板</button>
-          <button type="button" class="button button--ghost button--danger-text" id="prompt-delete-template" hidden>删除此模板</button>
+          <input class="field__input" id="prompt-new-name" type="text" maxlength="100" autocomplete="off" placeholder="新提示词名称">
+          <button type="button" class="button button--ghost" id="prompt-create-template">新建</button>
+        </div>
+        <ul class="prompt-list" id="prompt-list"></ul>
+      </div>
+      <div class="prompt-config__edit">
+        <div class="field">
+          <label class="field__label" for="prompt-template-name">名称</label>
+          <input class="field__input" id="prompt-template-name" type="text" maxlength="100" autocomplete="off">
         </div>
         <div class="field">
-          <label class="field__label" for="prompt-template">模板（用 {{变量}} 注入工单内容，点下方变量插入）</label>
+          <label class="field__label" for="prompt-template">提示词内容（用 {{变量}} 注入工单内容，点下方变量插入）</label>
           <div class="prompt-vars" id="prompt-vars"></div>
-          <textarea class="field__input field__input--area" id="prompt-template" rows="12" spellcheck="false"></textarea>
+          <textarea class="field__input field__input--area" id="prompt-template" rows="10" spellcheck="false"></textarea>
         </div>
         <div class="field">
           <div class="prompt-variables-head">
-            <label class="field__label" for="prompt-variables">自定义变量（本项目所有模板共用一套，每行 名称=值）</label>
-            <button type="button" class="button button--ghost" id="prompt-save-variables">保存变量</button>
+            <label class="field__label">项目级自定义变量（本项目所有提示词共用，含名称 / 值 / 备注）</label>
+            <button type="button" class="button button--ghost" id="prompt-add-variable">添加变量</button>
           </div>
-          <textarea class="field__input field__input--area" id="prompt-variables" rows="4" spellcheck="false" placeholder="greeting=你好"></textarea>
+          <div class="prompt-variable-rows" id="prompt-variable-rows"></div>
         </div>
       </div>
       <div class="prompt-config__preview">
@@ -1493,7 +1503,7 @@
     <p class="field__error" id="prompt-error" role="alert" hidden></p>
     <footer class="dialog__actions">
       <span class="dialog__context" id="prompt-source"></span>
-      <button type="button" class="button button--ghost" id="prompt-reset">恢复默认</button>
+      <button type="button" class="button button--ghost button--danger-text" id="prompt-delete-template">删除此提示词</button>
       <button type="button" class="button button--ghost" data-close>取消</button>
       <button type="submit" class="button button--primary" id="prompt-save">保存</button>
     </footer>
