@@ -100,6 +100,17 @@ class LaunchTestCase(unittest.TestCase):
         # opencode 用 --prompt 进入交互式 TUI（不再用一次性的 run 子命令）
         self.assertEqual(captured["args"], ["--prompt", "做个登录页"])
 
+    def test_cursor_uses_cursor_agent_with_positional_prompt(self):
+        captured = {}
+
+        def popen(exe, args, cwd):
+            captured["exe"] = exe
+            captured["args"] = list(args)
+
+        aicoder.launch("cursor", str(self.root), "做个登录页", which=lambda n: "cursor-agent", popen=popen)
+        self.assertEqual(captured["exe"], "cursor-agent")
+        self.assertEqual(captured["args"], ["做个登录页"])
+
     def test_aider_uses_message_flag(self):
         captured = {}
 
@@ -121,6 +132,17 @@ class LaunchTestCase(unittest.TestCase):
         expected = "请按下面完成开发： 工单：REQ-001 登录 验收标准： 能进入首页"
         self.assertEqual(captured["args"], ["--prompt", expected])
         self.assertNotIn("\n", captured["args"][1])
+
+    def test_atomcode_uses_prompt_flag(self):
+        captured = {}
+
+        def popen(exe, args, cwd):
+            captured["exe"] = exe
+            captured["args"] = list(args)
+
+        aicoder.launch("atomcode", str(self.root), "修复分页", which=lambda n: "atomcode", popen=popen)
+        self.assertEqual(captured["exe"], "atomcode")
+        self.assertEqual(captured["args"], ["--prompt", "修复分页"])
 
     def test_aider_keeps_multiline_prompt(self):
         # 没标 join_prompt_lines 的工具（aider 的 --message 一次性执行）保留原始换行

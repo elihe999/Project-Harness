@@ -46,6 +46,15 @@ CODING_TOOLS: tuple = (
         "hint": "Anthropic 的命令行编程助手，带着首条提示词进入会话。",
     },
     {
+        "key": "cursor",
+        "name": "Cursor CLI",
+        # Cursor 的命令行 agent 可执行文件是 cursor-agent（GUI 版的 cursor 命令不能带提示词）。
+        "executable": "cursor-agent",
+        "prompt_args": ("{prompt}",),
+        "interactive": True,
+        "hint": "Cursor 官方命令行 AI 助手，带着首条提示词进入会话。",
+    },
+    {
         "key": "codex",
         "name": "OpenAI Codex",
         "executable": "codex",
@@ -68,6 +77,16 @@ CODING_TOOLS: tuple = (
         "prompt_args": ("--message", "{prompt}"),
         "interactive": False,
         "hint": "开源命令行结对编程工具，--message 直接下一条指令。",
+    },
+    {
+        "key": "atomcode",
+        "name": "AtomCode",
+        "executable": "atomcode",
+        # AtomCode 的 TUI 没有「带首条提示词进入会话」的参数，--prompt/-p 是非交互模式，
+        # 单次执行并把回复写到 stdout，所以和 aider 一样按一次性工具配置。
+        "prompt_args": ("--prompt", "{prompt}"),
+        "interactive": False,
+        "hint": "AtomCode 命令行 AI 助手，--prompt 非交互执行一次并输出结果。",
     },
 )
 

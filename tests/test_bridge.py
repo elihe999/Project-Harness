@@ -336,6 +336,15 @@ class ApiTestCase(unittest.TestCase):
         preview = self.api.preview_item_prompt(self.login.id, "{{greeting}}打头", {"greeting": "你好"})
         self.assertIn("你好打头", preview["content"])
 
+    def test_preview_without_args_uses_saved_custom_variables(self):
+        self.api.save_project_prompt(
+            self.blog.id, "{{greeting}} · {{title}}", "", {"greeting": "你好"}
+        )
+        # 不传 template / 不传变量 → 用已保存的模板 + 已保存的自定义变量
+        preview = self.api.preview_item_prompt(self.login.id)
+        self.assertIn("你好", preview["content"])
+        self.assertIn("用户登录", preview["content"])
+
     def test_exports(self):
         titled = self.store.create_work_item(self.blog.id, "带/斜杠:的名字")
         result = self.api.export_work_item(titled.id)

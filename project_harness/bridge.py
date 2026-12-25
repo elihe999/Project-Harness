@@ -471,15 +471,15 @@ class Api:
     # ── 项目级提示词模板（通用 + 按工单类型，{{变量}} 渲染） ──
 
     def _resolve_project_prompt(self, project_id: str, type_key: str) -> tuple:
-        """按 类型模板 → 通用模板 → 内置默认 的顺序解析出最终模板内容和来源。"""
+        """按 类型模板 → 通用模板 → 内置默认 解析出 内容 / 来源 / 自定义变量。"""
         if type_key:
             data = self._store.get_project_prompt(project_id, type_key)
             if (data.get("content") or "").strip():
-                return data["content"], data.get("source", "none")
+                return data["content"], data.get("source", "none"), data.get("variables") or {}
         general = self._store.get_project_prompt(project_id, "")
         if (general.get("content") or "").strip():
-            return general["content"], general.get("source", "none")
-        return export.DEFAULT_PROMPT_TEMPLATE, "default"
+            return general["content"], general.get("source", "none"), general.get("variables") or {}
+        return export.DEFAULT_PROMPT_TEMPLATE, "default", {}
 
     def _prompt_payload(self, project_id: str, type_key: str) -> Dict[str, Any]:
         """组装「提示词配置」要用的数据：当前范围的内容、来源、是否已单独覆盖。"""
@@ -492,7 +492,7 @@ class Api:
             source = own.get("source", "none")
             override = True
         elif type_key:
-            content, general_source = self._resolve_project_prompt(project_id, "")
+            content, general_source, _general_vars = self._resolve_project_prompt(project_id, "")
             source = "inherit"
             override = False
             inherit_from = "general" if general_source != "default" else "default"
@@ -542,9 +542,11 @@ class Api:
         project, item = self._pair(item_id)
         if isinstance(template, str) and template.strip():
             content = template
+            extra = custom_variables if isinstance(custom_variables, dict) else None
         else:
-            content, _source = self._resolve_project_prompt(project.id, item.type)
-        extra = custom_variables if isinstance(custom_variables, dict) else None
+            # 用已保存的模板：自定义变量也要跟着已保存的那份，真实生成（vibe 预填）才不会丢变量
+            content, _source, saved_vars = self._resolve_project_prompt(project.id, item.type)
+            extra = custom_variables if isinstance(custom_variables, dict) else saved_vars
         return {"content": export.render_prompt(content, project, item, extra), "ref": item.ref, "title": item.title}
 
     @_endpoint()
