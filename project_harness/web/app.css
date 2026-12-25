@@ -3846,6 +3846,18 @@ tr[data-tested='false'] .time {
   max-width: 16rem;
 }
 
+/* 未排期超过上限时的「…」提示：告诉用户还有更多，不占太多横向空间 */
+.calendar__more--unplanned {
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  padding: 0 var(--space-8);
+  border: 1px solid var(--border-2);
+  border-radius: var(--radius-pill);
+  background: var(--bg-1);
+  cursor: default;
+}
+
 /* 活动流：复用 run-list 的时间线外观 */
 #detail-activities li {
   display: flex;
@@ -3988,7 +4000,10 @@ tr[data-tested='false'] .time {
 .overview__list {
   display: flex;
   flex-direction: column;
-  gap: var(--space-8);
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
 }
 
 .overview__empty {
@@ -3999,52 +4014,93 @@ tr[data-tested='false'] .time {
   text-align: center;
 }
 
+/* 进行中的工单：一个共用面板 + 行间发丝线，不再是每行各套一个盒子。
+ * 每行两段：编号 | 标题 + 元信息（项目、状态）| 截止期。 */
 .overview-active {
   display: flex;
   flex-direction: column;
-  gap: var(--space-6);
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+}
+
+/* 空状态不套面板，直接是页面上的说明文字 */
+.overview-active:has(.overview__empty) {
+  border-color: transparent;
+  background: none;
 }
 
 .ov-active {
-  display: flex;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: 68px minmax(0, 1fr) auto;
   align-items: center;
-  gap: var(--space-4) var(--space-10);
+  gap: var(--space-2) var(--space-12);
   width: 100%;
+  min-height: 52px;
   padding: var(--space-8) var(--space-12);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md);
-  background: var(--surface);
+  border: 0;
+  border-radius: 0;
+  background: none;
+  font-family: var(--font-sans);
   text-align: left;
+  cursor: pointer;
   transition: background-color var(--dur-fast) var(--ease);
+}
+
+.ov-active + .ov-active {
+  border-top: 1px solid var(--border);
 }
 
 .ov-active:hover {
   background: var(--surface-hover);
 }
 
+.ov-active:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
+}
+
+.ov-active[data-overdue="true"] {
+  box-shadow: inset 2px 0 0 var(--danger);
+}
+
 .ov-active__ref {
-  flex: none;
   color: var(--fg-2);
   font-family: var(--font-mono);
   font-size: var(--text-xs);
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.ov-active__body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-width: 0;
 }
 
 .ov-active__title {
-  flex: 1 1 180px;
-  min-width: 0;
   overflow: hidden;
   color: var(--fg);
   font-size: var(--text-base);
+  font-weight: var(--w-medium);
+  line-height: 20px;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
+.ov-active__meta {
+  display: flex;
+  align-items: center;
+  gap: var(--space-10);
+  min-width: 0;
+  line-height: 16px;
+}
+
 .ov-active__project {
-  flex: 0 1 auto;
-  max-width: 180px;
   overflow: hidden;
+  max-width: 220px;
   color: var(--fg-2);
   font-size: var(--text-xs);
   text-overflow: ellipsis;
@@ -4062,14 +4118,12 @@ tr[data-tested='false'] .time {
 }
 
 .ov-active__status .icon {
-  width: 14px;
-  height: 14px;
+  width: 12px;
+  height: 12px;
   color: var(--busy);
 }
 
 .ov-active__due {
-  flex: none;
-  margin-left: auto;
   color: var(--fg-2);
   font-size: var(--text-xs);
   font-variant-numeric: tabular-nums;
@@ -4081,11 +4135,25 @@ tr[data-tested='false'] .time {
   font-weight: var(--w-medium);
 }
 
-.ov-card,
-.ov-row {
+/* 窄容器里把截止期换到第二行，标题仍然拿满宽度 */
+@container overview (max-width: 620px) {
+  .ov-active {
+    grid-template-columns: 56px minmax(0, 1fr);
+  }
+
+  .ov-active__due {
+    grid-column: 2;
+    grid-row: 2;
+  }
+}
+
+/* 卡片与列表行同一套骨架：卡片自己带边框，列表行只做面板里的分隔线 */
+.ov-card {
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: var(--radius-lg);
+  color: var(--fg);
+  font-family: var(--font-sans);
 }
 
 .ov-card {
@@ -4194,6 +4262,11 @@ tr[data-tested='false'] .time {
   align-items: center;
   gap: var(--space-6) var(--space-12);
   padding: var(--space-10) var(--space-12);
+  font-family: var(--font-sans);
+}
+
+.ov-row + .ov-row {
+  border-top: 1px solid var(--border);
 }
 
 .ov-row__title {

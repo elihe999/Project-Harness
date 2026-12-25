@@ -2385,9 +2385,13 @@ function overviewActiveRow(item) {
   if (item.end_at && String(item.end_at).slice(0, 10) < todayStamp()) row.dataset.overdue = 'true';
   row.innerHTML = String(html`
     <span class="ov-active__ref">${item.ref}</span>
-    <span class="ov-active__title">${item.title}</span>
-    <span class="ov-active__project">${item.project_name}</span>
-    <span class="ov-active__status">${icon('i-progress')}${item.status_label || '进行中'}</span>
+    <span class="ov-active__body">
+      <span class="ov-active__title">${item.title}</span>
+      <span class="ov-active__meta">
+        <span class="ov-active__project">${item.project_name}</span>
+        <span class="ov-active__status">${icon('i-progress')}${item.status_label || '进行中'}</span>
+      </span>
+    </span>
     <span class="ov-active__due">${due}</span>
   `);
   row.setAttribute('aria-label', `${item.ref} ${item.title}，${item.project_name}，${due}`);
@@ -2636,6 +2640,7 @@ function renderViewSwitch() {
 // 一周从周一开始（中文习惯），展示顺序与 Date#getDay（周日=0）的换算见 firstWeekdayOffset
 const CALENDAR_WEEKDAYS = ['一', '二', '三', '四', '五', '六', '日'];
 const CALENDAR_MAX_EVENTS = 4; // 单个格子最多平铺的卡片数，超出折成「+N」
+const CALENDAR_MAX_UNPLANNED = 6; // 未排期条带最多平铺的卡片数，其余折算成「…」提示
 
 function pad2(n) {
   return String(n).padStart(2, '0');
@@ -2651,10 +2656,6 @@ function daysInMonth(year, month) {
   return new Date(year, month, 0).getDate();
 }
 
-function todayStamp() {
-  const now = new Date();
-  return `${now.getFullYear()}-${pad2(now.getMonth() + 1)}-${pad2(now.getDate())}`;
-}
 
 /** 工单按「落点日期」分组：优先结束时间，没填就用开始时间；都没有的进「未排期」。 */
 function calendarBuckets() {
@@ -2756,18 +2757,29 @@ function renderCalendar() {
   }
   el.calendarGrid.replaceChildren(...cells);
 
-  // 未排期：既没有开始也没有结束时间的工单，单独列一条，点得进详情
+  // 未排期：既没有开始也没有结束时间的工单，单独列一条；数量多时只铺前几条，余下用「…」提示
   if (unscheduled.length) {
     el.calendarUnplanned.hidden = false;
+    el.calendarUnplanned.dataset.total = String(unscheduled.length);
     const label = document.createElement('span');
     label.className = 'calendar__unplanned-label';
     label.textContent = `未排期 ${unscheduled.length}`;
-    el.calendarUnplanned.replaceChildren(
-      label,
-      ...unscheduled.map((item) => calendarEventButton(item)),
-    );
+    const shown = unscheduled.slice(0, CALENDAR_MAX_UNPLANNED);
+    const nodes = [label, ...shown.map((item) => calendarEventButton(item))];
+    const remain = unscheduled.length - shown.length;
+    if (remain > 0) {
+      const more = document.createElement('span');
+      more.className = 'calendar__more calendar__more--unplanned';
+      more.textContent = '…';
+      more.title = `还有 ${remain} 条未排期`;
+      more.setAttribute('role', 'note');
+      more.dataset.remain = String(remain);
+      nodes.push(more);
+    }
+    el.calendarUnplanned.replaceChildren(...nodes);
   } else {
     el.calendarUnplanned.hidden = true;
+    el.calendarUnplanned.removeAttribute('data-total');
     el.calendarUnplanned.replaceChildren();
   }
 }
@@ -5852,7 +5864,12 @@ async function openPromptManager(projectId, itemId, preferId) {
   applyPromptMode();
   updatePromptVarsCount();
   renderPromptVars(promptVariableOptions());
-  el.promptContext.textContent = state.promptGlobal ? '全局默认提示词（新建项目时套用）' : '';
+  const previewItem = state.promptItemId ? findItem(state.promptItemId) : null;
+  el.promptContext.textContent = state.promptGlobal
+    ? '全局默认提示词（新建项目时套用）'
+    : previewItem
+      ? `${previewItem.ref} ${previewItem.title}`
+      : '';
   let selected = preferId || '';
   if (!selected && !state.promptGlobal && state.promptItemId) {
     const preview = findItem(state.promptItemId);
@@ -8296,6 +8313,12 @@ window.harness = {
     calendarUnscheduled: state.itemView === 'calendar'
       ? Array.from(el.calendarUnplanned.querySelectorAll('.calendar__event')).map((btn) => btn.dataset.ref)
       : [],
+    calendarUnscheduledTotal: state.itemView === 'calendar' && el.calendarUnplanned.dataset.total
+      ? Number(el.calendarUnplanned.dataset.total)
+      : 0,
+    calendarUnscheduledMore: state.itemView === 'calendar' && el.calendarUnplanned.querySelector('.calendar__more--unplanned')
+      ? Number(el.calendarUnplanned.querySelector('.calendar__more--unplanned').dataset.remain)
+      : 0,
     planningDialog: el.planningDialog.open,
     linkDialog: el.linkDialog.open,
     iterationDialog: el.iterationDialog.open,
@@ -8388,6 +8411,7 @@ window.harness = {
     state.fileDetailNote = '';
     el.filesSearch.value = '';
     state.section = 'items';
+    state.itemView = 'list';
     state.testView = 'cases';
     state.testSelectedId = null;
     state.testSelectedPlanId = null;

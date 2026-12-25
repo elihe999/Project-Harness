@@ -1845,6 +1845,83 @@ window.runScenarios = async function () {
     await until(() => state().itemView === 'list', '切回列表');
   });
 
+  await scenario('日历视图：工单按截止日期落格、月份可翻页', async () => {
+    click('#section-tab-items');
+    await until(() => state().section === 'items', '回到工单区');
+    clickNode(tab('requirement'), '需求页签');
+    await until(() => state().type === 'requirement', '切到需求页签');
+
+    // 建一条本月带截止日期的工单，它应落在日历对应那一天
+    const pad = (n) => String(n).padStart(2, '0');
+    const now = new Date();
+    const month = `${now.getFullYear()}-${pad(now.getMonth() + 1)}`;
+    const dueDate = `${month}-15`;
+    const startDate = `${month}-12`;
+    const ref = await addItem('日历演示', 'todo', { start: startDate, end: dueDate });
+
+    click('#view-switch [data-view="calendar"]');
+    await until(() => state().itemView === 'calendar', '切到日历');
+    expect(
+      shown('#item-calendar') && !shown('#item-pane') && !shown('#item-board'),
+      '日历可见、列表与看板隐藏',
+    );
+    expect(state().calendarMonth === month, `日历默认停在当前月：${state().calendarMonth}`);
+    const dayCell = (state().calendarDays || []).find((entry) => entry.date === dueDate);
+    expect(
+      dayCell && dayCell.refs.includes(ref),
+      `截止那天应有工单 ${ref}：${JSON.stringify(state().calendarDays)}`,
+    );
+
+    // 下一月再点「今天」回到当月
+    click('#calendar-next');
+    await until(() => state().calendarMonth !== month, '翻到下个月');
+    click('#calendar-today');
+    await until(() => state().calendarMonth === month, '点「今天」回到当月');
+
+    // 点日历里的卡片切换选中
+    const evt = $$('#item-calendar .calendar__event').find((node) => node.dataset.ref === ref);
+    expect(evt, '日历里有刚建工单的卡片');
+    clickNode(evt, `日历卡片 ${ref}`);
+    await until(() => state().selectedRef === ref, '点击日历卡片选中该工单');
+
+    // 回列表视图，别影响后续场景
+    click('#view-switch [data-view="list"]');
+    await until(() => state().itemView === 'list', '切回列表');
+    expect(shown('#item-pane') && !shown('#item-calendar'), '列表可见、日历隐藏');
+  });
+
+  await scenario('日历视图：未排期工单过多时只铺有限条，其余折成「…」', async () => {
+    click('#section-tab-items');
+    await until(() => state().section === 'items', '回到工单区');
+    clickNode(tab('requirement'), '需求页签');
+    await until(() => state().type === 'requirement', '切到需求页签');
+
+    // 建 7 条没有起止日期的工单，保证未排期总数超过展示上限（app.js 里 CALENDAR_MAX_UNPLANNED = 6）
+    const limit = 6;
+    for (let i = 1; i <= limit + 1; i += 1) {
+      await addItem(`未排期演示 ${i}`, 'todo');
+    }
+
+    click('#view-switch [data-view="calendar"]');
+    await until(() => state().itemView === 'calendar', '切到日历');
+
+    const total = state().calendarUnscheduledTotal;
+    expect(total >= limit + 1, `未排期总数应超过上限：${total}`);
+    const shown = state().calendarUnscheduled;
+    expect(shown.length === limit, `未排期条带只铺 ${limit} 条：实际 ${shown.length}`);
+    expect(
+      state().calendarUnscheduledMore === total - limit,
+      `「…」应提示其余 ${total - limit} 条：实际 ${state().calendarUnscheduledMore}`,
+    );
+    const moreWidget = $('#item-calendar .calendar__more--unplanned');
+    expect(moreWidget, '未排期条带里有「…」widget');
+    expect(moreWidget.textContent === '…', `「…」widget 的文案：${moreWidget.textContent}`);
+
+    // 回列表视图，别影响后续场景
+    click('#view-switch [data-view="list"]');
+    await until(() => state().itemView === 'list', '切回列表');
+  });
+
   await scenario('资料：选中后在右栏查看并修改备注', async () => {
     await until(() => state().project === '测试工程', '当前项目是测试工程');
     await window.harness.submitFileDialog('D:/docs/说明.md', '设计稿/说明.md', '初稿备注');
@@ -2322,24 +2399,31 @@ window.runScenarios = async function () {
     await until(() => state().projects.length === 0, '演示项目已删除');
   });
 
-  await scenario('项目列表首次加载失败：区域内重试，不误报没有项目', async () => {
+  await scenario('项目列表加载失败：区域内提示、旧数据标注与重试', async () => {
     const original = window.pywebview.api.list_projects;
+    const before = state().projects.length;
+    let toggled = false;
     try {
       window.pywebview.api.list_projects = () => Promise.resolve({ ok: false, error: '模拟项目加载失败' });
       await openSettingsTab('general');
       clickNode($('#settings-show-archived'), '触发项目列表重新加载');
+      toggled = true;
       await until(() => shown('#projects-error'), '项目区域内显示加载错误');
       await closeSettings();
-      expect(state().projects.length === 0, '首次失败时没有旧项目列表');
       expect(!shown('#blank-projects'), '加载失败不应误显示“还没有项目”');
-      expect(!text('#projects-error').includes('旧数据'), '没有旧项目时不显示过期提示');
+      expect(
+        text('#projects-error').includes('旧数据') === before > 0,
+        `有旧数据（${before} 个）时才标注可能过期`,
+      );
+      expect(state().projects.length === before, '刷新失败不该清空已有的项目列表');
 
       window.pywebview.api.list_projects = original;
       click('#projects-retry');
-      await until(() => !shown('#projects-error') && shown('#blank-projects'), '重试成功后恢复真正的空项目状态');
-      await toggleShowArchived();
+      await until(() => !shown('#projects-error'), '重试成功后撤掉错误提示');
+      expect(state().projects.length === before, '重试后项目列表仍然完整');
     } finally {
       window.pywebview.api.list_projects = original;
+      if (toggled) await toggleShowArchived();
     }
   });
 
