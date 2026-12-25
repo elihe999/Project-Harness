@@ -468,6 +468,55 @@ class Api:
         project, item = self._pair(item_id)
         return {"ref": item.ref, "content": export.item_prompt(project, item)}
 
+    # ── 项目级提示词模板（{{变量}} 渲染，目录文件优先、数据库兜底） ──
+
+    def _project_prompt_content(self, project_id: str) -> str:
+        """项目自定义模板；没有就用内置默认。"""
+        data = self._store.get_project_prompt(project_id)
+        content = (data.get("content") or "").strip()
+        return content or export.DEFAULT_PROMPT_TEMPLATE
+
+    def _prompt_payload(self, data: Dict[str, Any]) -> Dict[str, Any]:
+        """把存储层返回补成前端要用的形状：内容（空则默认）+ 来源 + 变量表。"""
+        content = data.get("content") or ""
+        if content.strip():
+            source = data.get("source", "none")
+        else:
+            content = export.DEFAULT_PROMPT_TEMPLATE
+            source = "default"
+        return {
+            "content": content,
+            "source": source,
+            "has_path": bool(data.get("has_path")),
+            "file_path": data.get("file_path", ""),
+            "default_template": export.DEFAULT_PROMPT_TEMPLATE,
+            "variables": [{"name": name, "hint": hint} for name, hint in export.PROMPT_VARIABLES],
+            "file_written": bool(data.get("file_written")),
+            "file_error": data.get("file_error", ""),
+        }
+
+    @_endpoint()
+    def get_project_prompt(self, project_id: str) -> Dict[str, Any]:
+        """项目的提示词模板：目录文件优先，其次数据库，都没有时给内置默认。"""
+        return self._prompt_payload(self._store.get_project_prompt(project_id))
+
+    @_endpoint()
+    def save_project_prompt(self, project_id: str, content: str = "") -> Dict[str, Any]:
+        """保存项目的提示词模板；空内容＝恢复默认。有本地路径时同步写到项目目录。"""
+        if not isinstance(content, str):
+            raise ValidationError("提示词模板必须是文本", field="content")
+        return self._prompt_payload(self._store.save_project_prompt(project_id, content))
+
+    @_endpoint()
+    def preview_item_prompt(self, item_id: str, template: str = "") -> Dict[str, Any]:
+        """用一条工单渲染模板得到提示词预览；template 为空时用当前项目模板。"""
+        project, item = self._pair(item_id)
+        if isinstance(template, str) and template.strip():
+            content = template
+        else:
+            content = self._project_prompt_content(project.id)
+        return {"content": export.render_prompt(content, project, item), "ref": item.ref, "title": item.title}
+
     @_endpoint()
     def export_work_item(self, item_id: str) -> Dict[str, Any]:
         project, item = self._pair(item_id)

@@ -584,7 +584,7 @@
 
             <footer class="detail__actions">
               <button type="button" class="button button--inverse" id="copy-prompt">
-                <svg class="icon" aria-hidden="true"><use id="copy-icon" href="#i-spark"></use></svg><span id="copy-label">复制 AI 提示词</span>
+                <svg class="icon" aria-hidden="true"><use id="copy-icon" href="#i-spark"></use></svg><span id="copy-label">提示词配置</span>
               </button>
               <button type="button" class="button button--ghost" id="edit-item">编辑</button>
               <button type="button" class="icon-button button--danger-text" id="delete-item" aria-label="删除这条工单">
@@ -1428,6 +1428,34 @@
       <span class="dialog__context" id="file-context"></span>
       <button type="button" class="button button--ghost" data-close>取消</button>
       <button type="submit" class="button button--primary" id="file-submit">保存</button>
+    </footer>
+  </form>
+</dialog>
+
+<dialog class="dialog dialog--wide" id="prompt-dialog" aria-labelledby="prompt-dialog-title">
+  <form class="dialog__form" id="prompt-form" novalidate>
+    <header class="dialog__head">
+      <h2 class="dialog__title" id="prompt-dialog-title">提示词配置</h2>
+      <button type="button" class="icon-button" data-close aria-label="关闭对话框">
+        <svg class="icon" aria-hidden="true"><use href="#i-close"></use></svg>
+      </button>
+    </header>
+    <p class="dialog__hint" id="prompt-context"></p>
+    <div class="field">
+      <label class="field__label" for="prompt-template">模板（用 {{变量}} 注入工单内容，点下方变量插入）</label>
+      <div class="prompt-vars" id="prompt-vars"></div>
+      <textarea class="field__input field__input--area" id="prompt-template" rows="12" spellcheck="false"></textarea>
+    </div>
+    <div class="field">
+      <span class="field__label">预览（针对当前工单）</span>
+      <pre class="prompt-preview" id="prompt-preview"></pre>
+    </div>
+    <p class="field__error" id="prompt-error" role="alert" hidden></p>
+    <footer class="dialog__actions">
+      <span class="dialog__context" id="prompt-source"></span>
+      <button type="button" class="button button--ghost" id="prompt-reset">恢复默认</button>
+      <button type="button" class="button button--ghost" data-close>取消</button>
+      <button type="submit" class="button button--primary" id="prompt-save">保存</button>
     </footer>
   </form>
 </dialog>

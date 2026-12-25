@@ -151,6 +151,7 @@ const state = {
   fileEditingId: null, // 正在编辑的资料 id（null = 手工登记新资料）
   itemCases: [], // 当前工单覆盖的用例
   itemRuns: [], // 当前工单的运行记录（只读时间线）
+  promptItemId: null, // 「提示词配置」对话框当前针对的工单
   verification: null, // 当前工单的验收命令配置
   iterations: [], // 项目下的时间盒
   iterationFilter: '', // '' = 全部；'none' = 无归属；其余是迭代 id
@@ -382,6 +383,16 @@ const el = {
   copyPrompt: $('copy-prompt'),
   copyIcon: $('copy-icon'),
   copyLabel: $('copy-label'),
+  promptDialog: $('prompt-dialog'),
+  promptForm: $('prompt-form'),
+  promptContext: $('prompt-context'),
+  promptTemplate: $('prompt-template'),
+  promptVars: $('prompt-vars'),
+  promptPreview: $('prompt-preview'),
+  promptError: $('prompt-error'),
+  promptSource: $('prompt-source'),
+  promptReset: $('prompt-reset'),
+  promptSave: $('prompt-save'),
   editItem: $('edit-item'),
   deleteItem: $('delete-item'),
   menu: $('menu'),
@@ -3009,10 +3020,10 @@ async function openVibeDialog(itemId) {
   openDialog(el.vibeDialog);
   const [toolsResult, promptResult] = await Promise.all([
     call('list_coding_tools'),
-    call('coding_prompt', item.id),
+    call('preview_item_prompt', item.id),
   ]);
   state.vibeTools = toolsResult.ok ? toolsResult.tools : [];
-  el.vibePrompt.value = promptResult.ok ? promptResult.prompt : '';
+  el.vibePrompt.value = promptResult.ok ? promptResult.content : '';
   renderVibeTools(state.vibeTools);
 }
 
@@ -5453,23 +5464,112 @@ async function askDeleteItem(itemId) {
   return true;
 }
 
-async function copyPrompt() {
+/** 打开「提示词配置」：读项目当前模板，填进编辑框，按当前工单实时预览。 */
+async function openPromptConfigDialog() {
   const item = currentItem();
   if (!item) return;
-  const result = await call('build_prompt', item.id);
+  state.promptItemId = item.id;
+  el.promptContext.textContent = `${item.ref} ${item.title}`;
+  el.promptError.hidden = true;
+  const result = await call('get_project_prompt', item.project_id);
   if (!result.ok) {
-    toast(result.error || '提示词没有生成出来', 'error');
+    toast(result.error || '提示词模板没有读出来', 'error');
     return;
   }
-  const copied = await writeClipboard(result.content);
-  if (!copied) {
-    toast('复制失败，系统可能没有给剪贴板权限', 'error');
+  el.promptTemplate.value = result.content || '';
+  el.promptSource.textContent = promptSourceText(result);
+  renderPromptVars(result.variables || []);
+  openDialog(el.promptDialog);
+  el.promptTemplate.focus();
+  renderPromptPreview();
+}
+
+/** 模板来源的一句话说明，显示在对话框底部。 */
+function promptSourceText(data) {
+  if (data.source === 'file') {
+    return data.file_path ? `来自项目文件：${data.file_path}` : '来自项目文件';
+  }
+  if (data.source === 'db') {
+    return data.has_path ? '来自数据库（项目目录里还没有模板文件）' : '来自数据库（项目没设本地路径）';
+  }
+  return '内置默认模板（还没自定义）';
+}
+
+/** 可用变量做成一排可点的小按钮，点一下把 {{name}} 插到光标处。 */
+function renderPromptVars(variables) {
+  el.promptVars.replaceChildren(
+    ...variables.map((entry) => {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'prompt-var';
+      button.textContent = `{{${entry.name}}}`;
+      button.title = entry.hint || '';
+      button.addEventListener('click', () => insertPromptVar(entry.name));
+      return button;
+    }),
+  );
+}
+
+function insertPromptVar(name) {
+  const area = el.promptTemplate;
+  const token = `{{${name}}}`;
+  const start = area.selectionStart == null ? area.value.length : area.selectionStart;
+  const end = area.selectionEnd == null ? area.value.length : area.selectionEnd;
+  area.value = area.value.slice(0, start) + token + area.value.slice(end);
+  const caret = start + token.length;
+  area.focus();
+  area.setSelectionRange(caret, caret);
+  renderPromptPreview();
+}
+
+let promptPreviewTimer = null;
+
+/** 防抖后用当前草稿模板渲染一次预览，避免每敲一个字就发一次请求。 */
+function renderPromptPreview() {
+  if (promptPreviewTimer) clearTimeout(promptPreviewTimer);
+  promptPreviewTimer = setTimeout(async () => {
+    const itemId = state.promptItemId;
+    if (!itemId || !el.promptDialog.open) return;
+    const result = await call('preview_item_prompt', itemId, el.promptTemplate.value);
+    if (!result.ok) {
+      el.promptPreview.textContent = result.error || '预览失败';
+      return;
+    }
+    el.promptPreview.textContent = result.content || '（模板为空）';
+  }, 150);
+}
+
+async function savePromptConfig(event) {
+  event.preventDefault();
+  const item = state.promptItemId ? findItem(state.promptItemId) : null;
+  if (!item) return;
+  const content = el.promptTemplate.value;
+  el.promptError.hidden = true;
+  const result = await busy(el.promptSave, '保存中…', () =>
+    call('save_project_prompt', item.project_id, content),
+  );
+  if (!result.ok) {
+    el.promptError.textContent = result.error || '保存失败';
+    el.promptError.hidden = false;
     return;
   }
-  copiedRef = item.id;
-  el.copyLabel.textContent = '已复制';
-  el.copyIcon.setAttribute('href', '#i-check');
-  toast('提示词已复制，粘贴给编码 Agent 就能开工');
+  if (result.file_error) toast(result.file_error, 'error');
+  else toast(content.trim() ? '提示词模板已保存' : '已恢复默认模板');
+  closeDialog(el.promptDialog);
+}
+
+async function resetPromptConfig() {
+  const item = state.promptItemId ? findItem(state.promptItemId) : null;
+  if (!item) return;
+  const result = await call('save_project_prompt', item.project_id, '');
+  if (!result.ok) {
+    toast(result.error || '恢复默认失败', 'error');
+    return;
+  }
+  el.promptTemplate.value = result.content || '';
+  el.promptSource.textContent = promptSourceText(result);
+  renderPromptPreview();
+  toast('已恢复默认模板');
 }
 
 async function writeClipboard(text) {
@@ -6590,7 +6690,10 @@ function bind() {
     el.detailActivities.hidden = !state.ui.activityExpanded;
     el.detailActivityToggle.setAttribute('aria-expanded', String(state.ui.activityExpanded));
   });
-  el.copyPrompt.addEventListener('click', guard(copyPrompt));
+  el.copyPrompt.addEventListener('click', guard(openPromptConfigDialog));
+  el.promptForm.addEventListener('submit', guard(savePromptConfig));
+  el.promptReset.addEventListener('click', guard(resetPromptConfig));
+  el.promptTemplate.addEventListener('input', () => renderPromptPreview());
   el.editItem.addEventListener('click', () => {
     if (state.selectedId) openItemDialog(state.selectedId);
   });

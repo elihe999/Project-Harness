@@ -1612,5 +1612,47 @@ class ProjectStatusMigrationTestCase(unittest.TestCase):
         self.assertEqual(len(statuses), 4)
 
 
+class ProjectPromptTestCase(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        root = Path(self._tmp.name)
+        self.store = Store(root / "t.db")
+        self.addCleanup(self.store.close)
+        self.dir = root / "proj"
+        self.dir.mkdir()
+        self.project = self.store.create_project("P", path=str(self.dir))
+
+    def _file(self):
+        return Path(self.dir) / ".pjm-harness" / "prompt-template" / "prompt.md"
+
+    def test_default_when_never_set(self):
+        data = self.store.get_project_prompt(self.project.id)
+        self.assertEqual(data["source"], "none")
+        self.assertEqual(data["content"], "")
+
+    def test_save_writes_file_and_reads_from_file(self):
+        self.store.save_project_prompt(self.project.id, "模板 {{title}}")
+        data = self.store.get_project_prompt(self.project.id)
+        self.assertEqual(data["source"], "file")
+        self.assertEqual(data["content"], "模板 {{title}}")
+        self.assertTrue(self._file().is_file())
+        self.assertEqual(self._file().read_text(encoding="utf-8"), "模板 {{title}}")
+
+    def test_no_path_falls_back_to_db(self):
+        project = self.store.create_project("NP")
+        self.store.save_project_prompt(project.id, "只进库 {{ref}}")
+        data = self.store.get_project_prompt(project.id)
+        self.assertEqual(data["source"], "db")
+        self.assertEqual(data["content"], "只进库 {{ref}}")
+
+    def test_clearing_removes_db_row_and_file(self):
+        self.store.save_project_prompt(self.project.id, "x")
+        data = self.store.save_project_prompt(self.project.id, "")
+        self.assertEqual(data["source"], "none")
+        self.assertEqual(data["content"], "")
+        self.assertFalse(self._file().exists())
+
+
 if __name__ == "__main__":
     unittest.main()

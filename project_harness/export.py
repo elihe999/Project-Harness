@@ -9,6 +9,7 @@
 """
 from __future__ import annotations
 
+import re
 from typing import Dict, Iterable, List, Optional, Tuple
 
 from .models import (
@@ -193,6 +194,73 @@ def item_prompt(project: Project, item: WorkItem) -> str:
         *steps,
         "",
     ])
+
+
+# ── 项目级提示词模板：{{变量}} 渲染 ─────────────────────────
+
+# 默认模板：项目没自定义时用它。用 {{变量}} 占位，渲染时按工单字段替换。
+# 两段正文的标题走 {{detail_title}} / {{extra_title}}，所以换工单类型也不用改模板。
+DEFAULT_PROMPT_TEMPLATE = """请为项目「{{project}}」处理以下{{type}}。
+
+## {{ref}}：{{title}}
+
+优先级：{{priority}}　　状态：{{status}}
+
+### {{detail_title}}
+
+{{description}}
+
+### {{extra_title}}
+
+{{outcome}}
+
+### 工作方式
+
+1. 先简要说明你对这条{{type}}的理解和处理方案，再开始动手。
+2. 如果描述有歧义或缺少必要信息，先列出需要我确认的问题。
+3. 完成后逐条对照{{extra_title}}，说明每一条是怎样满足的。
+"""
+
+# 模板里可用的变量：名字 → 说明。界面「提示词配置」里按这个顺序列出，点一下插入。
+PROMPT_VARIABLES = (
+    ("ref", "工单编号，如 REQ-001"),
+    ("title", "工单标题"),
+    ("type", "工单类型名，如 需求 / 缺陷 / 技术支持"),
+    ("description", "第一段正文（需求描述 / 缺陷描述…）"),
+    ("outcome", "第二段正文（验收标准 / 期望结果…）"),
+    ("detail_title", "第一段正文的标题（随类型）"),
+    ("extra_title", "第二段正文的标题（随类型）"),
+    ("priority", "优先级文案，如 高 / 中 / 低"),
+    ("status", "当前状态名"),
+    ("project", "项目名称"),
+    ("path", "项目本地路径"),
+)
+
+_TEMPLATE_VAR_RE = re.compile(r"\{\{\s*([A-Za-z_][A-Za-z0-9_]*)\s*\}\}")
+
+
+def _prompt_values(project: Project, item: WorkItem) -> Dict[str, str]:
+    """把一条工单摊成模板可用的变量字典；缺的字段一律给空串。"""
+    detail_title, extra_title = item.detail_titles
+    return {
+        "ref": item.ref or "",
+        "title": item.title or "",
+        "type": item.type_name or "",
+        "description": item.description or "",
+        "outcome": item.outcome or "",
+        "detail_title": detail_title or "",
+        "extra_title": extra_title or "",
+        "priority": item.priority_label or "",
+        "status": item.status_label or "",
+        "project": project.name or "",
+        "path": project.path or "",
+    }
+
+
+def render_prompt(template: str, project: Project, item: WorkItem) -> str:
+    """用一条工单渲染提示词模板：替换 {{变量}}，未知变量替换成空串。"""
+    values = _prompt_values(project, item)
+    return _TEMPLATE_VAR_RE.sub(lambda match: values.get(match.group(1), ""), template or "")
 
 
 # ── 测试 ────────────────────────────────────────────────────

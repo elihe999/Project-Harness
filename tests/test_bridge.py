@@ -17,6 +17,7 @@ from project_harness.storage import Store
 
 PUBLIC_METHODS = {
     "app_info", "list_projects", "projects_overview", "list_work_items", "build_prompt", "export_work_item",
+    "get_project_prompt", "save_project_prompt", "preview_item_prompt",
     "export_project", "save_project", "delete_project", "save_work_item",
     "set_work_item_status", "delete_work_item", "list_deleted_work_items",
     "restore_work_item", "purge_work_item", "list_item_types", "save_item_type",
@@ -262,6 +263,29 @@ class ApiTestCase(unittest.TestCase):
         result = self.api.build_prompt(self.login.id)
         self.assertEqual(result["ref"], "REQ-001")
         self.assertIn("请为项目「博客系统」实现以下需求。", result["content"])
+
+    def test_project_prompt_template_roundtrip(self):
+        # 没自定义时给内置默认模板，并带上可用变量表
+        got = self.api.get_project_prompt(self.blog.id)
+        self.assertEqual(got["source"], "default")
+        self.assertIn("{{title}}", got["content"])
+        self.assertTrue(any(v["name"] == "title" for v in got["variables"]))
+
+        # 保存自定义模板后能读回来（有本地路径时会同时落文件）
+        saved = self.api.save_project_prompt(self.blog.id, "自定义：{{ref}} {{title}}")
+        self.assertIn(saved["source"], ("db", "file"))
+        again = self.api.get_project_prompt(self.blog.id)
+        self.assertEqual(again["content"], "自定义：{{ref}} {{title}}")
+
+        # 预览按当前工单渲染
+        preview = self.api.preview_item_prompt(self.login.id, "工单 {{ref}} {{title}}")
+        self.assertEqual(preview["ref"], "REQ-001")
+        self.assertIn("REQ-001", preview["content"])
+        self.assertIn("用户登录", preview["content"])
+
+        # 空内容＝恢复默认
+        reset = self.api.save_project_prompt(self.blog.id, "")
+        self.assertEqual(reset["source"], "default")
 
     def test_exports(self):
         titled = self.store.create_work_item(self.blog.id, "带/斜杠:的名字")

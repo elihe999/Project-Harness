@@ -2721,6 +2721,45 @@ tr[data-role="cancelled"] .item__text {
   color: var(--ok);
 }
 
+/* 提示词配置：变量快捷按钮 + 渲染预览 */
+.prompt-vars {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-8);
+  margin-bottom: var(--space-8);
+}
+
+.prompt-var {
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  padding: 2px var(--space-8);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--fg-2);
+  cursor: pointer;
+}
+
+.prompt-var:hover {
+  background: var(--surface-hover);
+}
+
+.prompt-preview {
+  margin: 0;
+  padding: var(--space-8) var(--space-10);
+  max-height: 180px;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-word;
+  color: var(--fg-2);
+}
+
 /* 设置页 · 终端外观：实时预览 + 配色网格 */
 .terminal-preview {
   display: flex;

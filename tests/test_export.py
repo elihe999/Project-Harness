@@ -9,10 +9,17 @@ from project_harness.export import (
     item_markdown,
     item_prompt,
     project_markdown,
+    render_prompt,
     test_case_markdown,
     test_cases_markdown,
     test_plan_markdown,
 )
+# test_case_markdown / test_cases_markdown / test_plan_markdown 是 export 里 test_ 前缀的
+# 业务函数（导出用例 / 计划的 Markdown），不是测试用例。pytest 会把导入到本模块的同名函数
+# 当作测试收集并报“缺 fixture”，这里显式标成非测试（不影响测试方法内部的正常调用）。
+test_case_markdown.__test__ = False
+test_cases_markdown.__test__ = False
+test_plan_markdown.__test__ = False
 from project_harness.models import (
     ItemType,
     Project,
@@ -389,6 +396,34 @@ class HandoffTestCase(unittest.TestCase):
         self.assertIn("请为项目", prompt)
         self.assertNotIn("回填清单", prompt)
         self.assertNotIn("覆盖用例", prompt)
+
+
+class RenderPromptTestCase(unittest.TestCase):
+    def test_replaces_core_variables(self):
+        text = render_prompt(
+            "工单 {{ref}} {{title}}：{{description}} / {{outcome}} —— {{project}} {{type}}",
+            make_project(), make_item(),
+        )
+        self.assertEqual(text, "工单 REQ-001 用户登录：邮箱和密码登录 / 能进入首页 —— 博客系统 需求")
+
+    def test_unknown_variable_becomes_empty(self):
+        self.assertEqual(render_prompt("x{{nope}}y", make_project(), make_item()), "xy")
+
+    def test_blank_template_returns_empty(self):
+        self.assertEqual(render_prompt("", make_project(), make_item()), "")
+
+    def test_custom_type_titles_used(self):
+        text = render_prompt("{{detail_title}}/{{extra_title}}", make_project(), make_item(item_type=SUPPORT))
+        self.assertEqual(text, "问题描述/处理结果")
+
+    def test_default_template_renders_without_leftover_placeholder(self):
+        from project_harness.export import DEFAULT_PROMPT_TEMPLATE
+        text = render_prompt(DEFAULT_PROMPT_TEMPLATE, make_project(), make_item())
+        self.assertIn("REQ-001", text)
+        self.assertIn("用户登录", text)
+        self.assertIn("邮箱和密码登录", text)
+        self.assertIn("能进入首页", text)
+        self.assertNotIn("{{", text)
 
 
 if __name__ == "__main__":
