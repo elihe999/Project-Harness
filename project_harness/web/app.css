@@ -170,10 +170,10 @@ body {
   height: 100%;
 }
 
-/* 横向只裁切不滚动（clip 不会把溢出内容变成可滚动区域）；纵向仍然锁死，
- * 滚动交给各分区自己的列表 / 详情容器。 */
+/* 页面级横纵都锁死：clip 不会把溢出内容变成可滚动区域（hidden 仍保留滚动机制，
+ * 脚本 / 惯性滚动能进去），滚动只发生在各分区自己的列表 / 详情容器里。 */
 html {
-  overflow-x: clip;
+  overflow: clip;
 }
 
 body {
@@ -185,8 +185,7 @@ body {
   text-rendering: auto;
   font-optical-sizing: none;
   font-synthesis-weight: none;
-  overflow-x: clip;
-  overflow-y: hidden;
+  overflow: clip;
 }
 
 /* 仅供屏幕阅读器：折叠态下补充「共 N 条变更记录」等信息 */

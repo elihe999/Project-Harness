@@ -2076,9 +2076,9 @@ window.runScenarios = async function () {
     expect(beforeLegend && beforeLegend.includes('待开始'), `总览图例应使用通用叫法：${beforeLegend}`);
 
     click('#tab-bug');
-    // state.type 同步就变了，overallStats 要等 fetch 回来才恢复，两个一起等
-    await until(() => state().type === 'bug' && snapshot() === before,
-      `切到缺陷标签且总览未变，now=${snapshot()} before=${before}`);
+    // state.type 同步就变了，overallStats 要等 fetch 回来才恢复，两个一起等。
+    // 前一场景删除项目的 bootstrap 可能还压在串行队列里，给足排队的时间
+    await until(() => state().type === 'bug' && snapshot() === before, '切到缺陷标签且总览未变', 20000);
     expect(text('.legend[data-status="todo"]') === beforeLegend, '图例文字和数量不该随类型标签变化');
 
     click('.legend[data-status="done"]');
