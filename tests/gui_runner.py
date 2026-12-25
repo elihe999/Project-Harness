@@ -28,6 +28,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import webview  # noqa: E402
 
+from project_harness import zentao  # noqa: E402
 from project_harness.app import (  # noqa: E402
     BACKGROUND_COLOR,
     MIN_SIZE,
@@ -39,6 +40,42 @@ from project_harness.app import (  # noqa: E402
 from project_harness.bridge import Api  # noqa: E402
 from project_harness.storage import Store  # noqa: E402
 from project_harness.webapp import WebApp  # noqa: E402
+
+
+def _install_fake_zentao(store: Store) -> None:
+    """给端到端场景装一个假的禅道后端（本子进程内生效）。
+
+    连接配置直接写成「已验证」，zentao 模块的五个函数换成内存实现：
+    列表返回三条规范化需求，详情每条睡 0.4 秒（给「停止运行」留出点击窗口期）。
+    """
+    store.set_setting("zentao_url", "http://e2e-zentao.local")
+    store.set_setting("zentao_account", "e2e")
+    store.set_setting("zentao_password", "e2e")
+    store.set_setting("zentao_connected", "1")
+    zentao.login = lambda *args, **kwargs: "e2e-token"
+    zentao.projects = lambda *args, **kwargs: [
+        {"id": "12", "name": "禅道演示项目"}, {"id": "13", "name": "另一个禅道项目"}]
+
+    def fake_stories(base, token, project_id, timeout=20):
+        return [
+            {"id": object_id, "title": f"禅道需求{object_id}", "description": "",
+             "outcome": "", "priority": "1", "assigned_to": "", "status": "active",
+             "module": "", "est_started": "2026-12-26", "deadline": ""}
+            for object_id in ("100", "101", "102")
+        ]
+
+    zentao.stories = fake_stories
+    zentao.tests = lambda *args, **kwargs: []
+
+    def fake_detail(base, token, project_id, object_type, object_id, timeout=20):
+        time.sleep(0.8)  # 执行期间留出「停止运行 / 运行中编辑只读」的操作窗口
+        return {"id": object_id, "title": f"禅道需求{object_id}",
+                "description": f"需求{object_id}的描述", "outcome": "验收标准",
+                "priority": "1", "assigned_to": "", "status": "active",
+                "module": "", "est_started": "2026-12-26", "deadline": ""}
+
+    zentao.object_detail = fake_detail
+
 
 SCENARIOS = Path(__file__).with_name("gui_scenarios.js").read_text(encoding="utf-8")
 PICKED_FOLDER = r"D:\code\blog"
@@ -431,6 +468,8 @@ def main(mode: str, shared: Path = None) -> int:
     if mode == "native":
         project = store.create_project("导出测试", description="用于验证真实的系统对话框")
         store.create_work_item(project.id, "用户登录", outcome="输入正确的邮箱和密码能进入首页")
+    elif not step:
+        _install_fake_zentao(store)  # 场景模式：禅道连接预置为已验证，后端换内存实现
     window, api = open_window(store)
 
     if step:

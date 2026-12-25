@@ -3580,6 +3580,105 @@ tr[data-tested='false'] .time {
   min-height: 0;
 }
 
+/* ── 自动化：任务列表与执行历史 ─────────────────────────── */
+
+.automation-page {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  min-height: 0;
+}
+
+.automation-toggle {
+  display: inline-flex;
+  align-items: center;
+  cursor: pointer;
+}
+
+.automation-toggle input {
+  accent-color: var(--ok);
+  width: 16px;
+  height: 16px;
+  cursor: pointer;
+}
+
+.automation-toggle input:disabled {
+  cursor: not-allowed;
+}
+
+.automation-voice-flag {
+  display: inline-flex;
+  margin-left: var(--space-4);
+  color: var(--fg-2);
+  vertical-align: middle;
+}
+
+.automation-voice-flag .icon {
+  width: 13px;
+  height: 13px;
+}
+
+.automation-schedule {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-8) var(--space-16);
+}
+
+.automation-schedule__option {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-8);
+}
+
+.automation-schedule__time {
+  width: 110px;
+}
+
+.automation-schedule__hours {
+  width: 72px;
+}
+
+.automation-window {
+  display: flex;
+  align-items: center;
+  gap: var(--space-8);
+}
+
+.automation-window .field__input {
+  width: auto;
+}
+
+.automation-voice__toggle {
+  display: flex;
+  align-items: center;
+  gap: var(--space-8);
+  min-height: 34px;
+  color: var(--fg-2);
+}
+
+.automation-runs__body {
+  min-height: 0;
+  overflow: auto;
+}
+
+.automation-runs__blank {
+  padding: var(--space-24);
+  text-align: center;
+  color: var(--fg-2);
+}
+
+.automation-run-detail > td {
+  padding: var(--space-8) var(--space-16);
+  background: var(--surface-hover);
+  border-top: none;
+}
+
+.automation-run-detail p {
+  margin: var(--space-2) 0;
+  font-size: var(--text-xs);
+  color: var(--fg-2);
+  overflow-wrap: anywhere;
+}
+
 .col-files-actions {
   width: 1%;
   white-space: nowrap;

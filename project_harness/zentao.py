@@ -154,13 +154,45 @@ def _first(data: Any, key: str) -> dict:
 
 
 def _normalize_story(row: dict) -> Dict[str, str]:
-    """禅道需求 → 统一结构：spec 是需求描述、verify 是验收标准。"""
+    """禅道需求 → 统一结构：spec 是需求描述、verify 是验收标准。
+
+    除四段正文外还带筛选用字段（priority / assigned_to / status / module /
+    est_started / deadline），缺失一律补空串，禅道版本差异收敛在本层。
+    """
     return {
         "id": str(row.get("id") or ""),
         "title": str(row.get("title") or ""),
         "description": str(row.get("spec") or row.get("description") or ""),
         "outcome": str(row.get("verify") or ""),
+        "priority": str(row.get("pri") or ""),
+        "assigned_to": _account_of(row.get("assignedTo")),
+        "status": str(row.get("status") or ""),
+        "module": _module_of(row.get("module")),
+        "est_started": _date_of(row.get("estStarted")),
+        "deadline": _date_of(row.get("deadline")),
     }
+
+
+def _account_of(value: Any) -> str:
+    """指派人：可能是账号字符串，也可能是 {"account": "..."} 结构。"""
+    if isinstance(value, dict):
+        return str(value.get("account") or value.get("id") or "")
+    return str(value or "")
+
+
+def _module_of(value: Any) -> str:
+    """所属模块：可能是 id / 名称字符串，也可能是 {"name": ..., "id": ...} 结构。"""
+    if isinstance(value, dict):
+        return str(value.get("name") or value.get("id") or "")
+    return str(value or "")
+
+
+def _date_of(value: Any) -> str:
+    """日期字段统一成 YYYY-MM-DD；空值、占位值（0000-00-00）归一成空串。"""
+    text = str(value or "").strip()[:10]
+    if not text or text.startswith("0000"):
+        return ""
+    return text
 
 
 def _steps_text(steps: Any) -> str:
@@ -184,7 +216,11 @@ def _steps_text(steps: Any) -> str:
 
 
 def _normalize_test(row: dict) -> Dict[str, str]:
-    """禅道测试 → 统一结构：步骤/描述填第一段正文，第二段留空。"""
+    """禅道测试 → 统一结构：步骤/描述填第一段正文，第二段留空。
+
+    与需求一样带筛选用字段（priority / assigned_to / status / module /
+    est_started / deadline），缺失一律补空串。
+    """
     description = _steps_text(row.get("steps"))
     if not description:
         description = str(row.get("desc") or row.get("description") or "")
@@ -193,6 +229,12 @@ def _normalize_test(row: dict) -> Dict[str, str]:
         "title": str(row.get("title") or row.get("name") or ""),
         "description": description,
         "outcome": "",
+        "priority": str(row.get("pri") or row.get("priority") or ""),
+        "assigned_to": _account_of(row.get("assignedTo")),
+        "status": str(row.get("status") or ""),
+        "module": _module_of(row.get("module")),
+        "est_started": _date_of(row.get("estStarted") or row.get("begin")),
+        "deadline": _date_of(row.get("deadline") or row.get("end")),
     }
 
 

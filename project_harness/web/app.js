@@ -73,6 +73,31 @@ const CODE_STATUS_TONE = {
   timeout: 'blocked',
 };
 
+// 自动化任务：类型 / 触发方式 / 执行状态 / 定时方式的文案（与 models.py 的 LABELS 一致）
+const AUTOMATION_TYPE_LABELS = { zentao_sync: '禅道工单自动同步' };
+const AUTOMATION_TRIGGER_LABELS = { schedule: '定时', manual: '手动' };
+const AUTOMATION_RUN_LABELS = {
+  running: '运行中',
+  success: '成功',
+  partial: '部分失败',
+  failed: '失败',
+  stopped: '已停止',
+  skipped: '已跳过',
+};
+const AUTOMATION_RUN_TONE = {
+  running: 'blocked',
+  success: 'passed',
+  partial: 'blocked',
+  failed: 'failed',
+  stopped: 'skipped',
+  skipped: 'untested',
+};
+const AUTOMATION_RUN_TERMINAL = ['success', 'partial', 'failed', 'stopped', 'skipped'];
+const AUTOMATION_WINDOW_FIELD_LABELS = { est_started: '开始时间', deadline: '截止时间' };
+// 提示音：同源静态文件（web/assets/audio/），播放失败一律静默
+const AUTOMATION_AUDIO_URL = '/assets/audio/gongdan_xiao_ya.wav';
+const AUTOMATION_POLL_MS = 2000;
+
 const TYPE_TEXT = {
   requirement: {
     detailHint: '写清楚要做什么、给谁用、有哪些边界情况。',
@@ -221,6 +246,24 @@ const state = {
     projects: [], stories: [], tests: [], kind: 'story', projectId: '', projectName: '',
     selected: null, note: '', tone: '',
   },
+  // 自动化：任务列表 / 当前任务的历史 / 运行中进度；轮询定时器与播报集合是页面内存态
+  automation: {
+    tasks: [],
+    runs: [], // 历史对话框当前任务的执行记录
+    runsTaskId: '', // 历史对话框打开的是哪个任务
+    lastRuns: {}, // task_id -> 最近一次执行记录（列表「最近执行」列）
+    running: {}, // task_id -> {run_id, processed, total, started_at}
+    loadedProjectId: '', // 当前这份任务列表是哪个项目的
+    editingId: null, // 正在编辑的任务 id（null = 新建）
+    ztProjects: [], // 对话框里的禅道项目下拉
+    zentaoConnected: false, // 打开对话框时禅道连接是否已验证
+    pollTimer: null, // 运行中轮询定时器
+    polling: false,
+    knownRunIds: new Set(), // 已见过的执行 id（首次拉取整批登记为基线，不回放）
+    playedRunIds: new Set(), // 已播过提示音的执行 id
+    baselineDone: false, // 首次执行历史拉取是否已登记基线
+  },
+  automationError: '', // 自动化任务列表最近一次加载失败的原因
   // 详情侧栏的纯内存 UI 态：不落盘、不进 settings
   ui: { activityExpanded: false, runsExpanded: false },
   freshId: null, // 刚保存的那条，列表里闪一下
@@ -597,6 +640,44 @@ const el = {
   planSubmit: $('plan-submit'),
   filesCount: $('files-count'),
   filesPage: $('files-page'),
+  automationCount: $('automation-count'),
+  automationPage: $('automation-page'),
+  automationRows: $('automation-rows'),
+  automationError: $('automation-error'),
+  automationErrorText: $('automation-error-text'),
+  automationRetry: $('automation-retry'),
+  automationBlank: $('automation-blank'),
+  automationBlankAction: $('automation-blank-action'),
+  automationAdd: $('automation-add'),
+  automationRunningHint: $('automation-running-hint'),
+  automationDialog: $('automation-dialog'),
+  automationForm: $('automation-form'),
+  automationDialogTitle: $('automation-dialog-title'),
+  automationSummary: $('automation-summary'),
+  automationName: $('automation-name'),
+  automationNameError: $('automation-name-error'),
+  automationType: $('automation-type'),
+  automationTypeError: $('automation-type-error'),
+  automationScheduleTime: $('automation-schedule-time'),
+  automationIntervalHours: $('automation-interval-hours'),
+  automationScheduleError: $('automation-schedule-error'),
+  automationZtProject: $('automation-zt-project'),
+  automationZtProjectError: $('automation-zt-project-error'),
+  automationFilterKind: $('automation-filter-kind'),
+  automationFilterPriority: $('automation-filter-priority'),
+  automationFilterAssignee: $('automation-filter-assignee'),
+  automationFilterStatus: $('automation-filter-status'),
+  automationFilterModule: $('automation-filter-module'),
+  automationWindowField: $('automation-window-field'),
+  automationWindowDays: $('automation-window-days'),
+  automationWindowError: $('automation-window-error'),
+  automationTargetType: $('automation-target-type'),
+  automationVoiceNotify: $('automation-voice-notify'),
+  automationSubmit: $('automation-submit'),
+  automationRunsDialog: $('automation-runs-dialog'),
+  automationRunsTitle: $('automation-runs-title'),
+  automationRunsRows: $('automation-runs-rows'),
+  automationRunsBlank: $('automation-runs-blank'),
   filesSearch: $('files-search'),
   filesTable: $('files-table'),
   filesRows: $('files-rows'),
@@ -993,6 +1074,7 @@ function confirmDialog({ title, message, okLabel = '删除' }) {
 }
 
 function settleConfirm(value) {
+
   if (!confirmSettle) return;
   const resolve = confirmSettle;
   confirmSettle = null;
@@ -4110,6 +4192,7 @@ function renderSectionCounts() {
   );
   el.itemsCount.textContent = String(itemTotal);
   el.testCount.textContent = String(caseTotal + state.plans.length);
+  el.automationCount.textContent = String(state.automation.tasks.length);
 }
 
 function renderAll() {
@@ -4126,6 +4209,7 @@ function renderAll() {
   renderDetail();
   renderTests();
   renderFiles();
+  renderAutomation();
   renderConfig();
   renderSectionCounts();
 }
@@ -4146,9 +4230,9 @@ function planRange(plan) {
   return `${shortDate(plan.start_at) || '未定'} ~ ${shortDate(plan.end_at) || '未定'}`;
 }
 
-/** 工单 / 测试 / 资料互斥：切走时把本区的工具栏、列表整块收起来。 */
+/** 工单 / 测试 / 资料 / 自动化 / 配置互斥：切走时把本区的工具栏、列表整块收起来。 */
 function renderSection() {
-  const section = ['tests', 'files', 'config'].includes(state.section) ? state.section : 'items';
+  const section = ['tests', 'files', 'automation', 'config'].includes(state.section) ? state.section : 'items';
   el.workspace.dataset.section = section;
   Array.from(el.sectionTabs.querySelectorAll('[role="tab"]')).forEach((tab) => {
     const active = tab.dataset.section === section;
@@ -4160,7 +4244,540 @@ function renderSection() {
   el.itemsContent.hidden = section !== 'items';
   el.testPage.hidden = section !== 'tests';
   el.filesPage.hidden = section !== 'files';
+  el.automationPage.hidden = section !== 'automation';
   el.configPage.hidden = section !== 'config';
+}
+
+// ── 渲染：自动化 ──────────────────────────────────────────
+
+/** 定时摘要：「每天 09:30」/「每隔 6 小时」。 */
+function automationScheduleSummary(task) {
+  if (task.schedule_kind === 'interval') return `每隔 ${task.interval_hours} 小时`;
+  return `每天 ${task.schedule_time || '--:--'}`;
+}
+
+function automationTaskById(taskId) {
+  return state.automation.tasks.find((task) => task.id === taskId) || null;
+}
+
+/** 自动化状态整体作废：切项目 / 项目身份变化时调用（任务列表、播报基线、轮询都按项目隔离）。 */
+function resetAutomationState() {
+  if (state.automation.pollTimer) {
+    clearInterval(state.automation.pollTimer);
+    state.automation.pollTimer = null;
+  }
+  state.automation.tasks = [];
+  state.automation.runs = [];
+  state.automation.runsTaskId = '';
+  state.automation.lastRuns = {};
+  state.automation.running = {};
+  state.automation.loadedProjectId = '';
+  state.automationError = '';
+  state.automation.baselineDone = false;
+  state.automation.knownRunIds = new Set();
+  state.automation.playedRunIds = new Set();
+}
+
+/** 拉任务列表与每任务最近一条执行记录；失败时保留旧列表并标出错误。 */
+async function refreshAutomation() {
+  if (!state.projectId) return;
+  const result = await call('list_automation_tasks', state.projectId);
+  if (!result.ok) {
+    state.automationError = result.error || '加载失败';
+    renderAutomation();
+    return;
+  }
+  state.automationError = '';
+  state.automation.loadedProjectId = state.projectId;
+  state.automation.tasks = result.tasks || [];
+  state.automation.running = result.running || {};
+  state.automation.lastRuns = {};
+  // 每任务补一条最近执行（任务数量个位数，串行拉取）
+  for (const task of state.automation.tasks) {
+    const runs = await call('list_automation_runs', task.id, 1);
+    if (runs.ok && runs.runs.length) state.automation.lastRuns[task.id] = runs.runs[0];
+  }
+  renderAutomation();
+  ensureAutomationPolling();
+  await registerAutomationBaseline();
+}
+
+/** 只拉任务定义（保存 / 启停 / 删除后），不动基线与轮询。 */
+async function refreshAutomationTasks() {
+  if (!state.projectId) return;
+  const result = await call('list_automation_tasks', state.projectId);
+  if (!result.ok) return;
+  state.automation.tasks = result.tasks || [];
+  state.automation.running = result.running || state.automation.running;
+  renderAutomation();
+}
+
+/**
+ * 刷新不回放的基线：首次进入分区时把各任务已有的执行 id 整批登记为「已知」，
+ * 之后只播报基线之后新完成的执行。
+ */
+async function registerAutomationBaseline() {
+  if (state.automation.baselineDone) return;
+  state.automation.baselineDone = true;
+  for (const task of state.automation.tasks) {
+    const result = await call('list_automation_runs', task.id, 50);
+    if (!result.ok) continue;
+    result.runs.forEach((run) => state.automation.knownRunIds.add(run.id));
+  }
+}
+
+function renderAutomation() {
+  const { tasks, running } = state.automation;
+  el.automationCount.textContent = String(tasks.length);
+  el.automationError.hidden = !state.automationError;
+  if (state.automationError) el.automationErrorText.textContent = state.automationError;
+  el.automationBlank.hidden = tasks.length > 0 || Boolean(state.automationError);
+  el.automationRunningHint.hidden = !Object.keys(running || {}).length;
+  el.automationRows.replaceChildren(...tasks.map(renderAutomationRow));
+}
+
+/** 一行任务：名称 / 类型 / 定时摘要 / 启停 / 下次执行 / 最近执行 / 操作。 */
+function renderAutomationRow(task) {
+  const progress = state.automation.running[task.id];
+  const lastRun = (state.automation.lastRuns || {})[task.id];
+  const row = document.createElement('tr');
+  row.className = 'item';
+  row.dataset.id = task.id;
+  row.innerHTML = html`
+    <td>
+      <span class="item__title">${task.name}</span>
+      ${task.voice_notify ? html`<span class="automation-voice-flag" title="语音播报提示已开启">${icon('i-bell')}</span>` : ''}
+    </td>
+    <td>${AUTOMATION_TYPE_LABELS[task.type] || task.type}</td>
+    <td>${automationScheduleSummary(task)}</td>
+    <td class="col-status">
+      <label class="automation-toggle" title="${task.enabled ? '启用' : '停用'}">
+        <input type="checkbox" data-action="toggle" ${task.enabled ? 'checked' : ''}
+          ${progress ? 'disabled' : ''} aria-label="启用或停用任务">
+      </label>
+    </td>
+    <td class="col-date">${task.enabled && task.next_run_at ? task.next_run_at.slice(5, 16) : '—'}</td>
+    <td class="col-status">
+      ${progress
+        ? html`<span class="pill" data-result="blocked">已处理 ${progress.processed}/${progress.total}</span>`
+        : lastRun
+          ? html`<span class="pill" data-result="${AUTOMATION_RUN_TONE[lastRun.status] || 'untested'}"
+              title="${lastRun.finished_at || lastRun.started_at}">${AUTOMATION_RUN_LABELS[lastRun.status] || lastRun.status}</span>`
+          : '—'}
+    </td>
+    <td class="col-files-actions">
+      <div class="row-actions">
+        ${progress
+          ? html`<button type="button" class="icon-button" data-action="stop" title="停止运行">${icon('i-stop')}</button>`
+          : html`<button type="button" class="icon-button" data-action="run" title="立即运行"
+              ${task.enabled ? '' : 'disabled'}>${icon('i-play')}</button>`}
+        <button type="button" class="icon-button" data-action="runs" title="执行历史">${icon('i-history')}</button>
+        <button type="button" class="icon-button" data-action="edit" title="编辑">${icon('i-edit')}</button>
+        <button type="button" class="icon-button button--danger-text" data-action="delete" title="删除">${icon('i-trash')}</button>
+      </div>
+    </td>`;
+  return row;
+}
+
+/** 轮询管理：当前项目存在启用中任务时每 2 秒拉一次运行状态，否则停掉。 */
+function ensureAutomationPolling() {
+  const should = Boolean(state.projectId)
+    && state.automation.tasks.some((task) => task.enabled);
+  if (should && !state.automation.pollTimer) {
+    state.automation.pollTimer = setInterval(() => {
+      pollAutomationStatus().catch(reportError);
+    }, AUTOMATION_POLL_MS);
+    pollAutomationStatus().catch(reportError);
+  } else if (!should && state.automation.pollTimer) {
+    clearInterval(state.automation.pollTimer);
+    state.automation.pollTimer = null;
+  }
+}
+
+async function pollAutomationStatus() {
+  if (!state.projectId || state.automation.polling) return;
+  state.automation.polling = true;
+  try {
+    const result = await call('automation_status', state.projectId);
+    if (result.ok) {
+      state.automation.running = result.running || {};
+      if (state.section === 'automation') renderAutomation();
+    }
+    // 完成感知不依赖「看到过 running」：执行可能比轮询间隔还短。每次轮询都对每个
+    // 启用任务拉最近历史，新出现的终态 run 就是新完成（本地调用、毫秒级成本）。
+    for (const task of state.automation.tasks) {
+      if (task.enabled) await settleTaskRuns(task.id);
+    }
+  } finally {
+    state.automation.polling = false;
+  }
+}
+
+/**
+ * 一次执行落定：拉该任务的最新历史，对「没见过的新终态 run」做语音播报判定
+ * （终态 + 有同步成果 + 开了开关）并 toast 汇总；没有新 run 时什么都不做。
+ * 非终态的 run 不登记——等它终态后下一轮再判定。
+ */
+async function settleTaskRuns(taskId) {
+  const result = await call('list_automation_runs', taskId, 10);
+  if (!result.ok) return;
+  const runs = result.runs || [];
+  const task = automationTaskById(taskId);
+  const fresh = runs
+    .filter((run) => !state.automation.knownRunIds.has(run.id))
+    .sort((a, b) => (a.started_at < b.started_at ? -1 : 1));
+  let settled = false;
+  let needReload = false;
+  fresh.forEach((run) => {
+    if (!AUTOMATION_RUN_TERMINAL.includes(run.status)) return; // 非终态等下一轮
+    state.automation.knownRunIds.add(run.id);
+    settled = true;
+    if (run.created_count + run.updated_count > 0) needReload = true;
+    toastAutomationRun(task, run);
+    if (
+      run.created_count + run.updated_count > 0
+      && task && task.voice_notify
+      && !state.automation.playedRunIds.has(run.id)
+    ) {
+      state.automation.playedRunIds.add(run.id);
+      playAutomationAudio();
+    }
+  });
+  if (!settled) return;
+  await refreshAutomationTasks();
+  if (el.automationRunsDialog.open && state.automation.runsTaskId === taskId) {
+    state.automation.runs = runs;
+    renderAutomationRuns();
+  }
+  // 同步动了工单：刷新工单区（后台执行创建的工单不会自己出现在列表里）
+  if (needReload) await reloadAndRender();
+}
+
+/** 执行完成的 toast：「新增 x · 更新 y · 失败 z · 重复跳过 w」，为 0 的项不显示。 */
+function toastAutomationRun(task, run) {
+  const parts = [];
+  if (run.created_count) parts.push(`新增 ${run.created_count}`);
+  if (run.updated_count) parts.push(`更新 ${run.updated_count}`);
+  if (run.failed_count) parts.push(`失败 ${run.failed_count}`);
+  if (run.duplicate_count) parts.push(`重复跳过 ${run.duplicate_count}`);
+  const label = AUTOMATION_RUN_LABELS[run.status] || run.status;
+  const summary = parts.length ? `：${parts.join(' · ')}` : '';
+  const tone = run.status === 'failed' ? 'error' : 'info';
+  toast(`自动化「${task ? task.name : run.task_name}」${label}${summary}`, tone);
+}
+
+/** 语音播报：一次执行最多播一次；文件缺失 / 无声卡 / 自动播放被拒都静默忽略。 */
+function playAutomationAudio() {
+  try {
+    const audio = new Audio(AUTOMATION_AUDIO_URL);
+    audio.onerror = () => {};
+    const played = audio.play();
+    if (played && typeof played.catch === 'function') played.catch(() => {});
+  } catch (error) { /* 静默：播放失败不影响界面与执行结果 */ }
+}
+
+/** 启停开关：规则 B 命中时弹确认；取消则开关回退原状态且不落库（乐观 UI 回退）。 */
+async function toggleAutomationEnabled(task, checkbox) {
+  const enabled = checkbox.checked;
+  const result = await call('set_automation_task_enabled', task.id, enabled);
+  if (result.ok && result.warning) {
+    const confirmed = await confirmAutomationWarning(result.warning);
+    if (!confirmed) {
+      checkbox.checked = !enabled; // 回退到原状态，不整页重绘
+      return;
+    }
+    const retried = await call('set_automation_task_enabled', task.id, enabled, true);
+    if (!retried.ok) {
+      checkbox.checked = !enabled;
+      toast(retried.error || '操作失败', 'error');
+      return;
+    }
+    applyAutomationTask(retried.task);
+    return;
+  }
+  if (!result.ok) {
+    checkbox.checked = !enabled;
+    toast(result.error || '操作失败', 'error');
+    return;
+  }
+  applyAutomationTask(result.task);
+}
+
+function applyAutomationTask(task) {
+  const index = state.automation.tasks.findIndex((entry) => entry.id === task.id);
+  if (index >= 0) state.automation.tasks[index] = task;
+  renderAutomation();
+  ensureAutomationPolling();
+}
+
+/** 规则 B 确认框：列出引用同一禅道项目的其他项目名与任务名；保存与启停共用。 */
+async function confirmAutomationWarning(warning) {
+  return confirmDialog({
+    title: '禅道项目已被引用',
+    message: warning.message || '该禅道项目已被其他项目的自动化任务引用，确认继续？',
+    okLabel: '继续',
+  });
+}
+
+/** 打开任务对话框；taskId 为空是新建。运行中打开时表单只读、保存禁用。 */
+async function openAutomationDialog(taskId) {
+  const dialog = el.automationDialog;
+  const task = taskId ? automationTaskById(taskId) : null;
+  state.automation.editingId = task ? task.id : null;
+  const running = task ? Boolean(state.automation.running[task.id]) : false;
+  el.automationForm.reset();
+  el.automationSummary.hidden = true;
+  [el.automationNameError, el.automationTypeError, el.automationScheduleError,
+    el.automationZtProjectError, el.automationWindowError].forEach((node) => { node.hidden = true; });
+  el.automationDialogTitle.textContent = task ? '编辑自动化任务' : '新建自动化任务';
+  // 类型下拉：只有一个类型，禅道未连接时置灰并提示
+  const status = await call('zentao_status');
+  state.automation.zentaoConnected = Boolean(status.ok && status.connected);
+  el.automationType.replaceChildren();
+  Object.entries(AUTOMATION_TYPE_LABELS).forEach(([value, label]) => {
+    const option = document.createElement('option');
+    option.value = value;
+    option.textContent = state.automation.zentaoConnected
+      ? label : `${label}（请先在设置页完成禅道配置）`;
+    option.disabled = !state.automation.zentaoConnected;
+    el.automationType.append(option);
+  });
+  // 禅道项目下拉（仅已连接时拉取）
+  el.automationZtProject.replaceChildren(new Option('请选择禅道项目', ''));
+  state.automation.ztProjects = [];
+  if (state.automation.zentaoConnected) {
+    const projects = await call('zentao_projects');
+
+    if (projects.ok) {
+      state.automation.ztProjects = projects.projects || [];
+      state.automation.ztProjects.forEach((ztProject) => {
+        el.automationZtProject.append(new Option(ztProject.name, ztProject.id));
+      });
+    }
+  }
+  // 目标本地类型下拉：留空＝默认类型
+  el.automationTargetType.replaceChildren(new Option('默认类型', ''));
+  state.types.forEach((type) => {
+    el.automationTargetType.append(new Option(type.name, type.key));
+  });
+
+  // 回填
+  el.automationName.value = task ? task.name : '';
+  const scheduleKind = task ? task.schedule_kind : 'daily';
+  el.automationForm.querySelectorAll('[name="automation-schedule-kind"]').forEach((radio) => {
+    radio.checked = radio.value === scheduleKind;
+  });
+  el.automationScheduleTime.value = task && task.schedule_time ? task.schedule_time : '09:30';
+  el.automationIntervalHours.value = task && task.interval_hours ? task.interval_hours : 6;
+  el.automationZtProject.value = task ? task.filter_zt_project : '';
+  el.automationFilterKind.value = task ? task.filter_kind : '';
+  el.automationFilterPriority.value = task ? task.filter_priority : '';
+  el.automationFilterAssignee.value = task ? task.filter_assignee : '';
+  el.automationFilterStatus.value = task ? task.filter_status : '';
+  el.automationFilterModule.value = task ? task.filter_module : '';
+  el.automationWindowField.value = task ? task.window_date_field : '';
+  el.automationWindowDays.value = task && task.window_days ? task.window_days : 3;
+  el.automationTargetType.value = task ? task.target_type : '';
+  el.automationVoiceNotify.checked = task ? Boolean(task.voice_notify) : false;
+  // 运行中打开：表单整体只读、保存禁用
+  el.automationForm.querySelectorAll('input, select').forEach((input) => {
+    input.disabled = running;
+  });
+  el.automationSubmit.disabled = running;
+  if (running) {
+    el.automationSummary.textContent = '任务正在运行，请先停止';
+    el.automationSummary.hidden = false;
+  }
+  openDialog(dialog);
+}
+
+async function submitAutomationForm(event) {
+  event.preventDefault();
+  [el.automationNameError, el.automationTypeError, el.automationScheduleError,
+    el.automationZtProjectError, el.automationWindowError].forEach((node) => { node.hidden = true; });
+  el.automationSummary.hidden = true;
+  const name = el.automationName.value.trim();
+  if (!name) {
+    showFieldError(el.automationName, el.automationNameError, '任务名称不能为空');
+    return;
+  }
+  const scheduleKind = el.automationForm.querySelector(
+    '[name="automation-schedule-kind"]:checked').value;
+  const windowField = el.automationWindowField.value;
+  const windowDays = Number(el.automationWindowDays.value) || 0;
+  // 日期字段与天数同时设置或同时留空（天数有默认值，只看字段选择与天数合法性）
+  if (windowField && !(windowDays >= 1 && windowDays <= 365)) {
+    showFieldError(el.automationWindowDays, el.automationWindowError, '日程窗口天数须在 1-365 之间');
+    return;
+  }
+  const ztOption = el.automationZtProject.selectedOptions[0];
+  const data = {
+    id: state.automation.editingId || '',
+    name,
+    type: 'zentao_sync',
+    schedule_kind: scheduleKind,
+    schedule_time: scheduleKind === 'daily' ? el.automationScheduleTime.value : '',
+    interval_hours: scheduleKind === 'interval' ? Number(el.automationIntervalHours.value) || 0 : 0,
+    filter_zt_project: el.automationZtProject.value,
+    filter_zt_project_name: ztOption && ztOption.value ? ztOption.textContent : '',
+    filter_kind: el.automationFilterKind.value,
+    filter_priority: el.automationFilterPriority.value,
+    filter_assignee: el.automationFilterAssignee.value.trim(),
+    filter_status: el.automationFilterStatus.value.trim(),
+    filter_module: el.automationFilterModule.value.trim(),
+    window_date_field: windowField,
+    window_days: windowField ? windowDays : 0,
+    target_type: el.automationTargetType.value,
+    voice_notify: el.automationVoiceNotify.checked ? 1 : 0,
+  };
+  const result = await busy(
+    el.automationSubmit, '保存中…', () => call('save_automation_task', state.projectId, data));
+  if (result.ok && result.warning) {
+    // 规则 B：确认后带 confirmed 重发，取消则表单保持原状、不落库
+    const confirmed = await confirmAutomationWarning(result.warning);
+    if (!confirmed) return;
+    const retried = await busy(el.automationSubmit, '保存中…', () => call(
+      'save_automation_task', state.projectId, { ...data, confirmed: true }));
+    if (!retried.ok) {
+      applyFailure(el.automationForm, retried);
+      return;
+    }
+    closeDialog(el.automationDialog);
+    state.automation.tasks = retried.tasks;
+    renderAutomation();
+    ensureAutomationPolling();
+    toast('已保存自动化任务');
+    return;
+  }
+  if (!result.ok) {
+    applyFailure(el.automationForm, result);
+    return;
+  }
+  closeDialog(el.automationDialog);
+  state.automation.tasks = result.tasks;
+  renderAutomation();
+  ensureAutomationPolling();
+  toast('已保存自动化任务');
+}
+
+async function runAutomationTask(taskId) {
+  const result = await call('run_automation_task', taskId);
+  if (!result.ok) {
+    toast(result.error || '启动失败', result.kind === 'busy' ? 'info' : 'error');
+    return;
+  }
+  toast('已开始执行');
+  ensureAutomationPolling();
+  await pollAutomationStatus();
+}
+
+async function stopAutomationRun(taskId) {
+  await call('stop_automation_run', taskId);
+  toast('已请求停止，当前条目处理完后终止');
+}
+
+/** 任务行操作按钮分发（guard 锁行容器防连点；toggle 不经过这里）。 */
+const handleAutomationRowClick = guard(async (event) => {
+  const button = event.target.closest('[data-action]');
+  if (!button) return;
+  const row = button.closest('tr[data-id]');
+  if (!row) return;
+  const task = automationTaskById(row.dataset.id);
+  if (!task) return;
+  const action = button.dataset.action;
+  if (action === 'run') await runAutomationTask(task.id);
+  else if (action === 'stop') await stopAutomationRun(task.id);
+  else if (action === 'runs') openAutomationRuns(task.id);
+  else if (action === 'edit') await openAutomationDialog(task.id);
+  else if (action === 'delete') await deleteAutomationTask(task);
+});
+
+async function deleteAutomationTask(task) {
+  const confirmed = await confirmDialog({
+    title: '删除自动化任务',
+    message: `删除「${task.name}」？已同步的工单和执行历史会保留。`,
+    okLabel: '删除',
+  });
+  if (!confirmed) return;
+  const result = await call('delete_automation_task', task.id);
+  if (!result.ok) {
+    toast(result.error || '删除失败', 'error');
+    return;
+  }
+  state.automation.tasks = state.automation.tasks.filter((entry) => entry.id !== task.id);
+  renderAutomation();
+  ensureAutomationPolling();
+  toast('已删除任务');
+}
+
+/** 执行历史对话框：触发 / 起止 / 状态 / 五项统计 / 结果说明；带明细的行内可展开。 */
+function openAutomationRuns(taskId) {
+  const task = automationTaskById(taskId);
+  state.automation.runsTaskId = taskId;
+  state.automation.runs = [];
+  el.automationRunsTitle.textContent = `执行历史 · ${task ? task.name : ''}`;
+  renderAutomationRuns();
+  openDialog(el.automationRunsDialog);
+  call('list_automation_runs', taskId, 50).then((result) => {
+    if (!result.ok) return;
+    state.automation.runs = result.runs || [];
+    // 历史对话框里的拉取同样登记基线（这些 run 不触发播报）
+    state.automation.runs.forEach((run) => {
+      if (!AUTOMATION_RUN_TERMINAL.includes(run.status)) return;
+      state.automation.knownRunIds.add(run.id);
+    });
+    renderAutomationRuns();
+  }).catch(reportError);
+}
+
+function renderAutomationRuns() {
+  const runs = state.automation.runs || [];
+  el.automationRunsBlank.hidden = runs.length > 0;
+  el.automationRunsRows.replaceChildren(...runs.map(renderAutomationRunRow));
+}
+
+function renderAutomationRunRow(run) {
+  const fragment = document.createDocumentFragment();
+  const row = document.createElement('tr');
+  row.className = 'item';
+  let detail = [];
+  if (run.detail) {
+    try { detail = JSON.parse(run.detail); } catch (error) { detail = []; }
+  }
+  row.innerHTML = html`
+    <td>${AUTOMATION_TRIGGER_LABELS[run.trigger_kind] || run.trigger_kind}</td>
+    <td class="col-date">${(run.started_at || '').slice(5, 16)}</td>
+    <td class="col-date">${run.finished_at ? run.finished_at.slice(5, 16) : '—'}</td>
+    <td class="col-status"><span class="pill" data-result="${AUTOMATION_RUN_TONE[run.status] || 'untested'}">${AUTOMATION_RUN_LABELS[run.status] || run.status}</span></td>
+    <td class="col-status">${run.created_count}</td>
+    <td class="col-status">${run.updated_count}</td>
+    <td class="col-status">${run.failed_count}</td>
+    <td class="col-status">${run.skipped_count}</td>
+    <td class="col-status">${run.duplicate_count}</td>
+    <td>${run.message || ''}
+      ${detail.length ? html`<button type="button" class="button button--tiny button--ghost" data-action="detail">明细 ${detail.length}</button>` : ''}
+    </td>`;
+  fragment.append(row);
+  if (detail.length) {
+    const detailRow = document.createElement('tr');
+    detailRow.className = 'automation-run-detail';
+    detailRow.hidden = true;
+    const cell = document.createElement('td');
+    cell.colSpan = 10;
+    cell.replaceChildren(...detail.map((entry) => {
+      const line = document.createElement('p');
+      line.textContent = entry.kind === 'duplicate'
+        ? `重复跳过 ${entry.object || ''} ${entry.title || ''}：${entry.reason || ''}`
+        : `失败 ${entry.object || ''} ${entry.title || ''}：${entry.reason || ''}`;
+      return line;
+    }));
+    detailRow.append(cell);
+    fragment.append(detailRow);
+    row.querySelector('[data-action="detail"]').addEventListener('click', () => {
+      detailRow.hidden = !detailRow.hidden;
+    });
+  }
+  return fragment;
 }
 
 function renderTestTabs() {
@@ -5376,6 +5993,10 @@ function reconcileSelection() {
 }
 
 async function reloadAndRender() {
+  // 自动化状态属于上一个项目时整体作废（任务列表、播报基线、轮询都按项目隔离）
+  if (state.automation.loadedProjectId && state.automation.loadedProjectId !== state.projectId) {
+    resetAutomationState();
+  }
   requestSeq += 1;
   const mine = requestSeq;
   state.itemsLoading = true;
@@ -5484,7 +6105,7 @@ async function reloadPlan() {
 }
 
 async function setSection(section) {
-  const next = ['tests', 'files', 'config'].includes(section) ? section : 'items';
+  const next = ['tests', 'files', 'automation', 'config'].includes(section) ? section : 'items';
   if (state.section === next) return;
   state.section = next;
   closeMenu();
@@ -5493,6 +6114,8 @@ async function setSection(section) {
     await refreshTests();
   } else if (next === 'files') {
     await refreshFiles();
+  } else if (next === 'automation') {
+    await refreshAutomation();
   } else if (next === 'config') {
     renderConfig();
   } else {
@@ -5762,6 +6385,7 @@ async function selectProject(projectId) {
   state.progress = null;
   state.testView = 'cases';
   state.testKeyword = '';
+  resetAutomationState(); // 自动化：切项目后任务列表与播报基线都作废
   state.codeFiles = [];
   state.codeUntested = [];
   state.codeOrphans = [];
@@ -7530,6 +8154,26 @@ function bind() {
     if (file) openFileDialog(file);
   }));
   el.fileDetailDelete.addEventListener('click', guard(() => handleFileAction(state.fileSelectedId, 'delete')));
+
+  // 自动化：新建 / 编辑 / 启停 / 立即运行 / 停止 / 历史 / 删除
+  el.automationAdd.addEventListener('click', guard(() => openAutomationDialog(null)));
+  el.automationBlankAction.addEventListener('click', guard(() => openAutomationDialog(null)));
+  el.automationRetry.addEventListener('click', guard(refreshAutomation));
+  el.automationForm.addEventListener('submit', guard(submitAutomationForm));
+  // toggle 的 click 不进 guard：它的 change 事件紧随 click 同步触发，
+  // 若 click 在 guard 里占锁，change 会被同一把锁（pending 窗口）吞掉
+  el.automationRows.addEventListener('click', (event) => {
+    const button = event.target.closest('[data-action]');
+    if (!button || button.dataset.action === 'toggle') return;
+    handleAutomationRowClick(event);
+  });
+  el.automationRows.addEventListener('change', guard(async (event) => {
+    const checkbox = event.target.closest('input[data-action="toggle"]');
+    if (!checkbox) return;
+    const row = checkbox.closest('tr[data-id]');
+    const task = row && automationTaskById(row.dataset.id);
+    if (task) await toggleAutomationEnabled(task, checkbox);
+  }));
   let fileSearchTimer = 0;
   el.filesSearch.addEventListener('input', () => {
     window.clearTimeout(fileSearchTimer);
@@ -8412,6 +9056,26 @@ window.harness = {
     settingsTab: state.settingsTab,
     section: state.section,
     testView: state.testView,
+    automation: {
+      tasks: state.automation.tasks.map((task) => ({
+        id: task.id,
+        name: task.name,
+        enabled: task.enabled,
+        voice_notify: task.voice_notify,
+        schedule: automationScheduleSummary(task),
+        next_run_at: task.next_run_at,
+      })),
+      running: { ...state.automation.running },
+      runs: (state.automation.runs || []).map((run) => ({
+        id: run.id, status: run.status, created_count: run.created_count,
+        updated_count: run.updated_count, duplicate_count: run.duplicate_count,
+      })),
+      playedRunIds: Array.from(state.automation.playedRunIds),
+      knownRunIds: Array.from(state.automation.knownRunIds),
+      dialog: el.automationDialog.open,
+      runsDialog: el.automationRunsDialog.open,
+      blank: !el.automationBlank.hidden,
+    },
     caseRefs: state.cases.map((entry) => entry.ref),
     cases: state.cases.map((entry) => ({
       ref: entry.ref,

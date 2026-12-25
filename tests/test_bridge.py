@@ -46,6 +46,9 @@ PUBLIC_METHODS = {
     "zentao_status", "zentao_save_config", "zentao_clear_config", "zentao_projects",
     "zentao_stories", "zentao_tests", "zentao_object_detail", "zentao_create_item",
     "zentao_item_source",
+    "list_automation_tasks", "save_automation_task", "delete_automation_task",
+    "set_automation_task_enabled", "run_automation_task", "stop_automation_run",
+    "list_automation_runs", "automation_status",
 }
 
 
@@ -916,12 +919,14 @@ class TestApiTests(unittest.TestCase):
         probe.assert_called_once_with(str(root))
 
     def test_check_environment_returns_tool_statuses(self):
-        """环境监测把 Git / npm / openspec / Go / PHP / Java 的安装与版本原样带回前端。"""
+        """环境监测把 Git / npm / openspec / LeanSpec / Go / PHP / Java 的安装与版本原样带回前端。"""
         payload = [
             {"key": "git", "name": "Git", "installed": True, "version": "git version 2.55.0",
              "path": "C:/Git/git.exe", "hint": "版本控制命令行"},
             {"key": "npm", "name": "npm", "installed": False, "version": "", "path": "",
              "hint": "Node.js 包管理器"},
+            {"key": "leanspec", "name": "LeanSpec", "installed": True, "version": "0.11.0",
+             "path": "C:/node/leanspec.cmd", "hint": "轻量级规格驱动开发工具"},
         ]
         with mock.patch.object(bridge.environment, "probe_tools", return_value=payload) as probe:
             result = self.api.check_environment()
@@ -1391,6 +1396,160 @@ class ProjectStatusApiTestCase(ApiTestCase):
         document = self.api.export_project(self.blog.id)["content"]
         self.assertIn("待评审 1", document)
         self.assertIn("| REQ-002 | 评审工单 | 待评审 | 中 |", document)
+
+
+class AutomationApiTestCase(unittest.TestCase):
+    """自动化任务端点：校验映射、运行中保护、规则 B 警告确认、规则 A 手动兜底。"""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name)
+        self.store = Store(self.tmp / "api.db")
+        self.addCleanup(self.store.close)
+        self.api = Api(self.store, mode="window", start_scheduler=False)
+        self.project = self.store.create_project("项目A")
+        self.other = self.store.create_project("项目B")
+        self.store.set_setting("zentao_connected", "1")
+
+    def _data(self, **overrides):
+        data = {"name": "每日同步", "type": "zentao_sync", "schedule_kind": "daily",
+                "schedule_time": "09:30", "filter_zt_project": "12",
+                "filter_zt_project_name": "禅道项目X"}
+        data.update(overrides)
+        return data
+
+    def test_save_requires_verified_zentao_connection(self):
+        self.store.set_setting("zentao_connected", "0")
+        result = self.api.save_automation_task(self.project.id, self._data())
+        self.assertEqual((result["ok"], result["kind"], result["field"]),
+                         (False, "validation", "type"))
+
+    def test_save_and_list_roundtrip(self):
+        result = self.api.save_automation_task(self.project.id, self._data(voice_notify=1))
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["task"]["voice_notify"], 1)
+        listed = self.api.list_automation_tasks(self.project.id)
+        self.assertEqual([t["name"] for t in listed["tasks"]], ["每日同步"])
+        self.assertEqual(listed["running"], {})
+
+    def test_validation_errors_carry_field(self):
+        bad_name = self.api.save_automation_task(self.project.id, self._data(name=""))
+        self.assertEqual((bad_name["kind"], bad_name["field"]), ("validation", "name"))
+        self.api.save_automation_task(self.project.id, self._data())
+        dup = self.api.save_automation_task(self.project.id, self._data())
+        self.assertEqual((dup["ok"], dup["kind"], dup["field"]), (False, "duplicate", "name"))
+        bad_schedule = self.api.save_automation_task(
+            self.project.id, self._data(name="B", schedule_time="25:00"))
+        self.assertEqual(bad_schedule["field"], "schedule")
+        no_project = self.api.save_automation_task(
+            self.project.id, self._data(name="C", filter_zt_project=""))
+        self.assertEqual(no_project["field"], "filter_zt_project")
+
+    def test_list_automation_tasks_unknown_project(self):
+        result = self.api.list_automation_tasks("nobody")
+        self.assertEqual((result["ok"], result["kind"]), (False, "not_found"))
+
+    def test_rule_b_warning_blocks_save_until_confirmed(self):
+        self.api.save_automation_task(self.project.id, self._data())
+        warned = self.api.save_automation_task(self.other.id, self._data(name="B同步"))
+        self.assertTrue(warned["ok"])
+        self.assertEqual(warned["warning"]["kind"], "zt_project_shared")
+        self.assertIn("项目A", warned["warning"]["message"])
+        self.assertEqual(self.store.list_automation_tasks(self.other.id), [])  # 未落库
+        confirmed = self.api.save_automation_task(
+            self.other.id, self._data(name="B同步", confirmed=True))
+        self.assertTrue(confirmed["ok"])
+        self.assertEqual(len(self.store.list_automation_tasks(self.other.id)), 1)
+
+    def test_rule_b_same_project_not_warned(self):
+        self.api.save_automation_task(self.project.id, self._data())
+        second = self.api.save_automation_task(self.project.id, self._data(name="第二个"))
+        self.assertTrue(second["ok"])
+        self.assertNotIn("warning", second)  # 同项目引用合法，不触发警告
+
+    def test_rule_b_disabled_task_not_warned(self):
+        task = self.api.save_automation_task(self.project.id, self._data())["task"]
+        self.api.set_automation_task_enabled(task["id"], False)
+        warned = self.api.save_automation_task(self.other.id, self._data(name="B同步"))
+        self.assertNotIn("warning", warned)  # 对方任务停用中，不触发
+
+    def test_enable_warning_and_confirmed_retry(self):
+        task = self.api.save_automation_task(self.project.id, self._data())["task"]
+        other_task = self.api.save_automation_task(
+            self.other.id, self._data(name="B同步", confirmed=True))["task"]
+        self.api.set_automation_task_enabled(other_task["id"], False)
+        warned = self.api.set_automation_task_enabled(other_task["id"], True)
+        self.assertEqual(warned["warning"]["kind"], "zt_project_shared")
+        self.assertEqual(self.store.get_automation_task(other_task["id"]).enabled, 0)  # 未落库
+        confirmed = self.api.set_automation_task_enabled(other_task["id"], True, confirmed=True)
+        self.assertTrue(confirmed["ok"])
+        self.assertEqual(confirmed["task"]["enabled"], 1)
+        self.assertTrue(confirmed["task"]["next_run_at"])
+        # 停用不触发警告
+        disabled = self.api.set_automation_task_enabled(other_task["id"], False)
+        self.assertNotIn("warning", disabled)
+        self.assertEqual(disabled["task"]["next_run_at"], "")
+
+    def test_running_task_rejects_save(self):
+        import threading
+        from project_harness.automation import Scheduler
+        task = self.api.save_automation_task(self.project.id, self._data())["task"]
+        scheduler = Scheduler(self.store, lambda: None, synchronous=True)
+        self.api._scheduler = scheduler
+        scheduler._current = {"task_id": task["id"], "stop_event": threading.Event()}
+        result = self.api.save_automation_task(
+            self.project.id, self._data(id=task["id"], name="改名"))
+        self.assertEqual((result["ok"], result["kind"]), (False, "running"))
+        busy = self.api.run_automation_task(task["id"])
+        self.assertEqual(busy["kind"], "busy")
+        self.assertEqual(self.api.stop_automation_run(task["id"]), {"ok": True})
+
+    def test_run_now_executes_synchronously_with_fake_client(self):
+        from project_harness.automation import Scheduler
+        from tests.test_automation import FakeClient
+        task = self.api.save_automation_task(self.project.id, self._data())["task"]
+        self.api._scheduler = Scheduler(
+            self.store, lambda: FakeClient(stories=[{"id": "1", "title": "需求一"}]),
+            synchronous=True)
+        result = self.api.run_automation_task(task["id"])
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["run"]["status"], "running")  # 返回时是 running 快照
+        runs = self.api.list_automation_runs(task["id"])["runs"]
+        self.assertEqual(runs[0]["status"], "success")
+        self.assertEqual(runs[0]["created_count"], 1)
+        self.assertEqual(len(self.store.list_work_items(self.project.id, "all")), 1)
+
+    def test_delete_task_keeps_history(self):
+        task = self.api.save_automation_task(self.project.id, self._data())["task"]
+        run = self.store.create_automation_run(task["id"], self.project.id, task["name"], "manual")
+        self.store.finish_automation_run(run.id, "success", {"created": 1})
+        self.assertEqual(self.api.delete_automation_task(task["id"]), {"ok": True})
+        runs = self.api.list_automation_runs(task["id"])["runs"]
+        self.assertEqual(len(runs), 1)
+        self.assertEqual(runs[0]["task_name"], "每日同步")
+
+    def test_zentao_create_item_duplicate_guard(self):
+        source = {"zt_project_id": "12", "zt_project_name": "X",
+                  "object_type": "story", "object_id": "100", "object_title": "t"}
+        first = self.api.zentao_create_item(self.project.id, {"title": "首次", "source": source})
+        self.assertTrue(first["ok"])  # 首次创建行为不变
+        again = self.api.zentao_create_item(self.project.id, {"title": "重复", "source": source})
+        self.assertEqual((again["ok"], again["kind"]), (False, "duplicate"))
+        cross = self.api.zentao_create_item(self.other.id, {"title": "跨项目", "source": source})
+        self.assertEqual(cross["kind"], "duplicate")
+        self.assertIn("项目A", cross["error"])
+        self.assertIn("REQ-001", cross["error"])
+        # 进回收站后允许重新创建
+        self.store.delete_work_item(first["item"]["id"])
+        recreated = self.api.zentao_create_item(self.other.id, {"title": "重建", "source": source})
+        self.assertTrue(recreated["ok"])
+
+    def test_automation_status_shape(self):
+        result = self.api.automation_status(self.project.id)
+        self.assertEqual(result, {"ok": True, "running": {}})
+        missing = self.api.automation_status("nobody")
+        self.assertEqual(missing["kind"], "not_found")
 
 
 if __name__ == "__main__":

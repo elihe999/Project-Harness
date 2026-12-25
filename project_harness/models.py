@@ -504,6 +504,110 @@ class ZentaoLink:
     created_at: str = ""
 
 
+# ── 自动化 ──────────────────────────────────────────────────
+# 自动化任务归属单个项目，调度与执行历史见 automation.py；
+# 枚举只存英文值，中文文案只在对照表里
+
+# 任务类型：目前只有禅道工单自动同步；前端按 zentao_status 决定它是否可选
+AUTOMATION_TASK_TYPES = ("zentao_sync",)
+AUTOMATION_TASK_TYPE_LABELS = {"zentao_sync": "禅道工单自动同步"}
+
+# 触发方式：定时调度 / 手动「立即运行」
+AUTOMATION_TRIGGER_KINDS = ("schedule", "manual")
+AUTOMATION_TRIGGER_KIND_LABELS = {"schedule": "定时", "manual": "手动"}
+
+# 一次执行的状态：running 是进行中，其余为终态（skipped 是撞车跳过，不产生 running）
+AUTOMATION_RUN_STATUSES = ("running", "success", "partial", "failed", "stopped", "skipped")
+AUTOMATION_RUN_STATUS_LABELS = {
+    "running": "运行中",
+    "success": "成功",
+    "partial": "部分失败",
+    "failed": "失败",
+    "stopped": "已停止",
+    "skipped": "已跳过",
+}
+
+# 定时配置的两种形式：每天固定时间 / 每隔 N 小时
+AUTOMATION_SCHEDULE_KINDS = ("daily", "interval")
+AUTOMATION_SCHEDULE_KIND_LABELS = {"daily": "每天", "interval": "每隔"}
+
+# 动态日程窗口按哪个日期字段算：开始时间 / 截止时间
+AUTOMATION_WINDOW_DATE_FIELDS = ("est_started", "deadline")
+AUTOMATION_WINDOW_DATE_FIELD_LABELS = {"est_started": "开始时间", "deadline": "截止时间"}
+
+
+@dataclass
+class AutomationTask:
+    """一条自动化任务定义：归属单个项目，名称项目内唯一。
+
+    定时与筛选以扁平列存储：schedule_kind 为 daily 时用 schedule_time（HH:MM），
+    为 interval 时用 interval_hours（1-23）；window_date_field / window_days 是
+    动态日程窗口（每次执行以当日为基准算未来 N 天），两者同时给或同时空。
+    voice_notify 是语音播报提示开关（0/1）：开启后每次执行成功同步到工单播一次提示音。
+    """
+    id: str
+    project_id: str
+    name: str
+    type: str = "zentao_sync"
+    enabled: int = 1
+    schedule_kind: str = "daily"
+    schedule_time: str = ""
+    interval_hours: int = 0
+    target_type: str = ""
+    voice_notify: int = 0
+    filter_zt_project: str = ""
+    filter_zt_project_name: str = ""
+    filter_kind: str = ""
+    filter_priority: str = ""
+    filter_assignee: str = ""
+    filter_status: str = ""
+    filter_module: str = ""
+    window_date_field: str = ""
+    window_days: int = 0
+    next_run_at: str = ""
+    last_run_at: str = ""
+    created_at: str = ""
+    updated_at: str = ""
+
+    @property
+    def type_label(self) -> str:
+        return AUTOMATION_TASK_TYPE_LABELS.get(self.type, self.type)
+
+
+@dataclass
+class AutomationRun:
+    """一次自动化执行的历史记录：开始时插入 running，结束时回写终态与统计。
+
+    task_id 是弱引用（无外键），task_name 是快照——任务删除后历史仍可读。
+    duplicate_count 是「已存在于其他项目而跳过」的计数（跨项目去重兜底）；
+    detail 是逐条明细 JSON（重复跳过 / 失败原因，单次执行最多 200 条）。
+    """
+    id: str
+    task_id: str
+    project_id: str
+    task_name: str = ""
+    trigger_kind: str = "schedule"
+    status: str = "running"
+    created_count: int = 0
+    updated_count: int = 0
+    failed_count: int = 0
+    skipped_count: int = 0
+    duplicate_count: int = 0
+    message: str = ""
+    detail: str = ""
+    started_at: str = ""
+    finished_at: str = ""
+    created_at: str = ""
+
+    @property
+    def status_label(self) -> str:
+        return AUTOMATION_RUN_STATUS_LABELS.get(self.status, self.status)
+
+    @property
+    def trigger_kind_label(self) -> str:
+        return AUTOMATION_TRIGGER_KIND_LABELS.get(self.trigger_kind, self.trigger_kind)
+
+
 @dataclass
 class Activity:
     """工单变更记录：只追加，不提供编辑或删除。"""

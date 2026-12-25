@@ -40,12 +40,13 @@ _MIME = {
     ".svg": "image/svg+xml",
     ".png": "image/png",
     ".woff2": "font/woff2",
+    ".wav": "audio/wav",
 }
 _LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "[::1]"}
-# 页面不需要任何外部资源，也不执行内联脚本
+# 页面不需要任何外部资源，也不执行内联脚本；media-src 'self' 是为自动化任务的语音播报提示音
 _CSP = (
     "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; "
-    "font-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; "
+    "font-src 'self'; connect-src 'self'; media-src 'self'; base-uri 'none'; form-action 'none'; "
     "frame-ancestors 'none'"
 )
 

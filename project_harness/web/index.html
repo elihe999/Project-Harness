@@ -55,6 +55,10 @@
   <symbol id="i-layers" viewBox="0 0 16 16"><path d="m8 2.4 5.6 2.8L8 8 2.4 5.2z"/><path d="m2.4 8 5.6 2.8L13.6 8"/><path d="m2.4 10.8 5.6 2.8 5.6-2.8"/></symbol>
   <symbol id="i-sliders" viewBox="0 0 16 16"><path d="M2.4 5.4h11.2M2.4 10.6h11.2"/><circle cx="5.8" cy="5.4" r="1.9" fill="currentColor" stroke="none"/><circle cx="10.2" cy="10.6" r="1.9" fill="currentColor" stroke="none"/></symbol>
   <symbol id="i-more" viewBox="0 0 16 16"><circle cx="3.4" cy="8" r="1.25" fill="currentColor" stroke="none"/><circle cx="8" cy="8" r="1.25" fill="currentColor" stroke="none"/><circle cx="12.6" cy="8" r="1.25" fill="currentColor" stroke="none"/></symbol>
+  <symbol id="i-play" viewBox="0 0 16 16"><path d="m5 3.4 7 4.6-7 4.6z"/></symbol>
+  <symbol id="i-stop" viewBox="0 0 16 16"><rect x="4" y="4" width="8" height="8" rx="1.2"/></symbol>
+  <symbol id="i-history" viewBox="0 0 16 16"><path d="M2.8 8a5.2 5.2 0 1 1 1.5 3.7M2.8 8V4.8M2.8 8h3.2M8 5.4V8l2 1.6"/></symbol>
+  <symbol id="i-bell" viewBox="0 0 16 16"><path d="M8 2.4a4 4 0 0 0-4 4v2.6l-1.2 2h10.4l-1.2-2V6.4a4 4 0 0 0-4-4zM6.6 12.6a1.5 1.5 0 0 0 2.8 0"/></symbol>
 </svg>
 
 <div class="app" data-od-id="app">
@@ -289,12 +293,12 @@
           </section>
         </section>
 
-        <!-- 环境：本机开发工具监测（Git、npm、openspec、Go、PHP、Java） -->
+        <!-- 环境：本机开发工具监测（Git、npm、openspec、LeanSpec、Go、PHP、Java） -->
         <section class="settings-panel" id="settings-panel-environment" role="tabpanel" aria-labelledby="settings-tab-environment" hidden>
           <section class="setting setting--stack">
             <div class="setting__main">
               <h2 class="setting__title">环境监测</h2>
-              <p class="setting__hint">检查本机的 Git、npm、openspec、Go、PHP、Java 能不能直接运行：看 PATH 里有没有对应命令，再跑一次版本命令确认。切到这个分类会自动检测，装了新工具后可以点「重新检测」刷新。</p>
+              <p class="setting__hint">检查本机的 Git、npm、openspec、LeanSpec、Go、PHP、Java 能不能直接运行：看 PATH 里有没有对应命令，再跑一次版本命令确认。切到这个分类会自动检测，装了新工具后可以点「重新检测」刷新。</p>
             </div>
             <div class="setting__control setting__control--stack">
               <ul class="environment-list" id="settings-environment-list" aria-live="polite"></ul>
@@ -422,6 +426,7 @@
         <button type="button" class="tab" role="tab" id="section-tab-items" data-section="items" aria-controls="items-content">工单<span class="tab__count" id="items-count">0</span></button>
         <button type="button" class="tab" role="tab" id="section-tab-tests" data-section="tests" aria-controls="test-page">测试<span class="tab__count" id="test-count">0</span></button>
         <button type="button" class="tab" role="tab" id="section-tab-files" data-section="files" aria-controls="files-page">资料<span class="tab__count" id="files-count">0</span></button>
+        <button type="button" class="tab" role="tab" id="section-tab-automation" data-section="automation" aria-controls="automation-page">自动化<span class="tab__count" id="automation-count">0</span></button>
         <button type="button" class="tab" role="tab" id="section-tab-config" data-section="config" aria-controls="config-page">配置</button>
       </div>
 
@@ -904,7 +909,53 @@
         </div>
       </section>
 
-      <!-- 项目配置：基本信息 + 工单状态（项目级） -->
+      <!-- 自动化：项目级的定时任务（当前只有禅道工单自动同步），见 app.js 的 refreshAutomation -->
+      <section class="automation-page" id="automation-page" hidden aria-label="自动化">
+        <div class="toolbar" id="automation-toolbar">
+          <p class="toolbar__hint" id="automation-running-hint" hidden>有任务正在执行…</p>
+          <div class="toolbar__end">
+            <button type="button" class="button button--primary" id="automation-add">
+              <svg class="icon" aria-hidden="true"><use href="#i-plus"></use></svg><span class="button__label">新建任务</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="content" id="automation-content">
+          <section class="list" id="automation-pane" role="tabpanel" aria-label="自动化任务列表">
+            <div class="inline-error" id="automation-error" role="alert" hidden>
+              <span class="inline-error__text" id="automation-error-text"></span>
+              <button type="button" class="button button--tiny button--ghost" id="automation-retry">重试</button>
+            </div>
+            <table class="item-table" id="automation-table">
+              <thead>
+                <tr>
+                  <th scope="col">名称</th>
+                  <th scope="col">类型</th>
+                  <th scope="col">定时</th>
+                  <th scope="col" class="col-status">启用</th>
+                  <th scope="col" class="col-date">下次执行</th>
+                  <th scope="col" class="col-status">最近执行</th>
+                  <th scope="col" class="col-files-actions">操作</th>
+                </tr>
+              </thead>
+              <tbody id="automation-rows"></tbody>
+            </table>
+            <div class="blank blank--inline" id="automation-blank" hidden>
+              <svg class="blank__art blank__art--small" viewBox="0 0 220 132" aria-hidden="true">
+                <g class="art-line">
+                  <circle cx="110" cy="66" r="34"/>
+                  <path d="M110 48v18l12 8"/>
+                </g>
+                <rect class="art-tag" x="88" y="26" width="44" height="14" rx="4"/>
+              </svg>
+              <h2 class="blank__title">还没有自动化任务</h2>
+              <p class="blank__text">创建一个「禅道工单自动同步」任务，按定时配置把禅道项目里的工单同步到本项目。</p>
+              <button type="button" class="button button--primary" id="automation-blank-action">新建任务</button>
+            </div>
+          </section>
+        </div>
+      </section>
+
       <section class="config-page" id="config-page" hidden aria-label="项目配置">
         <div class="config-page__body">
           <section class="config-card" aria-labelledby="config-basic-title">
@@ -1167,6 +1218,157 @@
       <button type="button" class="button button--ghost" data-close>取消</button>
       <button type="button" class="button button--primary" id="zentao-sync-create" disabled>创建工单</button>
     </footer>
+  </div>
+</dialog>
+
+<dialog class="dialog dialog--wide" id="automation-dialog" aria-labelledby="automation-dialog-title">
+  <form class="form" id="automation-form" novalidate>
+    <header class="dialog__head">
+      <h2 class="dialog__title" id="automation-dialog-title">新建自动化任务</h2>
+      <button type="button" class="icon-button" data-close aria-label="关闭"><svg class="icon" aria-hidden="true"><use href="#i-close"></use></svg></button>
+    </header>
+
+    <div class="form__summary" id="automation-summary" tabindex="-1" role="alert" hidden></div>
+
+    <div class="field field--pair">
+      <div class="field__group field__group--fill">
+        <label class="field__label" for="automation-name">名称</label>
+        <input class="field__input" id="automation-name" name="name" type="text" required maxlength="50" autocomplete="off" placeholder="每日同步禅道工单" aria-describedby="automation-name-error">
+        <p class="field__error" id="automation-name-error" role="alert" hidden></p>
+      </div>
+      <div class="field__group field__group--fill">
+        <label class="field__label" for="automation-type">任务类型</label>
+        <select class="field__input" id="automation-type" name="type" aria-describedby="automation-type-error"></select>
+        <p class="field__error" id="automation-type-error" role="alert" hidden></p>
+      </div>
+    </div>
+
+    <fieldset class="field">
+      <legend class="field__label">定时配置</legend>
+      <div class="automation-schedule" role="radiogroup" aria-label="定时配置">
+        <label class="automation-schedule__option">
+          <input type="radio" name="automation-schedule-kind" value="daily" checked>
+          <span>每天</span>
+          <input class="field__input automation-schedule__time" id="automation-schedule-time" type="time" value="09:30" aria-label="每天执行时间">
+        </label>
+        <label class="automation-schedule__option">
+          <input type="radio" name="automation-schedule-kind" value="interval">
+          <span>每隔</span>
+          <input class="field__input automation-schedule__hours" id="automation-interval-hours" type="number" min="1" max="23" value="6" aria-label="间隔小时数">
+          <span>小时</span>
+        </label>
+      </div>
+      <p class="field__error" id="automation-schedule-error" role="alert" hidden></p>
+    </fieldset>
+
+    <div class="field">
+      <label class="field__label" for="automation-zt-project">禅道项目</label>
+      <select class="field__input" id="automation-zt-project" name="filter_zt_project" aria-describedby="automation-zt-project-error"></select>
+      <p class="field__hint">同步哪个禅道项目下的工单；列表来自当前已验证的禅道连接。</p>
+      <p class="field__error" id="automation-zt-project-error" role="alert" hidden></p>
+    </div>
+
+    <fieldset class="field">
+      <legend class="field__label">筛选条件<span class="field__optional">均可留空不限</span></legend>
+      <div class="field field--pair">
+        <div class="field__group field__group--fill">
+          <label class="field__label" for="automation-filter-kind">任务类型</label>
+          <select class="field__input" id="automation-filter-kind">
+            <option value="">不限</option>
+            <option value="story">需求</option>
+            <option value="test">测试</option>
+          </select>
+        </div>
+        <div class="field__group field__group--fill">
+          <label class="field__label" for="automation-filter-priority">优先级</label>
+          <select class="field__input" id="automation-filter-priority">
+            <option value="">不限</option>
+            <option value="1">1（最高）</option>
+            <option value="2">2</option>
+            <option value="3">3</option>
+            <option value="4">4（最低）</option>
+          </select>
+        </div>
+      </div>
+      <div class="field field--pair">
+        <div class="field__group field__group--fill">
+          <label class="field__label" for="automation-filter-assignee">指派人</label>
+          <input class="field__input" id="automation-filter-assignee" type="text" maxlength="50" autocomplete="off" placeholder="禅道账号，留空不限">
+        </div>
+        <div class="field__group field__group--fill">
+          <label class="field__label" for="automation-filter-status">任务状态</label>
+          <input class="field__input" id="automation-filter-status" type="text" maxlength="50" autocomplete="off" placeholder="如 active / wait，留空不限">
+        </div>
+      </div>
+      <div class="field">
+        <label class="field__label" for="automation-filter-module">所属模块</label>
+        <input class="field__input" id="automation-filter-module" type="text" maxlength="50" autocomplete="off" placeholder="模块名，留空不限">
+      </div>
+    </fieldset>
+
+    <fieldset class="field">
+      <legend class="field__label">日程规划<span class="field__optional">动态窗口：每次执行以当日为基准</span></legend>
+      <div class="automation-window">
+        <select class="field__input" id="automation-window-field" aria-label="日程窗口日期字段">
+          <option value="">不按日期筛选</option>
+          <option value="est_started">开始时间</option>
+          <option value="deadline">截止时间</option>
+        </select>
+        <span>在未来</span>
+        <input class="field__input automation-schedule__hours" id="automation-window-days" type="number" min="1" max="365" value="3" aria-label="日程窗口天数">
+        <span>天内</span>
+      </div>
+      <p class="field__hint">例如配置「开始时间 · 未来 3 天」：每次执行都取当日起 3 天内的工单。日期字段与天数要同时设置。</p>
+      <p class="field__error" id="automation-window-error" role="alert" hidden></p>
+    </fieldset>
+
+    <div class="field field--pair">
+      <div class="field__group field__group--fill">
+        <label class="field__label" for="automation-target-type">同步为本地类型<span class="field__optional">选填</span></label>
+        <select class="field__input" id="automation-target-type" name="target_type"></select>
+      </div>
+      <div class="field__group field__group--fill automation-voice">
+        <label class="field__label" for="automation-voice-notify">语音播报提示</label>
+        <label class="automation-voice__toggle">
+          <input type="checkbox" id="automation-voice-notify" name="voice_notify">
+          <span>成功同步到工单时播一次提示音</span>
+        </label>
+      </div>
+    </div>
+
+    <footer class="dialog__foot">
+      <button type="button" class="button button--ghost" data-close>取消</button>
+      <button type="submit" class="button button--primary" id="automation-submit">保存任务</button>
+    </footer>
+  </form>
+</dialog>
+
+<dialog class="dialog dialog--wide" id="automation-runs-dialog" aria-labelledby="automation-runs-title">
+  <div class="dialog__form">
+    <header class="dialog__head">
+      <h2 class="dialog__title" id="automation-runs-title">执行历史</h2>
+      <button type="button" class="icon-button" data-close aria-label="关闭"><svg class="icon" aria-hidden="true"><use href="#i-close"></use></svg></button>
+    </header>
+    <div class="automation-runs__body">
+      <table class="item-table" id="automation-runs-table">
+        <thead>
+          <tr>
+            <th scope="col">触发</th>
+            <th scope="col" class="col-date">开始</th>
+            <th scope="col" class="col-date">结束</th>
+            <th scope="col" class="col-status">状态</th>
+            <th scope="col" class="col-status">新增</th>
+            <th scope="col" class="col-status">更新</th>
+            <th scope="col" class="col-status">失败</th>
+            <th scope="col" class="col-status">跳过</th>
+            <th scope="col" class="col-status">重复跳过</th>
+            <th scope="col">结果说明</th>
+          </tr>
+        </thead>
+        <tbody id="automation-runs-rows"></tbody>
+      </table>
+      <p class="automation-runs__blank" id="automation-runs-blank" hidden>还没有执行记录</p>
+    </div>
   </div>
 </dialog>
 

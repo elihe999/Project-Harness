@@ -77,9 +77,11 @@ def main(argv: Optional[List[str]] = None) -> int:
         from .bridge import Api
         from .webapp import serve
 
+        api = Api(store, mode="browser")
         try:
-            return serve(Api(store, mode="browser"), port=args.port)
+            return serve(api, port=args.port)
         finally:
+            api._shutdown_automation()  # 停止调度分发；遗留 running 由下次启动修复
             store.close()
 
     # 界面模块延迟导入：--help、--version 和 --serve 都不依赖 pywebview。

@@ -48,10 +48,39 @@ class ZentaoClientTestCase(unittest.TestCase):
         self.assertEqual(zentao._rows({}, "x"), [])
 
     def test_normalize_story(self):
+        # 规范化输出 = 四段正文 + 六个筛选用字段（缺失一律空串）
         self.assertEqual(
             zentao._normalize_story({"id": 1, "title": "t", "spec": "d", "verify": "v"}),
-            {"id": "1", "title": "t", "description": "d", "outcome": "v"},
+            {"id": "1", "title": "t", "description": "d", "outcome": "v",
+             "priority": "", "assigned_to": "", "status": "", "module": "",
+             "est_started": "", "deadline": ""},
         )
+
+    def test_normalize_story_filter_fields(self):
+        out = zentao._normalize_story({
+            "id": 5, "title": "t", "pri": 1,
+            "assignedTo": {"account": "zhangsan"}, "status": "active",
+            "module": {"name": "模块A", "id": 7},
+            "estStarted": "2026-12-26 00:00:00", "deadline": "2026-12-30",
+        })
+        self.assertEqual(out["priority"], "1")
+        self.assertEqual(out["assigned_to"], "zhangsan")  # dict 取 account
+        self.assertEqual(out["status"], "active")
+        self.assertEqual(out["module"], "模块A")  # dict 取 name
+        self.assertEqual(out["est_started"], "2026-12-26")  # 截成日期
+        self.assertEqual(out["deadline"], "2026-12-30")
+
+    def test_normalize_test_filter_fields(self):
+        out = zentao._normalize_test({
+            "id": 9, "name": "x", "pri": "2", "assignedTo": "lisi",
+            "status": "wait", "module": 8, "begin": "2026-12-25", "end": "0000-00-00",
+        })
+        self.assertEqual(out["priority"], "2")
+        self.assertEqual(out["assigned_to"], "lisi")  # 字符串直取
+        self.assertEqual(out["status"], "wait")
+        self.assertEqual(out["module"], "8")  # 数字转字符串
+        self.assertEqual(out["est_started"], "2026-12-25")  # 测试单用 begin 兜底
+        self.assertEqual(out["deadline"], "")  # 占位日期归空
 
     def test_normalize_test_steps(self):
         out = zentao._normalize_test({"id": 2, "title": "x", "steps": [{"desc": "a", "expect": "b"}]})

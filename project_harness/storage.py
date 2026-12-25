@@ -31,6 +31,10 @@ from typing import Dict, Iterable, List, Optional, Tuple
 from . import export, secrets
 from .models import (
     ACTIVITY_FIELDS,
+    AUTOMATION_RUN_STATUSES,
+    AUTOMATION_SCHEDULE_KINDS,
+    AUTOMATION_TASK_TYPES,
+    AUTOMATION_WINDOW_DATE_FIELDS,
     BUILTIN_TYPES,
     DEFAULT_STATUS_LABELS,
     DEFAULT_TYPE_KEY,
@@ -46,6 +50,8 @@ from .models import (
     TYPE_COLORS,
     VERIFICATION_RESULTS,
     Activity,
+    AutomationRun,
+    AutomationTask,
     ItemLink,
     ItemRun,
     ItemVerification,
@@ -333,6 +339,67 @@ _SETTINGS_TABLE = """CREATE TABLE IF NOT EXISTS settings (
     value       TEXT NOT NULL
 )"""
 
+# ── 自动化 ──────────────────────────────────────────────────
+
+# 自动化任务定义：归属单个项目，名称项目内唯一；项目删除时级联删除。
+# 定时与筛选以扁平列存储；voice_notify 是语音播报提示开关（1＝执行成功同步后播一次提示音）。
+_AUTOMATION_TASKS_TABLE = """CREATE TABLE IF NOT EXISTS automation_tasks (
+    id                    TEXT PRIMARY KEY,
+    project_id            TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    name                  TEXT NOT NULL,
+    type                  TEXT NOT NULL,
+    enabled               INTEGER NOT NULL DEFAULT 1,
+    schedule_kind         TEXT NOT NULL,
+    schedule_time         TEXT NOT NULL DEFAULT '',
+    interval_hours        INTEGER NOT NULL DEFAULT 0,
+    target_type           TEXT NOT NULL DEFAULT '',
+    voice_notify          INTEGER NOT NULL DEFAULT 0,
+    filter_zt_project     TEXT NOT NULL DEFAULT '',
+    filter_zt_project_name TEXT NOT NULL DEFAULT '',
+    filter_kind           TEXT NOT NULL DEFAULT '',
+    filter_priority       TEXT NOT NULL DEFAULT '',
+    filter_assignee       TEXT NOT NULL DEFAULT '',
+    filter_status         TEXT NOT NULL DEFAULT '',
+    filter_module         TEXT NOT NULL DEFAULT '',
+    window_date_field     TEXT NOT NULL DEFAULT '',
+    window_days           INTEGER NOT NULL DEFAULT 0,
+    next_run_at           TEXT NOT NULL DEFAULT '',
+    last_run_at           TEXT NOT NULL DEFAULT '',
+    created_at            TEXT NOT NULL,
+    updated_at            TEXT NOT NULL,
+    UNIQUE (project_id, name)
+)"""
+
+# 执行历史：任务删除后保留（task_id 不建外键，task_name 是快照）；项目删除时随项目清理。
+# duplicate_count 是跨项目去重兜底（规则 A）的「重复跳过」计数；detail 是逐条明细 JSON（≤200 条）。
+_AUTOMATION_RUNS_TABLE = """CREATE TABLE IF NOT EXISTS automation_runs (
+    id            TEXT PRIMARY KEY,
+    task_id       TEXT NOT NULL,
+    project_id    TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    task_name     TEXT NOT NULL DEFAULT '',
+    trigger_kind  TEXT NOT NULL,
+    status        TEXT NOT NULL,
+    created_count INTEGER NOT NULL DEFAULT 0,
+    updated_count INTEGER NOT NULL DEFAULT 0,
+    failed_count  INTEGER NOT NULL DEFAULT 0,
+    skipped_count INTEGER NOT NULL DEFAULT 0,
+    duplicate_count INTEGER NOT NULL DEFAULT 0,
+    message       TEXT NOT NULL DEFAULT '',
+    detail        TEXT NOT NULL DEFAULT '',
+    started_at    TEXT NOT NULL,
+    finished_at   TEXT NOT NULL DEFAULT '',
+    created_at    TEXT NOT NULL
+)"""
+
+_AUTOMATION_INDEXES = (
+    "CREATE INDEX IF NOT EXISTS idx_automation_tasks_project ON automation_tasks(project_id)",
+    "CREATE INDEX IF NOT EXISTS idx_automation_runs_task ON automation_runs(task_id, started_at)",
+    "CREATE INDEX IF NOT EXISTS idx_automation_runs_project ON automation_runs(project_id)",
+    # 支撑「同一禅道对象全库反查去重」（规则 A）
+    "CREATE INDEX IF NOT EXISTS idx_zentao_links_object "
+    "ON zentao_links(zt_project_id, object_type, object_id)",
+)
+
 # 旧版「通用 + 按类型」模板表：保留 DDL 仅用于旧库迁移时读取旧内容，新逻辑不再读写它。
 _PROJECT_PROMPTS_TABLE = """CREATE TABLE IF NOT EXISTS project_prompts (
     project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
@@ -430,6 +497,9 @@ _SCHEMA = "\n".join(
         _PROMPT_TEMPLATES_TABLE,
         *_PROMPT_TEMPLATES_INDEX,
         _GLOBAL_PROMPT_TEMPLATES_TABLE,
+        _AUTOMATION_TASKS_TABLE,
+        _AUTOMATION_RUNS_TABLE,
+        *_AUTOMATION_INDEXES,
     )
 )
 
@@ -1155,6 +1225,7 @@ class Store:
             self._migrate_work_item_prompt_template()
             self._migrate_project_prompt_path()
             self._migrate_item_type_color()
+            self._migrate_automation_voice_notify()
             self._seed_item_types()
             self._migrate_requirements()
             self._seed_project_statuses()
@@ -3321,6 +3392,388 @@ class Store:
             )
         return {row["item_id"]: dict(row) for row in rows}
 
+    # ── 自动化任务 ───────────────────────────────────────────
+
+    @_synchronized
+    def save_automation_task(self, project_id: str, data: Dict[str, object]) -> AutomationTask:
+        """创建 / 更新一条自动化任务（data["id"] 存在即更新）；返回最新任务定义。
+
+        校验：名称必填 ≤50 字且项目内唯一；项目存在且未归档；type 合法；daily 的
+        schedule_time 必须是合法 HH:MM，interval 的 interval_hours 必须是 1-23；
+        window_date_field 与 window_days（1-365）必须同时给或同时空；zentao_sync
+        类型时 filter_zt_project 必填；target_type 非空时必须存在；voice_notify 只接受
+        0/1（缺省 0）。updated_at 只在内容真实变化时更新（next_run_at 是调度派生状态，
+        它的变化不算内容变化）。启用中的任务保存后重算 next_run_at。
+        """
+        project = self.get_project(project_id)
+        if project.status == "archived":
+            raise ValidationError("项目已归档，不能修改自动化任务", field="project")
+        fields = self._validate_automation_task(data)
+        task_id = _clean(data.get("id"))
+        current: Optional[AutomationTask] = None
+        if task_id:
+            current = self.get_automation_task(task_id)
+            if current.project_id != project_id:
+                raise ValidationError("任务不属于这个项目", field="id")
+            row = self._conn.execute(
+                "SELECT 1 FROM automation_tasks WHERE project_id = ? AND name = ? AND id != ?",
+                (project_id, fields["name"], task_id),
+            ).fetchone()
+        else:
+            row = self._conn.execute(
+                "SELECT 1 FROM automation_tasks WHERE project_id = ? AND name = ?",
+                (project_id, fields["name"]),
+            ).fetchone()
+        if row is not None:
+            raise DuplicateNameError(f"任务名称已存在：{fields['name']}", field="name")
+        now = _now()
+        if current is None:
+            task_id = uuid.uuid4().hex
+            enabled = 1
+            created_at = now
+            self._conn.execute(
+                "INSERT INTO automation_tasks "
+                "(id, project_id, name, type, enabled, schedule_kind, schedule_time, "
+                "interval_hours, target_type, voice_notify, filter_zt_project, "
+                "filter_zt_project_name, filter_kind, filter_priority, filter_assignee, "
+                "filter_status, filter_module, window_date_field, window_days, "
+                "next_run_at, last_run_at, created_at, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    task_id, project_id, fields["name"], fields["type"], enabled,
+                    fields["schedule_kind"], fields["schedule_time"], fields["interval_hours"],
+                    fields["target_type"], fields["voice_notify"], fields["filter_zt_project"],
+                    fields["filter_zt_project_name"], fields["filter_kind"],
+                    fields["filter_priority"], fields["filter_assignee"], fields["filter_status"],
+                    fields["filter_module"], fields["window_date_field"], fields["window_days"],
+                    "", "", created_at, now,
+                ),
+            )
+            # 新建即启用：落库后按完整定义算下一次触发时刻
+            self._refresh_next_run_at(self.get_automation_task(task_id))
+            return self.get_automation_task(task_id)
+        changes = {key: value for key, value in fields.items() if value != getattr(current, key)}
+        content_changed = bool(changes)
+        if changes:
+            self._apply("automation_tasks", task_id, "自动化任务", changes)
+        if current.enabled:
+            # 调度派生状态：重算但不因此触碰 updated_at（内容与上次相同则结果也相同）
+            before = current.next_run_at
+            self._refresh_next_run_at(self.get_automation_task(task_id), touch=False)
+            if not content_changed:
+                after = self.get_automation_task(task_id).next_run_at
+                if before != after:
+                    pass  # 仅 next_run_at 推进，不视为内容变化
+        return self.get_automation_task(task_id)
+
+    def _refresh_next_run_at(self, task: AutomationTask, touch: bool = True) -> None:
+        """按任务当前定义重算 next_run_at；停用的任务清空。不触碰 updated_at。"""
+        if not task.enabled:
+            if task.next_run_at:
+                self._conn.execute(
+                    "UPDATE automation_tasks SET next_run_at = '' WHERE id = ?", (task.id,)
+                )
+            return
+        from . import automation  # 延迟导入：automation 在上层，storage 被它注入使用
+        next_at = automation.next_fire(task, datetime.now()).strftime("%Y-%m-%d %H:%M:%S")
+        if next_at != task.next_run_at:
+            self._conn.execute(
+                "UPDATE automation_tasks SET next_run_at = ? WHERE id = ?", (next_at, task.id)
+            )
+
+    def _validate_automation_task(self, data: Dict[str, object]) -> Dict[str, object]:
+        """就地规范化并校验任务字段，返回可落库的字段集合。"""
+        if not isinstance(data, dict):
+            raise ValidationError("任务数据格式不正确")
+        name = _clean(data.get("name"))
+        if not name:
+            raise ValidationError("任务名称不能为空", field="name")
+        _check_length(name, "任务名称", "name", 50)
+        task_type = _clean(data.get("type")) or "zentao_sync"
+        if task_type not in AUTOMATION_TASK_TYPES:
+            raise ValidationError(f"无效的任务类型:{task_type!r}", field="type")
+        schedule_kind = _clean(data.get("schedule_kind"))
+        if schedule_kind not in AUTOMATION_SCHEDULE_KINDS:
+            raise ValidationError("请选择定时方式", field="schedule")
+        schedule_time = _clean(data.get("schedule_time"))
+        try:
+            interval_hours = int(data.get("interval_hours") or 0)
+        except (TypeError, ValueError):
+            interval_hours = -1
+        if schedule_kind == "daily":
+            valid_time = bool(re.fullmatch(r"\d{2}:\d{2}", schedule_time))
+            if valid_time:
+                hour, minute = (int(part) for part in schedule_time.split(":"))
+                valid_time = 0 <= hour <= 23 and 0 <= minute <= 59
+            if not valid_time:
+                raise ValidationError("请填写合法的执行时间（如 09:30）", field="schedule")
+            interval_hours = 0
+        else:
+            if not 1 <= interval_hours <= 23:
+                raise ValidationError("间隔小时数须在 1-23 之间", field="schedule")
+            schedule_time = ""
+        target_type = _clean(data.get("target_type"))
+        if target_type:
+            self._check_type(target_type)
+        voice_raw = data.get("voice_notify", 0)
+        if voice_raw in (True, 1, "1"):
+            voice_notify = 1
+        elif voice_raw in (False, 0, "0", "", None):
+            voice_notify = 0
+        else:
+            raise ValidationError("语音播报开关取值不合法", field="voice_notify")
+        filter_zt_project = _clean(data.get("filter_zt_project"))
+        if task_type == "zentao_sync" and not filter_zt_project:
+            raise ValidationError("请选择禅道项目", field="filter_zt_project")
+        filter_kind = _clean(data.get("filter_kind"))
+        if filter_kind not in ("", "story", "test"):
+            raise ValidationError(f"无效的任务类型筛选:{filter_kind!r}", field="filter_kind")
+        window_date_field = _clean(data.get("window_date_field"))
+        try:
+            window_days = int(data.get("window_days") or 0)
+        except (TypeError, ValueError):
+            window_days = -1
+        if window_date_field or window_days:
+            if window_date_field not in AUTOMATION_WINDOW_DATE_FIELDS:
+                raise ValidationError("请选择日程窗口的日期字段", field="window_date_field")
+            if not 1 <= window_days <= 365:
+                raise ValidationError("日程窗口天数须在 1-365 之间", field="window_days")
+        else:
+            window_date_field, window_days = "", 0
+        return {
+            "name": name,
+            "type": task_type,
+            "schedule_kind": schedule_kind,
+            "schedule_time": schedule_time,
+            "interval_hours": interval_hours,
+            "target_type": target_type,
+            "voice_notify": voice_notify,
+            "filter_zt_project": filter_zt_project,
+            "filter_zt_project_name": _clean(data.get("filter_zt_project_name")),
+            "filter_kind": filter_kind,
+            "filter_priority": _clean(data.get("filter_priority")),
+            "filter_assignee": _clean(data.get("filter_assignee")),
+            "filter_status": _clean(data.get("filter_status")),
+            "filter_module": _clean(data.get("filter_module")),
+            "window_date_field": window_date_field,
+            "window_days": window_days,
+        }
+
+    @_synchronized
+    def get_automation_task(self, task_id: str) -> AutomationTask:
+        row = self._conn.execute(
+            "SELECT * FROM automation_tasks WHERE id = ?", (task_id,)
+        ).fetchone()
+        if row is None:
+            raise NotFoundError("自动化任务不存在或已被删除")
+        return AutomationTask(**dict(row))
+
+    @_synchronized
+    def list_automation_tasks(self, project_id: str) -> List[AutomationTask]:
+        """项目内的自动化任务，按创建顺序；项目不存在时抛 NotFoundError。"""
+        if not self._exists("projects", project_id):
+            raise NotFoundError("项目不存在或已被删除")
+        rows = self._conn.execute(
+            "SELECT * FROM automation_tasks WHERE project_id = ? ORDER BY created_at, rowid",
+            (project_id,),
+        )
+        return [AutomationTask(**dict(row)) for row in rows]
+
+    @_synchronized
+    def list_enabled_automation_tasks(self) -> List[AutomationTask]:
+        """全库所有启用中的任务（调度器用，跨项目）。"""
+        rows = self._conn.execute(
+            "SELECT * FROM automation_tasks WHERE enabled = 1 ORDER BY created_at, rowid"
+        )
+        return [AutomationTask(**dict(row)) for row in rows]
+
+    @_synchronized
+    def delete_automation_task(self, task_id: str) -> None:
+        """删除任务定义；执行历史（automation_runs）与已同步的工单、来源记录保留。"""
+        self._delete("automation_tasks", task_id, "自动化任务")
+
+    @_synchronized
+    def set_automation_task_enabled(self, task_id: str, enabled: bool) -> AutomationTask:
+        """启用 / 停用任务：启用时重算 next_run_at，停用时清空。"""
+        task = self.get_automation_task(task_id)
+        value = 1 if enabled else 0
+        if value != task.enabled:
+            self._conn.execute(
+                "UPDATE automation_tasks SET enabled = ? WHERE id = ?", (value, task_id)
+            )
+        task = self.get_automation_task(task_id)
+        self._refresh_next_run_at(task)
+        return self.get_automation_task(task_id)
+
+    @_synchronized
+    def set_automation_task_next_run(self, task_id: str, next_run_at: str) -> None:
+        """调度器推进下次触发时刻（不触碰 updated_at）。"""
+        self._conn.execute(
+            "UPDATE automation_tasks SET next_run_at = ? WHERE id = ?",
+            (_clean(next_run_at), task_id),
+        )
+
+    @_synchronized
+    def touch_automation_task_run(self, task_id: str, last_run_at: str) -> None:
+        """执行结束回填 last_run_at（不触碰 updated_at）。"""
+        self._conn.execute(
+            "UPDATE automation_tasks SET last_run_at = ? WHERE id = ?",
+            (_clean(last_run_at), task_id),
+        )
+
+    @_synchronized
+    def find_enabled_tasks_by_zt_project(
+        self, zt_project_id: str, exclude_task_id: str = "", exclude_project_id: str = ""
+    ) -> List[Dict[str, str]]:
+        """引用了同一禅道项目的、其他项目的启用中任务（规则 B 的同禅道项目引用警告）。
+
+        排除本任务与本项目（同项目内多任务引用同一禅道项目是合法用法，不触发警告）。
+        任务表行数为项目级个位数，顺序扫描足够，不建索引。
+        """
+        rows = self._conn.execute(
+            "SELECT t.id AS task_id, t.name AS task_name, t.project_id, p.name AS project_name "
+            "FROM automation_tasks t JOIN projects p ON p.id = t.project_id "
+            "WHERE t.enabled = 1 AND t.filter_zt_project = ? AND t.id != ? AND t.project_id != ? "
+            "ORDER BY t.created_at",
+            (_clean(zt_project_id), exclude_task_id, exclude_project_id),
+        )
+        return [dict(row) for row in rows]
+
+    # ── 自动化执行历史 ────────────────────────────────────────
+
+    @_synchronized
+    def create_automation_run(
+        self,
+        task_id: str,
+        project_id: str,
+        task_name: str,
+        trigger_kind: str,
+        started_at: str = "",
+    ) -> AutomationRun:
+        """插入一条 running 执行记录（统计清零、finished_at 空）。"""
+        if trigger_kind not in ("schedule", "manual"):
+            raise ValidationError(f"无效的触发方式：{trigger_kind!r}")
+        run_id = uuid.uuid4().hex
+        now = _now()
+        self._conn.execute(
+            "INSERT INTO automation_runs "
+            "(id, task_id, project_id, task_name, trigger_kind, status, started_at, created_at) "
+            "VALUES (?, ?, ?, ?, ?, 'running', ?, ?)",
+            (run_id, task_id, project_id, _clean(task_name), trigger_kind,
+             _clean(started_at) or now, now),
+        )
+        row = self._conn.execute(
+            "SELECT * FROM automation_runs WHERE id = ?", (run_id,)
+        ).fetchone()
+        return AutomationRun(**dict(row))
+
+    @_synchronized
+    def record_automation_skip(self, task: AutomationTask, when: str, message: str) -> AutomationRun:
+        """撞车跳过的终态记录：统计全 0、started_at=finished_at=触发时刻。"""
+        run_id = uuid.uuid4().hex
+        now = _now()
+        stamp = _clean(when) or now
+        self._conn.execute(
+            "INSERT INTO automation_runs "
+            "(id, task_id, project_id, task_name, trigger_kind, status, message, "
+            "started_at, finished_at, created_at) "
+            "VALUES (?, ?, ?, ?, 'schedule', 'skipped', ?, ?, ?, ?)",
+            (run_id, task.id, task.project_id, task.name, _clean(message), stamp, stamp, now),
+        )
+        row = self._conn.execute(
+            "SELECT * FROM automation_runs WHERE id = ?", (run_id,)
+        ).fetchone()
+        return AutomationRun(**dict(row))
+
+    @_synchronized
+    def finish_automation_run(
+        self,
+        run_id: str,
+        status: str,
+        counts: Optional[Dict[str, int]] = None,
+        message: str = "",
+        detail: str = "",
+        finished_at: str = "",
+    ) -> AutomationRun:
+        """回写终态、五项统计（含 duplicate_count）、message 与 detail；此后只读。"""
+        if status not in AUTOMATION_RUN_STATUSES or status == "running":
+            raise ValidationError(f"无效的执行结果：{status!r}")
+        counts = counts or {}
+        self._conn.execute(
+            "UPDATE automation_runs SET status = ?, created_count = ?, updated_count = ?, "
+            "failed_count = ?, skipped_count = ?, duplicate_count = ?, message = ?, "
+            "detail = ?, finished_at = ? WHERE id = ?",
+            (
+                status,
+                int(counts.get("created", 0)),
+                int(counts.get("updated", 0)),
+                int(counts.get("failed", 0)),
+                int(counts.get("skipped", 0)),
+                int(counts.get("duplicate", 0)),
+                _clean(message),
+                detail if isinstance(detail, str) else json.dumps(detail, ensure_ascii=False),
+                _clean(finished_at) or _now(),
+                run_id,
+            ),
+        )
+        row = self._conn.execute(
+            "SELECT * FROM automation_runs WHERE id = ?", (run_id,)
+        ).fetchone()
+        if row is None:
+            raise NotFoundError("执行记录不存在或已被删除")
+        return AutomationRun(**dict(row))
+
+    @_synchronized
+    def list_automation_runs(self, task_id: str, limit: int = 50) -> List[AutomationRun]:
+        """执行历史，按开始时间倒序；任务删除后仍可凭 task_id 查（task_name 是快照）。"""
+        rows = self._conn.execute(
+            "SELECT * FROM automation_runs WHERE task_id = ? "
+            "ORDER BY started_at DESC, rowid DESC LIMIT ?",
+            (task_id, max(1, int(limit or 50))),
+        )
+        return [AutomationRun(**dict(row)) for row in rows]
+
+    @_synchronized
+    def interrupt_running_automation_runs(self) -> int:
+        """启动恢复：把遗留的 running 记录改写为 stopped（应用退出，执行中断）。返回修复条数。"""
+        now = _now()
+        cursor = self._conn.execute(
+            "UPDATE automation_runs SET status = 'stopped', message = '应用退出，执行中断', "
+            "finished_at = ? WHERE status = 'running'",
+            (now,),
+        )
+        return cursor.rowcount
+
+    @_synchronized
+    def find_zentao_link(
+        self, zt_project_id: str, object_type: str, object_id: str
+    ) -> Optional[Dict[str, str]]:
+        """按「禅道项目 + 对象类型 + 对象 ID」**全库**反查来源记录（规则 A 的去重兜底）。
+
+        联表 work_items 排除软删行（回收站对象允许重新同步），联出项目名与工单 REF；
+        命中返回 {item_id, project_id, project_name, item_ref, item_title, ...}，未命中返回 None。
+        执行器与手动端点 zentao_create_item 共用本方法，保证「同一禅道对象全库最多一条
+        本地工单」的不变量不被任何入口绕过。
+        """
+        row = self._conn.execute(
+            "SELECT l.item_id, l.project_id, l.zt_project_id, l.zt_project_name, "
+            "l.object_type, l.object_id, l.object_title, l.created_at, "
+            "p.name AS project_name, w.title AS item_title, w.number AS item_number, "
+            "t.prefix AS item_prefix "
+            "FROM zentao_links l "
+            "JOIN work_items w ON w.id = l.item_id AND w.deleted_at = '' "
+            "JOIN projects p ON p.id = l.project_id "
+            "JOIN item_types t ON t.key = w.type "
+            "WHERE l.zt_project_id = ? AND l.object_type = ? AND l.object_id = ? "
+            "ORDER BY l.created_at LIMIT 1",
+            (_clean(zt_project_id), _clean(object_type), _clean(object_id)),
+        ).fetchone()
+        if row is None:
+            return None
+        result = dict(row)
+        result["item_ref"] = f"{result['item_prefix']}-{result['item_number']:03d}"
+        return result
+
     # ── 设置 ────────────────────────────────────────────────
 
     @_synchronized
@@ -3393,6 +3846,23 @@ class Store:
                     "UPDATE item_types SET color = ? WHERE key = ?",
                     (TYPE_COLORS[index % len(TYPE_COLORS)], row["key"]),
                 )
+
+    def _migrate_automation_voice_notify(self) -> None:
+        """给开发期已建过的旧版 automation_tasks 补上 voice_notify 列（存量行自动取 0）。
+
+        本特性尚未发布、用户库中不存在该表（由 _SCHEMA 直接建成带列的新表），
+        这里只为开发库兜底；表不存在或已有该列时什么都不做。
+        """
+        exists = self._conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'automation_tasks'"
+        ).fetchone()
+        if exists is None:
+            return
+        columns = {row["name"] for row in self._conn.execute("PRAGMA table_info(automation_tasks)")}
+        if "voice_notify" not in columns:
+            self._conn.execute(
+                "ALTER TABLE automation_tasks ADD COLUMN voice_notify INTEGER NOT NULL DEFAULT 0"
+            )
 
     def _migrate_requirements(self) -> None:
         """把旧版本的 requirements 表换成 work_items；没有这张表时什么都不做。

@@ -30,7 +30,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 from urllib.parse import urlparse
 
-from . import __version__, aicoder, codetests, environment, export, secrets, terminal, todoist, zentao
+from . import __version__, aicoder, automation, codetests, environment, export, secrets, terminal, todoist, zentao
 from .models import (
     ITERATION_KIND_LABELS,
     LINK_RELATION_LABELS,
@@ -294,7 +294,7 @@ def _join_vpath(prefix: str, name: str) -> str:
 class Api:
     """前端可调用的方法集合。业务逻辑都在 Store，这里只做参数整理和结果包装。"""
 
-    def __init__(self, store: Store, mode: str = "window") -> None:
+    def __init__(self, store: Store, mode: str = "window", start_scheduler: bool = True) -> None:
         self._store = store
         self._mode = mode
         self._dialogs = None  # attach_dialogs() 注入；浏览器模式下没有原生对话框
@@ -303,6 +303,22 @@ class Api:
         # 内嵌终端会话：会话 id -> TermSession；后台线程读伪终端，前端轮询取增量
         self._terminals: Dict[str, "terminal.TermSession"] = {}
         self._terminal_lock = threading.RLock()
+        # 自动化调度器：随 Api 启动（进程级单例），应用退出时由 _shutdown_automation 停止
+        self._scheduler: Optional[automation.Scheduler] = None
+        if start_scheduler:
+            self._scheduler = automation.Scheduler(store, self._automation_client_factory)
+            self._scheduler.start()
+
+    def _automation_client_factory(self) -> "automation.ZentaoClient":
+        """每次执行现读配置构造禅道客户端（配置在执行之间可能被改过）。"""
+        cfg = self._zentao_config()
+        return automation.ZentaoClient(cfg["effective"], cfg["account"], cfg["password"])
+
+    def _shutdown_automation(self) -> None:
+        """应用退出时停止调度分发（进行中的执行由启动恢复兜底修复）。"""
+        if self._scheduler is not None:
+            self._scheduler.stop()
+            self._scheduler = None
 
     def _attach_dialogs(self, dialogs) -> None:
         self._dialogs = dialogs
@@ -1851,6 +1867,20 @@ class Api:
         title = (fields.get("title") or "").strip()
         if not title:
             raise ValidationError("标题不能为空", field="title")
+        if source:
+            # 规则 A 兜底：同一禅道对象全库最多一条本地工单，手动路径与自动路径行为一致；
+            # 命中回收站（软删）对象不拦截，允许重新创建
+            link = self._store.find_zentao_link(
+                str(source.get("zt_project_id") or ""),
+                str(source.get("object_type") or ""),
+                str(source.get("object_id") or ""),
+            )
+            if link is not None:
+                return _fail(
+                    f"该禅道对象已存在于项目 {link['project_name']} 的 "
+                    f"{link['item_ref']}，不能重复创建",
+                    kind="duplicate",
+                )
         item = self._store.create_work_item(
             project_id,
             title,
@@ -1872,6 +1902,150 @@ class Api:
         """某本地工单的禅道来源（纯本地）；不是同步工单返回 source: null。"""
         self._store.get_work_item(item_id)
         return {"source": self._store.zentao_link(item_id)}
+
+    # ── 自动化任务 ───────────────────────────────────────────
+
+    @staticmethod
+    def _automation_task_json(task) -> Dict[str, Any]:
+        data = asdict(task)
+        data["type_label"] = task.type_label
+        return data
+
+    @staticmethod
+    def _automation_run_json(run) -> Dict[str, Any]:
+        data = asdict(run)
+        data["status_label"] = run.status_label
+        data["trigger_kind_label"] = run.trigger_kind_label
+        return data
+
+    def _automation_warning(self, zt_project: str, exclude_task_id: str,
+                            exclude_project_id: str) -> Optional[Dict[str, Any]]:
+        """规则 B：所配禅道项目已被另一个项目的启用中任务引用时给出确认警告（不落库）。
+
+        命中返回 {"ok": True, "warning": {...}}，未命中返回 None。
+        只比较禅道项目 id，不做筛选条件重叠判断，不强制拦截。
+        """
+        if not zt_project:
+            return None
+        references = self._store.find_enabled_tasks_by_zt_project(
+            zt_project, exclude_task_id=exclude_task_id,
+            exclude_project_id=exclude_project_id)
+        if not references:
+            return None
+        names = "、".join(
+            f"项目 {ref['project_name']} 的「{ref['task_name']}」" for ref in references)
+        return {"ok": True, "warning": {
+            "kind": "zt_project_shared",
+            "references": references,
+            "message": f"该禅道项目已被{names}引用，两处都会同步同一批工单，确认继续？",
+        }}
+
+    @_endpoint()
+    def list_automation_tasks(self, project_id: str) -> Dict[str, Any]:
+        """项目内任务列表 + 运行中进度映射（内存态）。"""
+        tasks = self._store.list_automation_tasks(project_id)
+        running = self._scheduler.status(project_id) if self._scheduler else {}
+        return {
+            "tasks": [self._automation_task_json(task) for task in tasks],
+            "running": running,
+        }
+
+    @_endpoint(validation_field="name")
+    def save_automation_task(self, project_id: str, data: dict) -> Dict[str, Any]:
+        """创建 / 更新自动化任务（data.id 存在即更新）；成功后通知调度器重算。"""
+        if not isinstance(data, dict):
+            raise ValidationError("提交的数据格式不正确")
+        data = dict(data)
+        confirmed = bool(data.pop("confirmed", False))
+        task_id = str(data.get("id") or "").strip()
+        if task_id and self._scheduler and self._scheduler.is_running(task_id):
+            return _fail("任务正在运行，请先停止", kind="running")
+        task_type = str(data.get("type") or "zentao_sync").strip()
+        if task_type == "zentao_sync" and not self._zentao_status_data()["connected"]:
+            raise ValidationError("禅道连接未验证，请先在设置页完成禅道配置", field="type")
+        # 规则 B：新建任务保存即启用、更新启用中任务时才需要确认；停用任务的配置修改不警告
+        if not confirmed:
+            warn_target = not task_id
+            if task_id and not warn_target:
+                try:
+                    warn_target = bool(self._store.get_automation_task(task_id).enabled)
+                except NotFoundError:
+                    warn_target = False
+            if warn_target:
+                warning = self._automation_warning(
+                    str(data.get("filter_zt_project") or "").strip(), task_id, project_id)
+                if warning is not None:
+                    return warning
+        task = self._store.save_automation_task(project_id, data)
+        if self._scheduler:
+            self._scheduler.reload()
+        return {
+            "task": self._automation_task_json(task),
+            "tasks": [self._automation_task_json(item)
+                      for item in self._store.list_automation_tasks(project_id)],
+        }
+
+    @_endpoint()
+    def delete_automation_task(self, task_id: str) -> Dict[str, Any]:
+        """删除任务定义（先停执行）；执行历史与已同步工单保留。"""
+        if self._scheduler:
+            self._scheduler.stop_run(task_id)
+        self._store.delete_automation_task(task_id)
+        if self._scheduler:
+            self._scheduler.reload()
+        return {}
+
+    @_endpoint()
+    def set_automation_task_enabled(self, task_id: str, enabled: bool,
+                                    confirmed: bool = False) -> Dict[str, Any]:
+        """启用 / 停用任务；停用运行中任务等效停止。启用命中规则 B 时返回 warning 不落库。"""
+        task = self._store.get_automation_task(task_id)
+        if enabled:
+            if not confirmed:
+                warning = self._automation_warning(
+                    task.filter_zt_project, task.id, task.project_id)
+                if warning is not None:
+                    return warning
+        elif self._scheduler:
+            self._scheduler.stop_run(task_id)  # 等效停止：当前条目完成后终止
+        task = self._store.set_automation_task_enabled(task_id, bool(enabled))
+        if self._scheduler:
+            self._scheduler.reload()
+        return {"task": self._automation_task_json(task)}
+
+    @_endpoint()
+    def run_automation_task(self, task_id: str) -> Dict[str, Any]:
+        """手动立即运行一次（异步，不影响既定周期）；执行器忙返回 kind=busy。"""
+        if self._scheduler is None:
+            return _fail("调度器未启动", kind="unavailable")
+        result = self._scheduler.run_now(task_id)
+        if not result.get("ok"):
+            return result
+        return {"run": self._automation_run_json(result["run"])}
+
+    @_endpoint()
+    def stop_automation_run(self, task_id: str) -> Dict[str, Any]:
+        """停止当前执行（当前条目完成后终止）；无 running 执行时幂等。"""
+        if self._scheduler is not None:
+            self._scheduler.stop_run(task_id)
+        return {}
+
+    @_endpoint()
+    def list_automation_runs(self, task_id: str, limit: int = 50) -> Dict[str, Any]:
+        """执行历史（新的在前）；任务删除后仍可查。"""
+        try:
+            limit_value = int(limit)
+        except (TypeError, ValueError):
+            limit_value = 50
+        runs = self._store.list_automation_runs(task_id, limit_value)
+        return {"runs": [self._automation_run_json(run) for run in runs]}
+
+    @_endpoint()
+    def automation_status(self, project_id: str) -> Dict[str, Any]:
+        """项目内各任务运行中进度（实验）：{task_id: {run_id, processed, total, started_at}}。"""
+        self._store.get_project(project_id)
+        running = self._scheduler.status(project_id) if self._scheduler else {}
+        return {"running": running}
 
     # ── 桌面能力（浏览器模式下不可用） ─────────────────────────
 

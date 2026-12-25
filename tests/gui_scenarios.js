@@ -781,7 +781,7 @@ window.runScenarios = async function () {
       }
     }
 
-    // 环境监测在「环境」分类：切过去自动检测 Git 与 npm、openspec、Go、PHP、Java，展示安装状态和版本
+    // 环境监测在「环境」分类：切过去自动检测 Git、npm、openspec、LeanSpec、Go、PHP、Java，展示安装状态和版本
     click('#settings-tab-environment');
     await until(
       () => state().settingsTab === 'environment' && shown('#settings-panel-environment'),
@@ -793,10 +793,10 @@ window.runScenarios = async function () {
       20000,
     );
     const environment = state().environment;
-    expect(Array.isArray(environment.tools) && environment.tools.length === 6, '应监测 Git、npm、openspec、Go、PHP、Java 六项');
-    expect(environment.tools.map((tool) => tool.key).join() === 'git,npm,openspec,go,php,java', '监测项应是 Git、npm、openspec、Go、PHP、Java');
+    expect(Array.isArray(environment.tools) && environment.tools.length === 7, '应监测 Git、npm、openspec、LeanSpec、Go、PHP、Java 七项');
+    expect(environment.tools.map((tool) => tool.key).join() === 'git,npm,openspec,leanspec,go,php,java', '监测项应是 Git、npm、openspec、LeanSpec、Go、PHP、Java');
     const envRows = $$('#settings-environment-list .environment-row');
-    expect(envRows.length === 6, '列表应有六行');
+    expect(envRows.length === 7, '列表应有七行');
     for (const tool of environment.tools) {
       const row = envRows.find((node) => node.dataset.tool === tool.key);
       expect(row, `缺少 ${tool.key} 的监测结果`);
@@ -822,7 +822,7 @@ window.runScenarios = async function () {
       '重新检测给出结果',
       20000,
     );
-    expect($$('#settings-environment-list .environment-row').length === 6, '重新检测后列表仍有六项');
+    expect($$('#settings-environment-list .environment-row').length === 7, '重新检测后列表仍有七项');
 
     // 键盘左右方向键也能在分类间移动
     press($('#settings-tab-environment'), 'ArrowLeft');
@@ -2408,6 +2408,280 @@ window.runScenarios = async function () {
     await until(() => dialogOpen('confirm-dialog'), '确认框打开');
     click('#confirm-ok');
     await until(() => state().projects.length === 0, '演示项目已删除');
+  });
+
+  // ── 自动化 ────────────────────────────────────────────────
+  // gui_runner 已把禅道连接预置为「已验证」，后端是内存假实现（三条需求、详情每条 0.4s）
+
+  async function newAutomationProject(name) {
+    await newProject(name);
+    await until(() => state().project === name, `切到项目「${name}」`);
+  }
+
+  async function openAutomationSection() {
+    click('#section-tab-automation');
+    await until(() => state().section === 'automation', '切到自动化分区');
+  }
+
+  /** 打开新建任务对话框并断言类型可用、禅道项目下拉已填充。 */
+  async function openNewAutomationDialog() {
+    click('#automation-add');
+    await until(() => dialogOpen('automation-dialog'), '新建任务对话框打开');
+    const typeOption = $('#automation-type option');
+    expect(typeOption && !typeOption.disabled, '禅道已连接时类型应可选');
+    expect(typeOption.textContent.includes('禅道工单自动同步'), '类型应是禅道工单自动同步');
+    await until(
+      () => $$('#automation-zt-project option').length > 1,
+      '禅道项目下拉已填充',
+    );
+  }
+
+  function fillAutomationBase(name) {
+    type('#automation-name', name);
+    const select = $('#automation-zt-project');
+    select.value = '12';
+    select.dispatchEvent(new Event('change', { bubbles: true }));
+  }
+
+  await scenario('自动化：空状态、校验、创建与编辑回填', async () => {
+    await newAutomationProject('自动化演示');
+    await openAutomationSection();
+    expect(shown('#automation-blank'), '空状态应显示');
+    expect(state().automation.tasks.length === 0, '初始没有任务');
+
+    await openNewAutomationDialog();
+    // 未选禅道项目：错误落在禅道项目字段
+    type('#automation-name', '每日同步');
+    submit('automation-form');
+    await until(() => shown('#automation-zt-project-error'), '未选禅道项目时报错');
+    expect(
+      text('#automation-zt-project-error').includes('禅道项目'),
+      `错误应指向禅道项目：${text('#automation-zt-project-error')}`,
+    );
+    // 选了日程字段但天数非法：错误落在窗口字段
+    fillAutomationBase('每日同步');
+    const windowField = $('#automation-window-field');
+    windowField.value = 'est_started';
+    windowField.dispatchEvent(new Event('change', { bubbles: true }));
+    type('#automation-window-days', '0');
+    submit('automation-form');
+    await until(() => shown('#automation-window-error'), '天数非法时报错');
+    // 修正天数、开启语音播报后保存成功
+    type('#automation-window-days', '3');
+    clickNode($('#automation-voice-notify'), '开启语音播报提示');
+    submit('automation-form');
+    await expectToast('已保存自动化任务');
+    await until(() => state().automation.tasks.length === 1, '任务出现在列表');
+    const task = state().automation.tasks[0];
+    expect(task.enabled === 1, '新任务默认启用');
+    expect(task.voice_notify === 1, '语音播报开关随表单保存');
+    expect(task.next_run_at !== '', '启用后应算好下次执行');
+    expect(text('#automation-count') === '1', '分区角标应为 1');
+
+    // 重名：duplicate 落在名称字段
+    await openNewAutomationDialog();
+    fillAutomationBase('每日同步');
+    submit('automation-form');
+    await until(() => shown('#automation-name-error'), '重名时报错');
+    cancelDialog('automation-dialog');
+    await until(() => !dialogOpen('automation-dialog'), '取消后关闭对话框');
+
+    // 编辑回填：名称 / 禅道项目 / 语音开关 / 日程窗口
+    clickNode($('#automation-rows [data-action="edit"]'), '编辑任务');
+    await until(() => dialogOpen('automation-dialog'), '编辑对话框打开');
+    expect($('#automation-name').value === '每日同步', '名称回填');
+    expect($('#automation-zt-project').value === '12', '禅道项目回填');
+    expect($('#automation-voice-notify').checked, '语音开关回填为开');
+    expect($('#automation-window-field').value === 'est_started', '日程字段回填');
+    expect($('#automation-window-days').value === '3', '日程天数回填');
+    cancelDialog('automation-dialog');
+    await until(() => !dialogOpen('automation-dialog'), '关闭编辑对话框');
+  });
+
+  await scenario('自动化：立即运行、播报一次、历史明细与无成果不播', async () => {
+    await until(() => state().project === '自动化演示', '当前是自动化演示项目');
+    await openAutomationSection();
+    // 语音播报打桩：new Audio().play() 只计数不真播
+    window.__audioPlayed = 0;
+    window.Audio.prototype.play = function play() {
+      window.__audioPlayed += 1;
+      return Promise.resolve();
+    };
+
+    const runButton = () => $('#automation-rows [data-action="run"]');
+    clickNode(runButton(), '立即运行');
+    await expectToast('已开始执行');
+    // 三条需求同步完成：播报只响一次（与条数无关）
+    await until(() => window.__audioPlayed === 1, '成功同步后播报一次', 20000);
+    await until(() => state().refs.length === 3, '同步出三条工单');
+    const lastToast = state().toast;
+    expect(
+      lastToast.includes('新增 3'),
+      `完成提示应含新增统计：「${lastToast}」`,
+    );
+
+    // 历史：成功、五列计数、无明细（没有重复或失败）
+    clickNode($('#automation-rows [data-action="runs"]'), '打开执行历史');
+    await until(() => dialogOpen('automation-runs-dialog'), '历史对话框打开');
+    await until(() => state().automation.runs.length >= 1, '历史已加载');
+    const run = state().automation.runs[0];
+    expect(run.status === 'success', `最近一次应成功，实际 ${run.status}`);
+    expect(run.created_count === 3 && run.duplicate_count === 0, '计数应为新增 3、重复 0');
+    cancelDialog('automation-runs-dialog');
+    await until(() => !dialogOpen('automation-runs-dialog'), '关闭历史');
+
+    // 再跑一次：命中本项目更新，播报第二次（每次执行一次）
+    clickNode(runButton(), '再次立即运行');
+    await until(() => window.__audioPlayed === 2, '第二次执行再播一次', 20000);
+    await wait(4500); // 多过几个轮询周期：同一执行不重复播报
+    expect(window.__audioPlayed === 2, `多轮轮询不应重复播报，实际 ${window.__audioPlayed}`);
+
+    // 改成无匹配的筛选：全部被过滤、无同步成果 → 不播报
+    clickNode($('#automation-rows [data-action="edit"]'), '编辑任务改筛选');
+    await until(() => dialogOpen('automation-dialog'), '编辑对话框打开');
+    const priority = $('#automation-filter-priority');
+    priority.value = '2';
+    priority.dispatchEvent(new Event('change', { bubbles: true }));
+    submit('automation-form');
+    await expectToast('已保存自动化任务');
+    clickNode(runButton(), '筛选后立即运行');
+    await until(
+      () => state().automation.runs.length === 0 || window.__audioPlayed >= 0,
+      '运行已发起',
+    );
+    await wait(5000);
+    expect(window.__audioPlayed === 2, `无成果不应播报，实际 ${window.__audioPlayed}`);
+    // 恢复筛选，避免影响后面的场景
+    clickNode($('#automation-rows [data-action="edit"]'), '编辑任务恢复筛选');
+    await until(() => dialogOpen('automation-dialog'), '编辑对话框打开');
+    priority.value = '';
+    priority.dispatchEvent(new Event('change', { bubbles: true }));
+    submit('automation-form');
+    await expectToast('已保存自动化任务');
+  });
+
+  await scenario('自动化：规则 B 警告、跨项目重复跳过、停止与只读', async () => {
+    await until(() => state().project === '自动化演示', '当前是自动化演示项目');
+    await newAutomationProject('自动化演示B');
+    await openAutomationSection();
+
+    // 保存命中规则 B：弹确认框，取消则表单原状不落库
+    await openNewAutomationDialog();
+    fillAutomationBase('B的同步');
+    submit('automation-form');
+    await until(() => dialogOpen('confirm-dialog'), '规则 B 确认框打开');
+    expect(
+      text('#confirm-message').includes('自动化演示'),
+      `警告应点名引用方项目：${text('#confirm-message')}`,
+    );
+    click('#confirm-cancel');
+    // confirm 的 resolve 与 guard pending 释放都在微任务里，先让出一次事件循环再操作
+    await wait(150);
+    await until(() => !dialogOpen('confirm-dialog'), '取消警告');
+    expect(dialogOpen('automation-dialog'), '取消后表单保持打开');
+    expect(state().automation.tasks.length === 0, '取消不落库');
+    // 确认后重发落库
+
+    submit('automation-form');
+    await until(() => dialogOpen('confirm-dialog'), '再次弹出确认框');
+    click('#confirm-ok');
+    await expectToast('已保存自动化任务');
+    await until(() => state().automation.tasks.length === 1, '确认后落库');
+
+    // 启停开关的规则 B：先停用再启用 → 警告 → 取消回退；确认 → 启用
+    const toggle = () => $('#automation-rows input[data-action="toggle"]');
+    clickNode(toggle(), '停用任务');
+    await until(() => state().automation.tasks[0].enabled === 0, '任务已停用');
+    clickNode(toggle(), '启用任务（触发警告）');
+    window.__checkedAfterClick = toggle().checked;
+    await until(() => dialogOpen('confirm-dialog'), '启用触发警告');
+    click('#confirm-cancel');
+    // 回退（checked 复位）在 fn 恢复的微任务里，用 until 等它发生而不是立即断言
+    await until(() => toggle().checked === false, '取消后开关回退为停用');
+    expect(state().automation.tasks[0].enabled === 0, '取消后任务仍停用');
+    clickNode(toggle(), '再次启用');
+    await until(() => dialogOpen('confirm-dialog'), '再次警告');
+    click('#confirm-ok');
+    await until(() => state().automation.tasks[0].enabled === 1, '确认后启用');
+
+    // 跨项目同步：三条需求已在项目A → 全部重复跳过，本项目不留工单
+    window.__audioPlayed = window.__audioPlayed || 0;
+    const beforePlayed = window.__audioPlayed;
+    clickNode($('#automation-rows [data-action="run"]'), '项目B立即运行');
+    await until(
+      () => state().automation.runs.length === 0 && state().automation.tasks[0],
+      '运行已发起',
+    );
+    await wait(8000); // 三条 × 0.8s 详情 + 轮询周期
+    clickNode($('#automation-rows [data-action="runs"]'), '打开历史');
+    await until(() => dialogOpen('automation-runs-dialog'), '历史对话框打开');
+    await until(
+      () => state().automation.runs.length && state().automation.runs[0].duplicate_count === 3,
+      '三条全部重复跳过',
+    );
+    expect(state().refs.length === 0, '重复跳过不在本项目建工单');
+    const detailButton = $('#automation-runs-rows [data-action="detail"]');
+    expect(detailButton, '应有明细按钮');
+    clickNode(detailButton, '展开明细');
+    const detailRow = $('.automation-run-detail');
+    expect(detailRow && !detailRow.hidden, '明细行展开');
+    expect(
+      detailRow.textContent.includes('已存在于项目 自动化演示'),
+      `明细应注明去向：${detailRow.textContent.slice(0, 120)}`,
+    );
+    cancelDialog('automation-runs-dialog');
+    await until(() => !dialogOpen('automation-runs-dialog'), '关闭历史');
+    await wait(300);
+    expect(window.__audioPlayed === beforePlayed, '重复跳过无成果不播报');
+
+    // 停止运行：运行中打开编辑 → 表单只读保存禁用；停止后历史记「已停止」
+    clickNode($('#automation-rows [data-action="run"]'), '再次立即运行');
+    await until(
+      () => Object.keys(state().automation.running).length === 1,
+      '任务进入运行中',
+      8000,
+    );
+    clickNode($('#automation-rows [data-action="edit"]'), '运行中打开编辑');
+    await until(() => dialogOpen('automation-dialog'), '编辑对话框打开');
+    expect($('#automation-submit').disabled, '运行中保存禁用');
+    expect($('#automation-name').disabled, '运行中表单只读');
+    expect(
+      text('#automation-summary').includes('正在运行'),
+      `应提示运行中：${text('#automation-summary')}`,
+    );
+    cancelDialog('automation-dialog');
+    await until(() => !dialogOpen('automation-dialog'), '关闭只读对话框');
+    clickNode($('#automation-rows [data-action="stop"]'), '停止运行');
+    await until(
+      () => Object.keys(state().automation.running).length === 0,
+      '执行结束',
+      10000,
+    );
+    clickNode($('#automation-rows [data-action="runs"]'), '查看停止记录');
+    await until(() => dialogOpen('automation-runs-dialog'), '历史对话框打开');
+    await until(
+      () => state().automation.runs.length
+        && state().automation.runs[0].status === 'stopped',
+      '历史出现已停止记录',
+      10000,
+    );
+    const stoppedRun = state().automation.runs[0];
+    expect(
+      stoppedRun.duplicate_count >= 1,
+      `停止时已处理条目统计保留：${JSON.stringify(stoppedRun)}`,
+    );
+    cancelDialog('automation-runs-dialog');
+    await until(() => !dialogOpen('automation-runs-dialog'), '关闭历史');
+
+    // 收尾：删掉项目B（任务级联删除），回到项目A，再把项目A也删干净
+    click('#delete-project');
+    await until(() => dialogOpen('confirm-dialog'), '确认删除项目B');
+    click('#confirm-ok');
+    await until(() => state().project === '自动化演示', '回到项目A');
+    click('#delete-project');
+    await until(() => dialogOpen('confirm-dialog'), '确认删除项目A');
+    click('#confirm-ok');
+    await until(() => state().projects.length === 0, '自动化演示项目已删除');
   });
 
   await scenario('项目列表加载失败：区域内提示、旧数据标注与重试', async () => {
