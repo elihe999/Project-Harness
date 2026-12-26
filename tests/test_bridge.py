@@ -1031,6 +1031,41 @@ class ProjectFilesApiTestCase(ApiTestCase):
         self.assertEqual(self.api.delete_project_file(file["id"]), {"ok": True})
         self.assertEqual(self.api.list_project_files(self.blog.id)["files"], [])
 
+    def test_folder_create_list_and_delete(self):
+        folder = self.api.save_project_folder(self.blog.id, "产品资料/设计稿")["folder"]
+        self.assertEqual(folder["path"], "产品资料/设计稿")
+        self.assertEqual(folder["name"], "设计稿")
+        self.assertEqual(folder["folder"], "产品资料")
+        # 祖先层级自动补齐，列表按路径排序带回 folders
+        listing = self.api.list_project_files(self.blog.id)
+        self.assertEqual(
+            [f["path"] for f in listing["folders"]], ["产品资料", "产品资料/设计稿"]
+        )
+        dup = self.api.save_project_folder(self.blog.id, "产品资料/设计稿")
+        self.assertFalse(dup["ok"])
+        self.assertEqual(dup["field"], "path")
+        bad = self.api.save_project_folder(self.blog.id, "../x")
+        self.assertFalse(bad["ok"])
+        self.assertEqual(bad["field"], "path")
+        # 删除文件夹连同其中的资料登记一起移除，本机原文件还在
+        doc = self.tmp / "需求.md"
+        doc.write_text("v1", encoding="utf-8")
+        self.api.save_project_file(self.blog.id, str(doc), "产品资料/设计稿/需求.md")
+        removed = self.api.delete_project_folder(folder["id"])
+        self.assertTrue(removed["ok"])
+        self.assertEqual(removed["removed"], {"folders": 1, "files": 1})
+        self.assertTrue(doc.is_file())
+        listing = self.api.list_project_files(self.blog.id)
+        self.assertEqual([f["path"] for f in listing["folders"]], ["产品资料"])
+        self.assertEqual(listing["files"], [])
+
+    def test_files_auto_fill_folder_rows(self):
+        doc = self.tmp / "需求.md"
+        doc.write_text("v1", encoding="utf-8")
+        self.api.save_project_file(self.blog.id, str(doc), "设计稿/v1/需求.md")
+        listing = self.api.list_project_files(self.blog.id)
+        self.assertEqual([f["path"] for f in listing["folders"]], ["设计稿", "设计稿/v1"])
+
     def test_invalid_paths_return_validation_envelopes(self):
         bad = self.api.save_project_files(self.blog.id, [])
         self.assertFalse(bad["ok"])

@@ -5106,19 +5106,20 @@ function formatFileSize(size) {
 
 function renderFiles() {
   const files = state.files;
+  const folders = state.folders;
   el.filesError.hidden = !state.filesError;
   el.filesErrorText.textContent = state.filesError
-    ? `${state.filesError}${files.length ? '；当前显示的是旧数据，可能已过期。' : ''}`
+    ? `${state.filesError}${files.length || folders.length ? '；当前显示的是旧数据，可能已过期。' : ''}`
     : '';
   if (!files.some((entry) => entry.id === state.fileSelectedId)) {
     state.fileSelectedId = null;
     state.fileDetailNote = '';
   }
-  el.filesCount.textContent = String(files.length);
+  el.filesCount.textContent = String(files.length + folders.length);
   el.filesAddManual.hidden = state.hasDialogs;
   el.filesAdd.hidden = !state.hasDialogs;
   el.filesAddFolder.hidden = !state.hasDialogs;
-  const empty = !files.length;
+  const empty = !files.length && !folders.length;
   el.filesTable.hidden = empty;
   el.filesBlank.hidden = !empty || !state.projectId;
   el.filesBlank.querySelector('.blank__title').textContent = state.fileKeyword
@@ -5126,10 +5127,36 @@ function renderFiles() {
     : '还没有关联资料';
   el.filesBlank.querySelector('.blank__text').textContent = state.fileKeyword
     ? '换个关键字再试试。'
-    : '添加电脑本地的文件或文件夹，只记录路径引用，不复制文件内容；文件夹用虚拟相对路径表示。';
+    : '批量导入电脑本地的文件或文件夹（只记录路径引用，不复制文件内容），或新建只存在于软件内的虚拟文件夹。';
   el.filesBlankAction.hidden = Boolean(state.fileKeyword);
   el.filesBlankAction.textContent = state.hasDialogs ? '添加文件' : '手工登记';
   el.filesRows.replaceChildren(
+    ...folders.map((folder) => {
+      const row = document.createElement('tr');
+      row.className = 'item file-row--folder';
+      row.dataset.folderId = folder.id;
+      const parent = folder.folder ? `${folder.folder}/` : '';
+      row.innerHTML = String(
+        html`<td>
+            <div class="file-vpath">
+              ${icon('i-folder', 'icon')}
+              <div>
+                <div class="file-vpath__text">${folder.name}/</div>
+                <div class="file-sub">${parent ? `${parent} · ` : ''}虚拟文件夹</div>
+              </div>
+            </div>
+          </td>
+          <td class="time">—</td>
+          <td><span class="pill" data-file-status="folder">文件夹</span></td>
+          <td class="file-note" data-has-note="false">—</td>
+          <td>
+            <div class="file-actions">
+              <button type="button" class="icon-button button--danger-text" data-folder-action="delete" aria-label="删除文件夹" title="删除文件夹">${icon('i-trash', 'icon')}</button>
+            </div>
+          </td>`,
+      );
+      return row;
+    }),
     ...files.map((file, index) => {
       const row = document.createElement('tr');
       row.className = file.missing ? 'item file-row--missing' : 'item';
@@ -5220,6 +5247,7 @@ async function refreshFiles() {
   const mine = filesSeq;
   if (!state.projectId) {
     state.files = [];
+    state.folders = [];
     renderFiles();
     return;
   }
@@ -5230,6 +5258,7 @@ async function refreshFiles() {
     state.filesError = '';
 
     state.files = result.files;
+    state.folders = result.folders || [];
   } else {
     state.filesError = result.error || '资料没有加载出来';
     toast(state.filesError, 'error');
@@ -5362,6 +5391,48 @@ async function submitFileDialog(event) {
     state.fileDetailNote = selected ? selected.note || '' : '';
     renderFileDetail();
   }
+}
+
+/** 打开「新建文件夹」对话框：只建软件内的虚拟文件夹，不在电脑上创建目录。 */
+function openFolderDialog() {
+  el.folderPath.value = '';
+  clearFieldError(el.folderPath, el.folderPathError);
+  openDialog(el.folderDialog);
+  el.folderPath.focus();
+}
+
+async function submitFolderForm(event) {
+  event.preventDefault();
+  clearFieldError(el.folderPath, el.folderPathError);
+  const result = await call('save_project_folder', state.projectId, el.folderPath.value.trim());
+  if (!result.ok) {
+    if (result.field === 'path') showFieldError(el.folderPath, el.folderPathError, result.error);
+    else applyFailure(el.folderForm, result);
+    return;
+  }
+  closeDialog(el.folderDialog);
+  toast(`已新建文件夹「${result.folder.path}」`);
+  await refreshFiles();
+}
+
+/** 虚拟文件夹的行内操作：删除会连同子文件夹与其下的资料登记一起移除。 */
+async function handleFolderAction(folderId, action) {
+  const folder = state.folders.find((entry) => entry.id === folderId);
+  if (!folder || action !== 'delete') return;
+  const yes = await confirmDialog({
+    title: '删除这个文件夹？',
+    message: `「${folder.path}」与其中的子文件夹、资料登记记录都会被移除，电脑上的原文件不会删除。`,
+    okLabel: '删除',
+  });
+  if (!yes) return;
+  const result = await call('delete_project_folder', folderId);
+  if (!result.ok) {
+    toast(result.error || '删除失败', 'error');
+    return;
+  }
+  const removed = result.removed || { folders: 0, files: 0 };
+  toast(removed.files ? `已删除文件夹，并移除其中 ${removed.files} 份资料登记` : '已删除文件夹');
+  await refreshFiles();
 }
 
 async function handleFileAction(fileId, action) {
@@ -8296,6 +8367,8 @@ function bind() {
   // 资料：一次性快照登记、手工登记、打开与移除
   el.filesAdd.addEventListener('click', guard(startAddFiles));
   el.filesAddFolder.addEventListener('click', guard(startAddFolder));
+  el.filesNewFolder.addEventListener('click', guard(openFolderDialog));
+  el.folderForm.addEventListener('submit', guard(submitFolderForm));
   el.filesAddManual.addEventListener('click', guard(() => openFileDialog()));
   el.filesBlankAction.addEventListener('click', guard(() => (state.hasDialogs ? startAddFiles() : openFileDialog())));
   el.fileAddForm.addEventListener('submit', guard(submitFileAdd));
@@ -8304,6 +8377,12 @@ function bind() {
   el.filesRows.addEventListener(
     'click',
     guard(async (event) => {
+      const folderButton = event.target.closest('[data-folder-action]');
+      if (folderButton) {
+        const folderRow = folderButton.closest('tr[data-folder-id]');
+        if (folderRow) await handleFolderAction(folderRow.dataset.folderId, folderButton.dataset.folderAction);
+        return;
+      }
       const button = event.target.closest('[data-file-action]');
       if (button) {
         const row = button.closest('tr[data-id]');
@@ -9305,6 +9384,13 @@ window.harness = {
       size: entry.size,
       missing: entry.missing,
     })),
+    folders: state.folders.map((entry) => ({
+      id: entry.id,
+      path: entry.path,
+      name: entry.name,
+      folder: entry.folder,
+    })),
+    folderDialog: el.folderDialog.open,
     fileAddDialog: el.fileAddDialog.open,
     fileDialog: el.fileDialog.open,
     fileSelectedId: state.fileSelectedId,
@@ -9443,6 +9529,10 @@ window.harness = {
   submitFileAdd: (prefix) => {
     el.fileAddPrefix.value = prefix || '';
     return submitFileAdd(new Event('submit'));
+  },
+  submitFolderDialog: (path) => {
+    el.folderPath.value = path || '';
+    return submitFolderForm(new Event('submit'));
   },
   submitFileDialog: (path, vpath, note) => {
     el.filePath.value = path || '';

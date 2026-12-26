@@ -1197,6 +1197,11 @@ button {
   min-height: 0;
 }
 
+/* 只有列表、没有右侧详情栏的分区（如自动化页）：单列占满 */
+.content--single {
+  grid-template-columns: minmax(0, 1fr);
+}
+
 .list {
   display: flex;
   flex: 1;

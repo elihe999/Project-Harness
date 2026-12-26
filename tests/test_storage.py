@@ -1156,6 +1156,81 @@ class ProjectFileTestCase(unittest.TestCase):
         self.assertEqual(scalar(self.store.db_path, "SELECT COUNT(*) FROM project_files"), 0)
 
 
+class ProjectFolderTestCase(unittest.TestCase):
+    """虚拟文件夹：允许空文件夹落库，祖先自动补齐，删除连同内容一起移除。"""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.store = Store(Path(tmp.name) / "test.db")
+        self.addCleanup(self.store.close)
+        self.project = self.store.create_project("博客系统")
+
+    def test_create_normalizes_and_auto_fills_ancestors(self):
+        folder = self.store.create_project_folder(self.project.id, "\\产品资料\\设计稿\\")
+        self.assertEqual(folder.path, "产品资料/设计稿")
+        paths = [f.path for f in self.store.list_project_folders(self.project.id)]
+        self.assertEqual(paths, ["产品资料", "产品资料/设计稿"])
+
+    def test_duplicate_folder_is_rejected_case_insensitively(self):
+        self.store.create_project_folder(self.project.id, "设计稿/v1")
+        with self.assertRaises(ValidationError) as ctx:
+            self.store.create_project_folder(self.project.id, "设计稿/V1")
+        self.assertEqual(ctx.exception.field, "path")
+        # 已补齐的祖先层级再显式新建同样算重复
+        with self.assertRaises(ValidationError):
+            self.store.create_project_folder(self.project.id, "设计稿")
+
+    def test_invalid_folder_path_is_rejected(self):
+        for bad in ("", "a//b", "../x", "设计稿/../v1", "a:b"):
+            with self.subTest(path=bad), self.assertRaises(ValidationError) as ctx:
+                self.store.create_project_folder(self.project.id, bad)
+            self.assertEqual(ctx.exception.field, "path")
+
+    def test_files_auto_create_folder_rows(self):
+        self.store.create_project_file(self.project.id, "D:/docs/a.pdf", "设计稿/v1/a.pdf")
+        paths = [f.path for f in self.store.list_project_folders(self.project.id)]
+        self.assertEqual(paths, ["设计稿", "设计稿/v1"])
+        # 根目录的资料不产生文件夹行
+        self.store.create_project_file(self.project.id, "D:/docs/b.pdf", "b.pdf")
+        paths = [f.path for f in self.store.list_project_folders(self.project.id)]
+        self.assertEqual(paths, ["设计稿", "设计稿/v1"])
+
+    def test_update_file_vpath_fills_new_ancestors(self):
+        file = self.store.create_project_file(self.project.id, "D:/docs/a.pdf", "a.pdf")
+        self.store.update_project_file(file.id, vpath="归档/2024/a.pdf")
+        paths = [f.path for f in self.store.list_project_folders(self.project.id)]
+        self.assertEqual(paths, ["归档", "归档/2024"])
+
+    def test_delete_folder_removes_descendants_and_files(self):
+        folder = self.store.create_project_folder(self.project.id, "产品资料")
+        self.store.create_project_folder(self.project.id, "产品资料/设计稿")
+        self.store.create_project_folder(self.project.id, "其他")
+        self.store.create_project_file(self.project.id, "D:/docs/a.pdf", "产品资料/设计稿/a.pdf")
+        self.store.create_project_file(self.project.id, "D:/docs/b.pdf", "其他/b.pdf")
+        removed = self.store.delete_project_folder(folder.id)
+        self.assertEqual(removed, {"folders": 2, "files": 1})
+        self.assertEqual(
+            [f.path for f in self.store.list_project_folders(self.project.id)], ["其他"]
+        )
+        self.assertEqual(
+            [f.vpath for f in self.store.list_project_files(self.project.id)], ["其他/b.pdf"]
+        )
+        with self.assertRaises(NotFoundError):
+            self.store.delete_project_folder(folder.id)
+
+    def test_list_folders_filters_by_keyword(self):
+        self.store.create_project_folder(self.project.id, "产品资料/设计稿")
+        self.store.create_project_folder(self.project.id, "归档")
+        paths = [f.path for f in self.store.list_project_folders(self.project.id, keyword="设计")]
+        self.assertEqual(paths, ["产品资料/设计稿"])
+
+    def test_deleting_project_cascades_folders(self):
+        self.store.create_project_folder(self.project.id, "设计稿")
+        self.store.delete_project(self.project.id)
+        self.assertEqual(scalar(self.store.db_path, "SELECT COUNT(*) FROM project_folders"), 0)
+
+
 class WorkItemClosureTestCase(unittest.TestCase):
     """P0 闭环：工单↔用例关联、验收命令配置、只读运行记录。"""
 
