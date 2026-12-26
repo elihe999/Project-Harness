@@ -761,6 +761,8 @@ const el = {
   vibeDialog: $('vibe-dialog'),
   vibeForm: $('vibe-form'),
   vibeTools: $('vibe-tools'),
+  vibeTemplate: $('vibe-template'),
+  vibeTemplateSave: $('vibe-template-save'),
   vibePrompt: $('vibe-prompt'),
   vibeError: $('vibe-error'),
   vibeContext: $('vibe-context'),
@@ -3500,10 +3502,49 @@ async function openVibeDialog(itemId) {
   const [toolsResult, promptResult] = await Promise.all([
     call('list_coding_tools'),
     call('preview_item_prompt', item.id),
+    loadPromptTemplates(item.project_id),
   ]);
   state.vibeTools = toolsResult.ok ? toolsResult.tools : [];
   el.vibePrompt.value = promptResult.ok ? promptResult.content : '';
+  buildVibeTemplateOptions(item);
   renderVibeTools(state.vibeTools);
+}
+
+/** vibe 对话框的模板下拉：列出项目提示词池；选中工单已选的，否则按类型默认。 */
+function buildVibeTemplateOptions(item) {
+  const selectedId = item.prompt_template_id || defaultPromptTemplateId(item.type);
+  const options = (state.promptTemplates || []).map((template) =>
+    new Option(template.builtin ? `${template.name}（内置）` : template.name, template.id, false,
+      template.id === selectedId));
+  if (!options.length) options.push(new Option('（没有可用提示词）', '', false, true));
+  el.vibeTemplate.replaceChildren(...options);
+}
+
+/** 切换模板：用该模板正文重新渲染提示词填进文本框（不回写模板、不回写工单）。 */
+async function onVibeTemplateChange() {
+  const itemId = state.vibeItemId;
+  if (!itemId) return;
+  const template = (state.promptTemplates || []).find((t) => t.id === el.vibeTemplate.value);
+  if (!template) return;
+  const result = await call('preview_item_prompt', itemId, template.content);
+  if (result.ok) el.vibePrompt.value = result.content;
+  else showVibeError(result.error || '提示词渲染失败');
+}
+
+/** 「设为该工单默认」：把当前下拉选中的模板记到工单上。 */
+async function saveVibeTemplateDefault() {
+  const itemId = state.vibeItemId;
+  const templateId = el.vibeTemplate.value;
+  if (!itemId || !templateId) return;
+  const result = await call('set_item_prompt_template', itemId, templateId);
+  if (!result.ok) {
+    showVibeError(result.error || '没有保存成功');
+    return;
+  }
+  const item = findItem(itemId);
+  if (item) item.prompt_template_id = templateId;
+  const template = (state.promptTemplates || []).find((t) => t.id === templateId);
+  toast(template ? `已把「${template.name}」设为该工单的默认提示词` : '已保存为该工单的默认提示词');
 }
 
 function renderVibeTools(tools) {
@@ -8877,6 +8918,8 @@ function bind() {
   el.editPlanning.addEventListener('click', guard(openPlanningDialog));
   el.planningForm.addEventListener('submit', guard(savePlanning));
   el.vibeForm.addEventListener('submit', guard(startVibeCoding));
+  el.vibeTemplate.addEventListener('change', onVibeTemplateChange);
+  el.vibeTemplateSave.addEventListener('click', guard(saveVibeTemplateDefault));
   el.terminalDialog.addEventListener('close', closeTerminalSession);
   el.terminalStatusSelect.addEventListener('change', guard(onTerminalStatusChange));
   el.terminalBugSubmit.addEventListener('click', guard(submitTerminalBug));
@@ -9280,6 +9323,7 @@ window.harness = {
       priority: item.priority,
       start_at: item.start_at,
       end_at: item.end_at,
+      prompt_template_id: item.prompt_template_id || '',
     })),
     selectedId: state.selectedId,
     selectedRef: currentItem() ? currentItem().ref : null,

@@ -2339,6 +2339,76 @@ window.runScenarios = async function () {
     await until(() => !state().refs.includes(ref), '演示单被删除');
   });
 
+  await scenario('vibe coding：对话框里可切换提示词模板并保存为工单默认', async () => {
+    await until(() => state().project, '当前项目就绪');
+    const ref = await addItem('vibe 模板演示单', 'todo');
+    await until(() => state().selectedRef === ref, '演示单被选中');
+    const rowOf = () =>
+      $$('#item-rows tr').find((tr) => {
+        const refNode = tr.querySelector('.item__ref');
+        return refNode && refNode.textContent === ref;
+      });
+    const vibeRow = rowOf();
+    expect(vibeRow, '列表里应出现演示单所在的行');
+    clickNode(vibeRow.querySelector('.item__more'), '行内「更多」按钮');
+    await until(() => state().menuOpen, '「更多」菜单打开');
+    const vibeEntry = $$('#menu button').find((b) => b.textContent.includes('vibe coding'));
+    expect(vibeEntry, '「更多」里应有「自动 vibe coding」');
+    clickNode(vibeEntry, '「自动 vibe coding」菜单项');
+    await until(() => dialogOpen('vibe-dialog'), 'vibe 对话框打开');
+
+    // 模板下拉随项目提示词池加载出现，默认带出该工单的生效模板
+    await until(() => $('#vibe-template') && $('#vibe-template').options.length >= 2, '模板下拉加载');
+    const select = $('#vibe-template');
+    const defaultId = select.value;
+    expect(defaultId, '默认应选中一个模板');
+    expect($('#vibe-prompt').value.trim().length > 0, '提示词已预填');
+
+    // 切到另一个模板：文本框内容跟着重填
+    const other = Array.from(select.options).find((opt) => opt.value && opt.value !== defaultId);
+    expect(other, '提示词池里应有可切换的另一个模板');
+    const before = $('#vibe-prompt').value;
+    select.value = other.value;
+    select.dispatchEvent(new Event('change'));
+    await until(() => $('#vibe-prompt').value !== before, '切换模板后提示词重填');
+
+    // 「设为该工单默认」：工单记下选用的模板
+    click('#vibe-template-save');
+    await until(
+      () => state().items.find((entry) => entry.ref === ref).prompt_template_id === other.value,
+      '工单记下选用的模板',
+    );
+    await until(
+      () => (state().toast || '').includes('设为该工单的默认提示词'),
+      '出现保存默认的提示',
+    );
+
+    // 关掉再打开：默认选中的就是刚保存的模板
+    click('#vibe-form .dialog__actions [data-close]');
+    await until(() => !dialogOpen('vibe-dialog'), 'vibe 对话框关闭');
+    const rowAgain = rowOf();
+    clickNode(rowAgain.querySelector('.item__more'), '行内「更多」按钮');
+    await until(() => state().menuOpen, '「更多」菜单再次打开');
+    clickNode(
+      $$('#menu button').find((b) => b.textContent.includes('vibe coding')),
+      '「自动 vibe coding」菜单项',
+    );
+    await until(() => dialogOpen('vibe-dialog'), 'vibe 对话框再次打开');
+    await until(() => $('#vibe-template') && $('#vibe-template').value, '模板下拉再次加载');
+    expect(
+      $('#vibe-template').value === other.value,
+      `重新打开应默认选中刚保存的模板：${$('#vibe-template').value} != ${other.value}`,
+    );
+    click('#vibe-form .dialog__actions [data-close]');
+    await until(() => !dialogOpen('vibe-dialog'), 'vibe 对话框关闭');
+
+    // 收尾：删掉演示单
+    click('#delete-item');
+    await until(() => dialogOpen('confirm-dialog'), '确认框打开');
+    click('#confirm-ok');
+    await until(() => !state().refs.includes(ref), '演示单被删除');
+  });
+
   await scenario('总览页：进行中工单按截止期排前面，项目进度在分割线下面', async () => {
     await until(() => state().project, '当前项目就绪');
     await newProject('总览演示');

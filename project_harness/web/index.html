@@ -1816,6 +1816,14 @@
       <ul class="pick-list vibe-tools" id="vibe-tools"></ul>
     </div>
     <div class="field">
+      <label class="field__label" for="vibe-template">提示词模板</label>
+      <div class="vibe-template-row">
+        <select class="field__input" id="vibe-template"></select>
+        <button type="button" class="button button--ghost" id="vibe-template-save">设为该工单默认</button>
+      </div>
+      <p class="field__hint">默认按工单已选 / 类型带出；换一个模板只会重填下面的提示词，保存默认后以后都用它。</p>
+    </div>
+    <div class="field">
       <label class="field__label" for="vibe-prompt">提示词</label>
       <textarea class="field__input field__input--area" id="vibe-prompt" rows="8"></textarea>
     </div>
