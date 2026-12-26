@@ -824,7 +824,7 @@
         </div>
       </section>
 
-      <!-- 资料：本机路径引用 + 软件内虚拟相对路径（文件夹只是路径前缀，不单独落库） -->
+      <!-- 资料：本机路径引用 + 软件内虚拟相对路径；虚拟文件夹落库，允许空文件夹 -->
       <section class="files-page" id="files-page" hidden aria-label="项目资料">
         <div class="toolbar" id="files-toolbar">
           <label class="search">
@@ -833,8 +833,11 @@
           </label>
           <div class="toolbar__end">
             <button type="button" class="button button--ghost" id="files-add-manual" hidden>手工登记</button>
+            <button type="button" class="button button--ghost" id="files-new-folder">
+              <svg class="icon" aria-hidden="true"><use href="#i-folder"></use></svg><span class="button__label">新建文件夹</span>
+            </button>
             <button type="button" class="button button--ghost" id="files-add-folder">
-              <svg class="icon" aria-hidden="true"><use href="#i-folder"></use></svg><span class="button__label">添加文件夹</span>
+              <svg class="icon" aria-hidden="true"><use href="#i-download"></use></svg><span class="button__label">批量导入</span>
             </button>
             <button type="button" class="button button--primary" id="files-add">
               <svg class="icon" aria-hidden="true"><use href="#i-plus"></use></svg><span class="button__label">添加文件</span>
@@ -869,7 +872,7 @@
                 <rect class="art-tag" x="76" y="34" width="46" height="14" rx="4"/>
               </svg>
               <h2 class="blank__title">还没有关联资料</h2>
-              <p class="blank__text">添加电脑本地的文件或文件夹，只记录路径引用，不复制文件内容；文件夹用虚拟相对路径表示。</p>
+              <p class="blank__text">批量导入电脑本地的文件或文件夹（只记录路径引用，不复制文件内容），或新建只存在于软件内的虚拟文件夹。</p>
               <button type="button" class="button button--primary" id="files-blank-action">添加文件</button>
             </div>
           </section>
@@ -993,6 +996,8 @@
           <section class="config-card" aria-labelledby="config-status-title">
             <h2 class="config-card__title" id="config-status-title">工单状态</h2>
             <p class="config-card__hint">可以给状态改名、调整顺序，或新增自定义状态与删除它；内置状态不能删除。业务上的「开始 / 完成」按类别生效，类别固定为四种。</p>
+            <p class="config-card__hint">流转线：「开始 / 完成」会落到线上该类别的第一个状态，拖动状态可以调整顺序。</p>
+            <div class="status-flow" id="status-flow" aria-label="状态流转线"></div>
             <div class="config-statuses" id="config-statuses"></div>
             <form class="config-status-add" id="config-status-form" novalidate>
               <input class="field__input field__input--sm" id="config-status-label" type="text" maxlength="12" placeholder="新状态名称" aria-label="新状态名称">
@@ -1647,7 +1652,7 @@
     <div class="field">
       <label class="field__label" for="file-add-prefix">放到虚拟目录<span class="field__optional">选填</span></label>
       <input class="field__input" id="file-add-prefix" name="vprefix" type="text" maxlength="300" autocomplete="off" spellcheck="false" placeholder="如 产品资料/设计稿" aria-describedby="file-add-prefix-hint">
-      <p class="field__hint" id="file-add-prefix-hint">资料以「虚拟目录/文件名」展示；添加文件夹时会自动带一层文件夹名。留空放在根目录。</p>
+      <p class="field__hint" id="file-add-prefix-hint">资料以「虚拟目录/文件名」展示；批量导入文件夹时会自动带一层文件夹名。留空放在根目录。</p>
       <p class="field__error" id="file-add-prefix-error" role="alert" hidden></p>
     </div>
 
@@ -1655,6 +1660,28 @@
       <span class="dialog__context" id="file-add-context"></span>
       <button type="button" class="button button--ghost" data-close>取消</button>
       <button type="submit" class="button button--primary" id="file-add-submit">登记</button>
+    </footer>
+  </form>
+</dialog>
+
+<dialog class="dialog" id="folder-dialog" aria-labelledby="folder-dialog-title">
+  <form class="form" id="folder-form" novalidate>
+    <header class="dialog__head">
+      <h2 class="dialog__title" id="folder-dialog-title">新建文件夹</h2>
+      <button type="button" class="icon-button" data-close aria-label="关闭"><svg class="icon" aria-hidden="true"><use href="#i-close"></use></svg></button>
+    </header>
+
+    <div class="field">
+      <label class="field__label" for="folder-path">文件夹路径</label>
+      <input class="field__input" id="folder-path" name="path" type="text" required maxlength="500" autocomplete="off" spellcheck="false" placeholder="如 产品资料/设计稿" aria-describedby="folder-path-hint">
+      <p class="field__hint" id="folder-path-hint">用 / 分隔层级，只存在于软件内，不会在电脑上创建目录；空文件夹也可以。</p>
+      <p class="field__error" id="folder-path-error" role="alert" hidden></p>
+    </div>
+
+    <footer class="dialog__foot">
+      <span class="dialog__context"></span>
+      <button type="button" class="button button--ghost" data-close>取消</button>
+      <button type="submit" class="button button--primary" id="folder-submit">新建</button>
     </footer>
   </form>
 </dialog>

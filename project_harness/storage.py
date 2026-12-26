@@ -59,6 +59,7 @@ from .models import (
     Iteration,
     Project,
     ProjectFile,
+    ProjectFolder,
     StatusDef,
     TestCase,
     TestPlan,
@@ -253,6 +254,21 @@ _PROJECT_FILES_TABLE = """CREATE TABLE IF NOT EXISTS project_files (
 
 _PROJECT_FILES_INDEXES = (
     "CREATE INDEX IF NOT EXISTS idx_project_files_project ON project_files(project_id)",
+)
+
+# 项目内的虚拟文件夹：允许空文件夹单独存在（与资料 vpath 的父目录段同源，但这里落库）。
+# 删除文件夹时连同其子文件夹与资料登记记录一起移除；不碰本机原文件。
+_PROJECT_FOLDERS_TABLE = """CREATE TABLE IF NOT EXISTS project_folders (
+    id          TEXT PRIMARY KEY,
+    project_id  TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    path        TEXT NOT NULL,
+    created_at  TEXT NOT NULL,
+    updated_at  TEXT NOT NULL,
+    UNIQUE (project_id, path)
+)"""
+
+_PROJECT_FOLDERS_INDEXES = (
+    "CREATE INDEX IF NOT EXISTS idx_project_folders_project ON project_folders(project_id)",
 )
 
 # 工单 ↔ 测试用例的双向关联：一行一条关联，不复制用例内容；两端删除都级联清理
@@ -481,6 +497,8 @@ _SCHEMA = "\n".join(
         _ZENTAO_LINKS_TABLE,
         _PROJECT_FILES_TABLE,
         *_PROJECT_FILES_INDEXES,
+        _PROJECT_FOLDERS_TABLE,
+        *_PROJECT_FOLDERS_INDEXES,
         _WORK_ITEM_CASES_TABLE,
         *_WORK_ITEM_CASES_INDEXES,
         _ITEM_VERIFICATIONS_TABLE,
@@ -526,6 +544,8 @@ _CASE_FIELDS = ("title", "precondition", "priority", "status")
 _PLAN_FIELDS = ("name", "description", "status", "start_at", "end_at")
 # 资料创建后还能修改的字段（path、project_id 由程序维护；path 要改请删掉重加或重新定位）
 _FILE_FIELDS = ("vpath", "note")
+# 虚拟文件夹行只取这些列
+_FOLDER_COLUMNS = ("id", "project_id", "path", "created_at", "updated_at")
 # 资料行只取这些列，兼容开发期旧库里残留的多余列
 _FILE_COLUMNS = ("id", "project_id", "path", "vpath", "note", "size", "created_at", "updated_at")
 # 验收命令配置可改的字段；last_result / last_run_at 由执行层回填，界面不直接改
@@ -1133,6 +1153,25 @@ def _run_from(row) -> TestRun:
 def _file_from(row) -> ProjectFile:
     data = dict(row)
     return ProjectFile(**{key: data[key] for key in _FILE_COLUMNS})
+
+
+def _folder_from(row) -> ProjectFolder:
+    data = dict(row)
+    return ProjectFolder(**{key: data[key] for key in _FOLDER_COLUMNS})
+
+
+def _normalize_folder_path(value) -> str:
+    """归一虚拟文件夹路径：与资料 vpath 同一套规则，只是报错字段与措辞换成文件夹。"""
+    try:
+        return _normalize_vpath(value)
+    except ValidationError as exc:
+        raise ValidationError(str(exc).replace("虚拟路径", "虚拟文件夹"), field="path") from exc
+
+
+def _like_prefix_pattern(prefix: str) -> str:
+    """LIKE 的前缀匹配模式（转义通配符后追加 /%），配合 ESCAPE '\\' 使用。"""
+    escaped = prefix.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    return f"{escaped}/%"
 
 
 def _verification_from(row) -> ItemVerification:
@@ -3023,7 +3062,8 @@ class Store:
                 ),
             )
         except sqlite3.IntegrityError as exc:
-            raise ValidationError("这份资料已经登记过了", field="path") from exc
+            raise ValidationError("虚拟路径已被占用，请换个位置或名称", field="vpath") from exc
+        self._ensure_folders(project_id, fields["vpath"])
         return self.get_project_file(file_id)
 
     @_synchronized
@@ -3080,6 +3120,8 @@ class Store:
             raise ValidationError("虚拟路径已被占用，请换个位置或名称", field="vpath") from exc
         if cursor.rowcount == 0:
             raise NotFoundError("项目资料不存在或已被删除")
+        if "vpath" in changes:
+            self._ensure_folders(current.project_id, changes["vpath"])
         return self.get_project_file(file_id)
 
     @_synchronized
@@ -3107,6 +3149,88 @@ class Store:
     def delete_project_file(self, file_id: str) -> None:
         """移除一条登记记录，不碰本机原文件。"""
         self._delete("project_files", file_id, "项目资料")
+
+    # ── 项目虚拟文件夹 ────────────────────────────────────────
+
+    def _ensure_folders(self, project_id: str, vpath: str) -> None:
+        """把资料 vpath 的父目录段补成虚拟文件夹行（大小写不敏感判重，已存在则跳过）。"""
+        parts = vpath.split("/")[:-1]
+        if not parts:
+            return
+        existing = {
+            row["path"].casefold()
+            for row in self._conn.execute(
+                "SELECT path FROM project_folders WHERE project_id = ?", (project_id,)
+            )
+        }
+        now = _now()
+        prefix = ""
+        for part in parts:
+            prefix = f"{prefix}/{part}" if prefix else part
+            if prefix.casefold() in existing:
+                continue
+            self._conn.execute(
+                "INSERT INTO project_folders (id, project_id, path, created_at, updated_at) "
+                "VALUES (?, ?, ?, ?, ?)",
+                (uuid.uuid4().hex, project_id, prefix, now, now),
+            )
+            existing.add(prefix.casefold())
+
+    @_synchronized
+    def create_project_folder(self, project_id: str, path) -> ProjectFolder:
+        """新建虚拟文件夹（可以是空文件夹）；祖先层级自动补齐。"""
+        if not self._exists("projects", project_id):
+            raise NotFoundError("项目不存在或已被删除")
+        cleaned = _normalize_folder_path(path)
+        rows = self._conn.execute(
+            "SELECT path FROM project_folders WHERE project_id = ?", (project_id,)
+        ).fetchall()
+        for row in rows:
+            if row["path"].casefold() == cleaned.casefold():
+                raise ValidationError("虚拟文件夹已存在", field="path")
+        self._ensure_folders(project_id, f"{cleaned}/_")
+        row = self._conn.execute(
+            "SELECT * FROM project_folders WHERE project_id = ? AND path = ?",
+            (project_id, cleaned),
+        ).fetchone()
+        return _folder_from(row)
+
+    @_synchronized
+    def list_project_folders(
+        self, project_id: str, keyword: Optional[str] = None
+    ) -> List[ProjectFolder]:
+        """按路径排序列出虚拟文件夹，可按路径筛选。"""
+        clauses = ["project_id = ?"]
+        params: List[object] = [project_id]
+        text = _clean(keyword) if keyword is not None else ""
+        if text:
+            clauses.append("(path LIKE ? ESCAPE '\\')")
+            params.append(_like_pattern(text))
+        rows = self._conn.execute(
+            "SELECT * FROM project_folders WHERE " + " AND ".join(clauses) + " ORDER BY path",
+            params,
+        ).fetchall()
+        return [_folder_from(row) for row in rows]
+
+    @_synchronized
+    def delete_project_folder(self, folder_id: str) -> Dict[str, int]:
+        """删除虚拟文件夹：连同子文件夹与其下的资料登记记录一起移除，不碰本机原文件。"""
+        row = self._conn.execute(
+            "SELECT * FROM project_folders WHERE id = ?", (folder_id,)
+        ).fetchone()
+        if row is None:
+            raise NotFoundError("虚拟文件夹不存在或已被删除")
+        project_id, path = row["project_id"], row["path"]
+        pattern = _like_prefix_pattern(path)
+        files = self._conn.execute(
+            "DELETE FROM project_files WHERE project_id = ? AND vpath LIKE ? ESCAPE '\\'",
+            (project_id, pattern),
+        ).rowcount
+        folders = self._conn.execute(
+            "DELETE FROM project_folders WHERE project_id = ? AND (path = ? OR path LIKE ? ESCAPE '\\')",
+            (project_id, path, pattern),
+        ).rowcount
+        return {"folders": folders, "files": files}
 
     @_synchronized
     def _check_file_unique(

@@ -285,6 +285,14 @@ def _activity_json(activity: Activity) -> Dict[str, Any]:
     return data
 
 
+def _folder_json(folder) -> Dict[str, Any]:
+    """虚拟文件夹 + 展示用拆段：name 是最后一段，folder 是父目录路径。"""
+    data = asdict(folder)
+    data["name"] = folder.path.rsplit("/", 1)[-1]
+    data["folder"] = folder.path.rsplit("/", 1)[0] if "/" in folder.path else ""
+    return data
+
+
 def _join_vpath(prefix: str, name: str) -> str:
     """把虚拟目录前缀和文件名拼成 vpath；前缀由 Store 统一校验。"""
     cleaned = (prefix or "").replace("\\", "/").strip("/")
@@ -1216,7 +1224,23 @@ class Api:
     @_endpoint()
     def list_project_files(self, project_id: str, keyword: str = "") -> Dict[str, Any]:
         files = self._store.list_project_files(project_id, keyword)
-        return {"files": [_file_json(file) for file in files]}
+        folders = self._store.list_project_folders(project_id, keyword)
+        return {
+            "files": [_file_json(file) for file in files],
+            "folders": [_folder_json(folder) for folder in folders],
+        }
+
+    @_endpoint()
+    def save_project_folder(self, project_id: str, path: str) -> Dict[str, Any]:
+        """新建虚拟文件夹（可以是空文件夹）；祖先层级自动补齐。"""
+        folder = self._store.create_project_folder(project_id, path)
+        return {"folder": _folder_json(folder)}
+
+    @_endpoint()
+    def delete_project_folder(self, folder_id: str) -> Dict[str, Any]:
+        """删除虚拟文件夹：连同子文件夹与其下的资料登记记录一起移除，不碰本机原文件。"""
+        removed = self._store.delete_project_folder(folder_id)
+        return {"removed": removed}
 
     def _snapshot_entries(self, paths: list, vprefix: str) -> List[tuple]:
         """把选中的文件或文件夹展开成 [(真实路径, 虚拟路径, 字节数)]；文件夹一次性递归展开。"""

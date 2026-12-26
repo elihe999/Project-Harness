@@ -4995,6 +4995,108 @@ tr[data-tested='false'] .time {
   color: var(--fg-2);
   font-size: var(--text-xs);
 }
+
+/* 流转线：状态按 position 顺序单线排列，可拖拽改序 */
+.status-flow {
+  display: flex;
+  align-items: center;
+  overflow-x: auto;
+  padding: var(--space-8) var(--space-4);
+}
+
+.status-flow__node {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-6);
+  flex: none;
+  max-width: 148px;
+  padding: var(--space-6) var(--space-12);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--bg);
+  font-size: var(--text-xs);
+  cursor: grab;
+}
+
+.status-flow__node[data-role="in_progress"] .icon {
+  color: var(--busy);
+}
+
+.status-flow__node[data-role="done"] .icon {
+  color: var(--ok);
+}
+
+/* 首状态（「开始 / 完成」与新建默认的落点）：边框加深 + 徽标 */
+.status-flow__node.is-first {
+  border-color: var(--fg-3);
+}
+
+/* 终态（已取消类别）：虚线边框表达终态分支，不被动作命中 */
+.status-flow__node.is-terminal {
+  border-style: dashed;
+}
+
+.status-flow__label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.status-flow__badge {
+  flex: none;
+  font-size: var(--text-xs);
+  color: var(--fg-3);
+}
+
+.status-flow__badge[data-role="in_progress"] {
+  color: var(--busy);
+}
+
+.status-flow__badge[data-role="done"] {
+  color: var(--ok);
+}
+
+/* 节点间的连接线 */
+.status-flow__link {
+  flex: none;
+  width: var(--space-12);
+  height: 1.5px;
+  background: var(--border);
+}
+
+/* 拖拽中的源节点 */
+.status-flow__node.is-dragging {
+  opacity: 0.5;
+  cursor: grabbing;
+}
+
+/* 插入指示条：只经 classList 切换，不写内联样式 */
+.status-flow__node.is-drop-before::before,
+.status-flow__node.is-drop-after::after {
+  content: '';
+  position: absolute;
+  top: 2px;
+  bottom: 2px;
+  width: 3px;
+  border-radius: var(--radius-sm);
+  background: var(--busy);
+}
+
+.status-flow__node.is-drop-before::before {
+  left: -8px;
+}
+
+.status-flow__node.is-drop-after::after {
+  right: -8px;
+}
+
+/* 空态引导：状态配置不可用时给出提示且不进入拖拽编辑 */
+.status-flow__empty {
+  color: var(--fg-2);
+  font-size: var(--text-xs);
+}
+
 /* 回收站：删掉的工单先放这里，可恢复或彻底删除 */
 .config-card__empty {
   color: var(--fg-2);

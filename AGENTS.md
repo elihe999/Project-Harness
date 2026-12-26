@@ -52,15 +52,20 @@ project_harness/
   bridge.py                 前端可调用的全部方法（窗口模式、浏览器模式共用）
   webapp.py                 WSGI 应用：静态文件（index.html 里注入令牌和已保存的主题）+ POST /api/<方法名>
   app.py                    窗口模式：创建 pywebview 窗口、系统的文件对话框
+  automation.py             自动化：单守护线程调度器（Condition 等待最近到点任务）+ 全局单实例执行器
+                            （daemon 线程、Event 协作停止）、纯函数组（next_fire / window_range /
+                            match_filters / map_priority）；不 import storage，Store 由调用方注入
   native_dialog.py          自己实现的 Windows“选择文件夹”对话框（只用 ctypes）
   web/
     index.html              结构 + SVG 图标 sprite + 各对话框（项目 / 工单 / 工单类型 / 用例 / 计划 / 确认框）与项目配置页
     theme.js                根元素上没有主题时按系统偏好定下来（避免先闪一下另一种配色）
     app.css                 全部样式；设计令牌在 :root 和 :root[data-theme="dark"]
     app.js                  全部交互逻辑
+    assets/audio/gongdan_xiao_ya.wav   自动化「语音播报提示」的提示音（语音：你有一个新的工单
+                                       请注意查收）；必须放在 web/ 下才能被静态服务提供
   cli.py                    参数解析、默认数据库位置、main()
   codetests.py              扫项目目录里已有的单元测试（pytest / PHPUnit）、映射回源文件、真跑一遍
-  environment.py            本机开发工具监测：Git / npm 是否安装（PATH 查找 + --version），设置页「环境」用
+  environment.py            本机开发工具监测：Git / npm / openspec / LeanSpec / Go / PHP / Java 是否安装（PATH 查找 + 版本命令），设置页「环境」用
   aicoder.py                自动 vibe coding：检测本机 AI 开发命令行工具、拼提示词、在项目目录代开终端启动
   terminal.py               内嵌终端：用 pywinpty 的 Windows ConPTY 起伪终端，后台线程读、bridge 轮询转发
   todoist.py                Todoist REST v2 客户端（标准库 urllib）：projects / create / update /
@@ -75,7 +80,8 @@ project_harness/
                             CRUD、校验、旧库迁移、异常体系
 tests/
   test_storage.py test_export.py test_cli.py test_bridge.py test_webapp.py test_codetests.py
-  test_environment.py       Git / npm 探测、Windows .cmd 启动与版本输出；不依赖本机真的装了
+  test_environment.py       Git / npm / openspec / LeanSpec / Go / PHP / Java 探测、Windows .cmd 启动与版本输出；不依赖本机真的装了
+  test_automation.py        自动化引擎：纯函数、执行器状态机（假禅道客户端）、调度器（假时钟 + 同步模式）
   test_secrets.py           密文落库、密钥文件 / 环境变量、坏密文、明文不出后端
   test_design_tokens.py     对比度门槛；设计系统文件与样式表一致
   test_native_dialog.py
@@ -123,6 +129,22 @@ work_items    id, project_id(外键, 级联删除), type(→ item_types.key), nu
 settings      key(主键), value          界面偏好：theme / last_project / show_archived / density，
                                         以及 todoist_token / todoist_project
 todoist_links item_id(主键, → work_items.id, 级联删除), task_id, synced_at, synced_status
+zentao_links item_id(主键, → work_items.id, 级联删除), project_id(→ projects.id, 级联删除),
+              zt_project_id, zt_project_name, object_type, object_id, object_title,
+              created_at                          （工单的禅道来源；索引 (zt_project_id, object_type, object_id)
+                                                  支撑「同一禅道对象全库反查去重」）
+automation_tasks id, project_id(外键, 级联删除), name, type, enabled, schedule_kind,
+              schedule_time, interval_hours, target_type, voice_notify,
+              filter_zt_project, filter_zt_project_name, filter_kind, filter_priority,
+              filter_assignee, filter_status, filter_module, window_date_field,
+              window_days, next_run_at, last_run_at, created_at, updated_at
+                                                  UNIQUE(project_id, name)
+automation_runs id, task_id(弱引用，不建外键：任务删除后历史保留，task_name 是快照),
+              project_id(外键, 级联删除), task_name, trigger_kind(schedule/manual),
+              status(running/success/partial/failed/stopped/skipped),
+              created_count, updated_count, failed_count, skipped_count,
+              duplicate_count, message, detail(JSON 明细 ≤200 条),
+              started_at, finished_at, created_at
 test_cases    id, project_id(外键, 级联删除), number, title, precondition, priority, status,
               created_at, updated_at                          UNIQUE(project_id, number)
 test_case_steps  id, case_id(外键, 级联删除), position, action, expected
@@ -211,6 +233,27 @@ activities    id, item_id(→ work_items.id, 级联删除), field, before, after
   `item_links` 是工单间关系（`blocks` 阻塞 / `relates` 关联 / `duplicates` 重复），写入前做可达性
   环检测，成环时拒绝并列出环上的工单编号；跨项目关系拒绝。`activities` 只追加地记录工单的状态 /
   优先级 / 两段正文变更（before/after 各截 200 字符），随工单级联删除，不提供编辑或删除方法
+- **自动化**（`automation_tasks` / `automation_runs`）：任务归属单个项目、名称项目内唯一，目前只有
+  「禅道工单自动同步」（`zentao_sync`，仅在 `zentao_connected=1` 时可选）。调度是**单守护线程**
+  （`Scheduler`，Condition 等待最近 `next_run_at`，错过不补跑、撞车记 `skipped`），执行是
+  **全局单实例**（`Runner`，每次执行一个 daemon 线程、同一时间最多 1 个，停止用 `Event` 协作、
+  当前条目处理完后终止，连续失败 5 条熔断、总耗时 10 分钟超时）。**HTTP 全部在 Store 锁外**，
+  Store 调用都是短临界区，UI / 调度 / 执行三线程共享一个 Store 不互饿。
+  `automation_runs.task_id` **不建外键**（任务删除后历史保留，`task_name` 是快照）、`project_id`
+  级联清理；统计含 `duplicate_count`（跨项目去重跳过的计数）与 `detail`（JSON 明细 ≤200 条）。
+- **禅道去重不变量**（规则 A）：同一禅道对象（`zt_project_id + object_type + object_id`）在全库
+  所有项目内**最多对应一条未删除的本地工单**。自动同步与手动「从禅道同步」共用
+  `Store.find_zentao_link` 全库反查（联表排除软删工单）：命中本项目 → 只更新标题与两段正文；
+  命中其他项目 → 自动路径记 `duplicate_count` 跳过、手动路径 `kind="duplicate"` 拒绝创建。
+- **同禅道项目跨项目引用警告**（规则 B）：保存 / 启用任务时若所配禅道项目已被**另一个项目**的
+  启用中任务引用（`find_enabled_tasks_by_zt_project`，排除本任务与本项目），返回
+  `{ok: True, warning}` 不落库，前端确认后带 `confirmed: true` 重发；同项目内引用不触发。
+- **语音播报提示**（`voice_notify`，随任务定义走、不进 settings）：执行结束且有同步成果
+  （新增+更新>0）时播放一次 `web/assets/audio/gongdan_xiao_ya.wav`，每次执行最多一次、与条数无关。
+  **纯前端机制**：音频经 WebApp 静态服务提供（`_MIME` 登记 `.wav`、CSP 加 `media-src 'self'`），
+  播报判定挂在轮询落定环节（`knownRunIds` / `playedRunIds` 是页面内存态，刷新后不回放历史 run）；
+  播放失败一律静默。完成感知不依赖「看到过 running」：每次轮询直接比较各任务最新终态 run，
+  极短的执行也不会漏
 
 ---
 

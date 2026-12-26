@@ -161,6 +161,7 @@ const state = {
   stats: {}, // 当前标签页下各状态的数量
   overallStats: {}, // 项目内所有工单的状态分布，顶部进度条专用
   statuses: [], // 当前项目的工单状态配置（顺序即展示顺序）
+  flowNodes: [], // 流转线最近一次渲染的节点（key/label/role/first/terminal），随 renderStatusFlow 重建
   configProjectId: '', // 项目配置页基本信息当前填的是哪个项目
   configStatusDrafts: {}, // 状态行里还没保存的名称 / 类别，重绘时按状态 key 回填
   selectedId: null,
@@ -182,6 +183,7 @@ const state = {
   termPollTimer: null, // 轮询输出用的定时器
   terminalItemId: null, // 内嵌终端当前对应的工单 id（回填面板用）
   files: [], // 项目资料（本机路径引用 + 虚拟路径）
+  folders: [], // 项目虚拟文件夹（落库，允许空文件夹）
   fileKeyword: '',
   fileSelectedId: null, // 资料详情右栏当前选中的资料 id
   fileDetailNote: '', // 右栏备注输入框的内容（可能有未保存的修改）
@@ -688,6 +690,7 @@ const el = {
   filesBlankAction: $('files-blank-action'),
   filesAdd: $('files-add'),
   filesAddFolder: $('files-add-folder'),
+  filesNewFolder: $('files-new-folder'),
   filesAddManual: $('files-add-manual'),
   filesDetail: $('files-detail'),
   filesDetailPlaceholder: $('files-detail-placeholder'),
@@ -703,6 +706,10 @@ const el = {
   fileDetailEdit: $('file-detail-edit'),
   fileDetailDelete: $('file-detail-delete'),
   fileAddDialog: $('file-add-dialog'),
+  folderDialog: $('folder-dialog'),
+  folderForm: $('folder-form'),
+  folderPath: $('folder-path'),
+  folderPathError: $('folder-path-error'),
   fileAddForm: $('file-add-form'),
   fileAddSummary: $('file-add-summary'),
   fileAddPrefix: $('file-add-prefix'),
@@ -805,6 +812,7 @@ const el = {
   configProjectStatus: $('config-project-status'),
   configSave: $('config-save'),
   configStatuses: $('config-statuses'),
+  statusFlow: $('status-flow'),
   configStatusForm: $('config-status-form'),
   configStatusLabel: $('config-status-label'),
   configStatusRole: $('config-status-role'),
@@ -5677,6 +5685,172 @@ function renderConfigStatuses() {
   );
 }
 
+// ── 流转线：状态按 position 顺序单线排列、可拖拽改序 ────────
+
+/** 各类别在线上的首状态 key（cancelled 不参与动作落点）；判定规则与 statusTarget 严格同源：数组序第一个 role 命中。 */
+function statusFlowFirsts(statuses) {
+  const firsts = {};
+  (statuses || []).forEach((entry) => {
+    if (entry.role !== 'cancelled' && !(entry.role in firsts)) {
+      firsts[entry.role] = entry.key;
+    }
+  });
+  return firsts;
+}
+
+// 首状态徽标：todo 首是新建默认状态，in_progress / done 首分别是「开始」「完成」的落点
+const STATUS_FLOW_FIRST_BADGES = { todo: '默认', in_progress: '开始', done: '完成' };
+const STATUS_FLOW_FIRST_HINTS = { todo: '新建默认状态', in_progress: '「开始」落点', done: '「完成」落点' };
+
+function renderStatusFlow() {
+  if (!el.statusFlow) return;
+  const statuses = state.statuses || [];
+  state.flowNodes = [];
+  if (!statuses.length) {
+    const empty = document.createElement('p');
+    empty.className = 'status-flow__empty';
+    empty.textContent = '状态配置不可用，请检查项目配置';
+    el.statusFlow.replaceChildren(empty);
+    return;
+  }
+  const firsts = statusFlowFirsts(statuses);
+  const nodes = [];
+  statuses.forEach((entry, index) => {
+    const first = firsts[entry.role] === entry.key;
+    const terminal = entry.role === 'cancelled';
+    const node = document.createElement('div');
+    node.className = 'status-flow__node';
+    if (first) node.classList.add('is-first');
+    if (terminal) node.classList.add('is-terminal');
+    node.dataset.key = entry.key;
+    node.dataset.role = entry.role;
+    node.draggable = true;
+    const hints = [];
+    if (first) hints.push(STATUS_FLOW_FIRST_HINTS[entry.role]);
+    if (terminal) hints.push('终态');
+    node.setAttribute('aria-label', hints.length ? `${entry.label}（${hints.join('，')}）` : entry.label);
+    node.append(icon(statusIcon(entry.key)));
+    const label = document.createElement('span');
+    label.className = 'status-flow__label';
+    label.textContent = entry.label;
+    node.append(label);
+    if (first) {
+      const badge = document.createElement('span');
+      badge.className = 'status-flow__badge';
+      badge.dataset.role = entry.role;
+      badge.textContent = STATUS_FLOW_FIRST_BADGES[entry.role];
+      node.append(badge);
+    }
+    state.flowNodes.push({ key: entry.key, label: entry.label, role: entry.role, first, terminal });
+    nodes.push(node);
+    if (index < statuses.length - 1) {
+      const link = document.createElement('span');
+      link.className = 'status-flow__link';
+      link.setAttribute('aria-hidden', 'true');
+      nodes.push(link);
+    }
+  });
+  el.statusFlow.replaceChildren(...nodes);
+  bindStatusFlowDnd(el.statusFlow);
+}
+
+/**
+ * 拖拽与「上移 / 下移」共用的排序提交：乐观更新 → 全量 keys 提交 → 成功刷新 / 失败回滚。
+ * 载荷只含 keys（顺序），绝不触碰 label / role。
+ */
+async function commitStatusOrder(newKeys, rollbackKeys) {
+  const projectId = state.projectId;
+  if (!projectId) return false;
+  const byKey = {};
+  (state.statuses || []).forEach((entry) => {
+    byKey[entry.key] = entry;
+  });
+  const optimistic = newKeys.map((key) => byKey[key]).filter(Boolean);
+  if (optimistic.length !== newKeys.length) return false;
+  const rollback = rollbackKeys.map((key) => byKey[key]).filter(Boolean);
+  state.statuses = optimistic;
+  renderStatusFlow();
+  renderConfigStatuses();
+  const result = await call('reorder_project_statuses', projectId, newKeys);
+  if (result.ok) {
+    showConfigStatusError('');
+    state.statuses = result.statuses || state.statuses;
+    renderStatusFlow();
+    renderConfigStatuses();
+    await reloadAndRender();
+    return true;
+  }
+  // 失败：恢复拖拽前顺序，冲突时提示并收敛到服务端最新配置
+  if (rollback.length === rollbackKeys.length) {
+    state.statuses = rollback;
+    renderStatusFlow();
+    renderConfigStatuses();
+  }
+  showConfigStatusError(
+    result.field === 'keys' ? '状态配置已变化，请重新调整顺序' : (result.error || '顺序没有保存成功'),
+  );
+  await reloadAndRender();
+  return false;
+}
+
+/** 为流转线节点挂原生 HTML5 DnD：半区判定移动插入指示，drop 重排提交；Esc / 拖出由浏览器原生触发 dragend（无 drop），零请求取消。 */
+function bindStatusFlowDnd(container) {
+  let dragKey = '';
+  const clearIndicators = () => {
+    container.querySelectorAll('.is-drop-before, .is-drop-after').forEach((node) => {
+      node.classList.remove('is-drop-before', 'is-drop-after');
+    });
+  };
+  container.querySelectorAll('.status-flow__node').forEach((node) => {
+    node.addEventListener('dragstart', (event) => {
+      dragKey = node.dataset.key;
+      node.classList.add('is-dragging');
+      if (event.dataTransfer) {
+        event.dataTransfer.effectAllowed = 'move';
+        try {
+          event.dataTransfer.setData('text/plain', dragKey);
+        } catch (err) {
+          // 个别 WebView2 版本对合成事件限制较多，drop 只读闭包里的 dragKey
+        }
+      }
+    });
+    node.addEventListener('dragover', (event) => {
+      if (!dragKey || node.dataset.key === dragKey) return;
+      event.preventDefault(); // 必须 preventDefault 才允许 drop
+      if (event.dataTransfer) event.dataTransfer.dropEffect = 'move';
+      const rect = node.getBoundingClientRect();
+      const after = event.clientX > rect.left + rect.width / 2;
+      clearIndicators();
+      node.classList.add(after ? 'is-drop-after' : 'is-drop-before');
+    });
+    node.addEventListener('dragleave', () => {
+      node.classList.remove('is-drop-before', 'is-drop-after');
+    });
+    node.addEventListener('drop', (event) => {
+      event.preventDefault();
+      if (!dragKey) return;
+      const targetKey = node.dataset.key;
+      if (targetKey === dragKey) return;
+      const rect = node.getBoundingClientRect();
+      const after = event.clientX > rect.left + rect.width / 2;
+      const keys = (state.statuses || []).map((item) => item.key);
+      const from = keys.indexOf(dragKey);
+      if (from < 0 || !keys.includes(targetKey)) return;
+      const next = keys.slice();
+      next.splice(from, 1);
+      const to = next.indexOf(targetKey);
+      next.splice(after ? to + 1 : to, 0, dragKey);
+      if (next.join(',') === keys.join(',')) return;
+      commitStatusOrder(next, keys);
+    });
+    node.addEventListener('dragend', () => {
+      dragKey = '';
+      node.classList.remove('is-dragging');
+      clearIndicators();
+    });
+  });
+}
+
 function configHasUnsavedChanges() {
   if (Object.keys(state.configStatusDrafts).length) return true;
   if (state.section !== 'config') return false;
@@ -5719,6 +5893,7 @@ function renderConfig() {
     el.configNameError.hidden = true;
     showConfigStatusError('');
   }
+  renderStatusFlow();
   renderConfigStatuses();
   refreshRecycleBin().catch(() => {});
 }
@@ -5901,17 +6076,10 @@ async function handleConfigStatusClick(event) {
     const index = keys.indexOf(key);
     const swap = action === 'up' ? index - 1 : index + 1;
     if (index < 0 || swap < 0 || swap >= keys.length) return;
-    const temp = keys[index];
-    keys[index] = keys[swap];
-    keys[swap] = temp;
-    const result = await call('reorder_project_statuses', projectId, keys);
-    if (!result.ok) {
-      showConfigStatusError(result.error || '顺序没有保存成功');
-      return;
-    }
-    showConfigStatusError('');
-    state.statuses = result.statuses || state.statuses;
-    await reloadAndRender();
+    const next = keys.slice();
+    next[index] = keys[swap];
+    next[swap] = keys[index];
+    await commitStatusOrder(next, keys);
   }
 }
 
@@ -6551,7 +6719,12 @@ async function changeStatus(itemId, status) {
   }
   const result = await call('set_work_item_status', itemId, status);
   if (!result.ok) {
-    toast(result.error || '状态没有改成功', 'error');
+    // 目标状态被删（并发）给专属文案；其余失败（含工单状态已变化）刷新列表收敛
+    const message = result.field === 'status'
+      ? '目标状态不存在，请刷新后重试'
+      : (result.error || '工单状态已变化');
+    toast(message, 'error');
+    await reloadAndRender();
     return;
   }
   state.selectedId = result.item.id;
@@ -9216,6 +9389,7 @@ window.harness = {
       role: entry.role,
       builtin: entry.builtin,
     })),
+    flowNodes: (state.flowNodes || []).map((node) => ({ ...node })),
     configName: el.configName ? el.configName.value : null,
     configStatusLabels: Array.from(el.configStatuses.querySelectorAll('[data-status-label]')).map(
       (input) => input.value,

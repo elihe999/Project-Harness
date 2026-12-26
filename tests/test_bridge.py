@@ -34,6 +34,7 @@ PUBLIC_METHODS = {
     "list_project_files", "save_project_files", "save_project_file",
     "update_project_file", "relocate_project_file", "delete_project_file",
     "open_project_file", "open_project_file_folder",
+    "save_project_folder", "delete_project_folder",
     "list_work_item_cases", "list_case_work_items", "link_work_item_case",
     "unlink_work_item_case", "get_item_verification", "save_item_verification",
     "verify_item", "build_handoff", "list_item_runs", "check_item_gate",

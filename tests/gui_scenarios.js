@@ -1442,6 +1442,154 @@ window.runScenarios = async function () {
     await until(() => state().projects.length === 0, '项目被删除');
   });
 
+  await scenario('状态流转线：渲染、拖拽排序与动作落点', async () => {
+    await newProject('流转线演示');
+    const ref = await addItem('流转线工单');
+
+    click('#section-tab-config');
+    await until(() => state().section === 'config', '切到配置页');
+
+    const flowNodes = () => state().flowNodes || [];
+    const flowNode = (key) => $(`#status-flow .status-flow__node[data-key="${key}"]`);
+    /** 模拟一次完整的原生拖拽：dragstart → dragover → drop → dragend。 */
+    const dragTo = (fromKey, targetKey, after) => {
+      const from = flowNode(fromKey);
+      const target = flowNode(targetKey);
+      expect(from && target, `流转线上应有节点 ${fromKey} 与 ${targetKey}`);
+      const dt = new DataTransfer();
+      const rect = target.getBoundingClientRect();
+      const clientX = after ? rect.right - 1 : rect.left + 1;
+      from.dispatchEvent(new DragEvent('dragstart', { bubbles: true, cancelable: true, dataTransfer: dt }));
+      target.dispatchEvent(new DragEvent('dragover', { bubbles: true, cancelable: true, dataTransfer: dt, clientX }));
+      target.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: dt, clientX }));
+      from.dispatchEvent(new DragEvent('dragend', { bubbles: true, cancelable: true, dataTransfer: dt }));
+    };
+
+    // 用例 1：默认四态按序成链，类别、首状态与终态标识正确
+    await until(() => flowNodes().length === 4, '流转线渲染出四个节点');
+    expect(
+      flowNodes().map((node) => node.key).join() === 'todo,in_progress,done,cancelled',
+      `流转线顺序不对：${flowNodes().map((node) => node.key)}`,
+    );
+    expect(
+      flowNodes().map((node) => node.role).join() === 'todo,in_progress,done,cancelled',
+      `流转线类别不对：${flowNodes().map((node) => node.role)}`,
+    );
+    expect(
+      flowNodes().filter((node) => node.first).map((node) => node.key).join() === 'todo,in_progress,done',
+      'todo / in_progress / done 的首状态标识不对',
+    );
+    expect(
+      flowNodes().filter((node) => node.terminal).map((node) => node.key).join() === 'cancelled',
+      'cancelled 应标为终态',
+    );
+    expect(flowNode('in_progress').classList.contains('is-first'), '首状态节点应带 is-first');
+    expect(flowNode('cancelled').classList.contains('is-terminal'), '终态节点应带 is-terminal');
+
+    // 用例 2：把「已取消」拖到「进行中」前面，松手即保存，流转线与行列表同步
+    dragTo('cancelled', 'in_progress', false);
+    await until(
+      () => state().statuses.map((entry) => entry.key).join() === 'todo,cancelled,in_progress,done',
+      `拖拽后顺序应变化：${state().statuses.map((entry) => entry.key)}`,
+    );
+    expect(
+      flowNodes().map((node) => node.key).join() === 'todo,cancelled,in_progress,done',
+      '流转线应同步重排',
+    );
+    expect(
+      state().configStatusLabels.join() === '待开始,已取消,进行中,已完成',
+      `行列表应同步：${state().configStatusLabels}`,
+    );
+
+    // 用例 3：Esc / 拖出取消（dragend 无 drop）：零请求、顺序回到拖拽前、无提示
+    const beforeKeys = state().statuses.map((entry) => entry.key).join();
+    const beforeToast = state().toast;
+    const doneNode = flowNode('done');
+    doneNode.dispatchEvent(new DragEvent('dragstart', { bubbles: true, cancelable: true, dataTransfer: new DataTransfer() }));
+    expect(doneNode.classList.contains('is-dragging'), '拖拽中节点应带 is-dragging');
+    doneNode.dispatchEvent(new DragEvent('dragend', { bubbles: true, cancelable: true, dataTransfer: new DataTransfer() }));
+    await wait(300); // 给潜在的错误提交留出发出时间
+    expect(state().statuses.map((entry) => entry.key).join() === beforeKeys, '取消后顺序不应变化');
+    expect(state().toast === beforeToast, `取消不应弹提示：${state().toast}`);
+    expect(!doneNode.classList.contains('is-dragging'), '拖拽样式应被清理');
+
+    // 用例 5：状态改名保存后流转线节点名称即时更新
+    const progressRow = $(`#config-statuses .config-status[data-key="in_progress"]`);
+    progressRow.querySelector('[data-status-label]').value = '处理中';
+    await until(() => !$('#config-statuses').dataset.pending, '上一个状态操作的防抖锁已释放');
+    progressRow.querySelector('[data-status-action="save"]').click();
+    await expectToast('状态已保存');
+    await until(
+      () => flowNodes().some((node) => node.key === 'in_progress' && node.label === '处理中'),
+      '改名后流转线节点名称应即时更新',
+    );
+
+    // 用例 6：新增同类别状态并拖到原首状态前面，「开始」落到线上新的首状态
+    type('#config-status-label', '评审中');
+    $('#config-status-role').value = 'in_progress';
+    submit('config-status-form');
+    await expectToast('已添加状态');
+    await until(() => state().statuses.length === 5, '新增评审中状态');
+    const reviewKey = state().statuses.find((entry) => !entry.builtin).key;
+    dragTo(reviewKey, 'in_progress', false);
+    await until(
+      () => state().statuses.map((entry) => entry.key).join() === `todo,cancelled,${reviewKey},in_progress,done`,
+      `评审中应拖到进行中前面：${state().statuses.map((entry) => entry.key)}`,
+    );
+    // 流转线首状态徽标与动作落点必须一致（防两处推导漂移）
+    const progressFirst = flowNodes().find((node) => node.role === 'in_progress' && node.first);
+    expect(progressFirst && progressFirst.key === reviewKey, '流转线的「开始」徽标应落在评审中');
+
+    click('#section-tab-items');
+    await until(() => state().section === 'items', '回到工单页');
+    row(ref).click();
+    await until(() => state().selectedRef === ref, '选中工单');
+    clickNode(row(ref).querySelector('.item__more'), '行内「更多」按钮');
+    await until(() => state().menuOpen, '「更多」菜单打开');
+    const startItem = $$('#menu button').find((button) => button.textContent.includes('开始'));
+    expect(startItem, `待开始工单应有「开始」：${state().menuLabels}`);
+    clickNode(startItem, '「开始」菜单项');
+    await until(
+      () => state().items.find((entry) => entry.ref === ref).status === reviewKey,
+      `「开始」应落到线上新的首状态：${JSON.stringify(state().items)}`,
+    );
+
+    // 用例 7：断档——todo 被拖到两个进行中状态之间，「开始」仍落在线上第一个进行中
+    const ref2 = await addItem('断档验证工单');
+    click('#section-tab-config');
+    await until(() => state().section === 'config', '回到配置页');
+    dragTo('todo', reviewKey, true);
+    await until(
+      () => state().statuses.map((entry) => entry.key).join() === `cancelled,${reviewKey},todo,in_progress,done`,
+      `todo 应被拖到两个进行中状态之间：${state().statuses.map((entry) => entry.key)}`,
+    );
+    expect(
+      flowNodes().map((node) => node.key).join() === `cancelled,${reviewKey},todo,in_progress,done`,
+      '流转线应忠实渲染断档顺序',
+    );
+    const todoFirst = flowNodes().find((node) => node.role === 'todo' && node.first);
+    expect(todoFirst && todoFirst.key === 'todo', 'todo 首状态标识应跟着 todo 走');
+
+    click('#section-tab-items');
+    await until(() => state().section === 'items', '回到工单页');
+    row(ref2).click();
+    await until(() => state().selectedRef === ref2, '选中第二条工单');
+    clickNode(row(ref2).querySelector('.item__more'), '第二条工单的「更多」按钮');
+    await until(() => state().menuOpen, '「更多」菜单打开');
+    const startItem2 = $$('#menu button').find((button) => button.textContent.includes('开始'));
+    expect(startItem2, '断档后待开始工单仍应有「开始」');
+    clickNode(startItem2, '「开始」菜单项');
+    await until(
+      () => state().items.find((entry) => entry.ref === ref2).status === reviewKey,
+      '断档后「开始」仍应落在线上第一个进行中状态',
+    );
+
+    click('#delete-project');
+    await until(() => dialogOpen('confirm-dialog'), '确认框打开');
+    click('#confirm-ok');
+    await until(() => state().projects.length === 0, '项目被删除');
+  });
+
   await scenario('测试：用例库的步骤、编号与搜索', async () => {
     await newProject('测试工程');
     click('#section-tab-tests');

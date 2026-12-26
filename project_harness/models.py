@@ -351,6 +351,20 @@ class ProjectFile:
     updated_at: str = ""
 
 
+@dataclass
+class ProjectFolder:
+    """项目内的虚拟文件夹：可以空着单独存在（落库），path 形如「设计稿/v1」。
+
+    与 ProjectFile.vpath 的父目录段同源：登记资料时会自动补齐祖先文件夹行；
+    删除文件夹会连同其下所有子文件夹与资料登记记录一起移除（不碰本机原文件）。
+    """
+    id: str
+    project_id: str
+    path: str
+    created_at: str = ""
+    updated_at: str = ""
+
+
 # ── 闭环：验收与交接 ────────────────────────────────────────
 
 # 运行记录的两种类型：交接包导出 / 验收命令执行；只追加、不修改
