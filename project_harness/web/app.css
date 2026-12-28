@@ -3200,12 +3200,9 @@ tr[data-role="cancelled"] .item__text {
   min-width: 0;
 }
 
-.prompt-config__list .prompt-tools {
-  flex-wrap: wrap;
-}
-
-.prompt-config__list .prompt-tools .field__input {
-  min-width: 100%;
+.prompt-config__list .prompt-tools .button {
+  width: 100%;
+  justify-content: center;
 }
 
 .prompt-list {
@@ -3237,6 +3234,10 @@ tr[data-role="cancelled"] .item__text {
 .prompt-list__item.is-active {
   background: var(--surface-hover);
   border-color: var(--border-strong);
+}
+
+.prompt-list__item.is-draft {
+  border-style: dashed;
 }
 
 .prompt-list__name {

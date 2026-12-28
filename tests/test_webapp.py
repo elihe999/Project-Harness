@@ -236,6 +236,25 @@ class WebAppTestCase(unittest.TestCase):
         self.assertEqual(status, "200 OK")
         self.assertEqual(json.loads(body)["kind"], "duplicate")
 
+    def test_unexpected_api_exception_is_json_not_plain_text(self):
+        # 未预期异常不能让 wsgiref 返回 "A server error occurred..."，否则前端 JSON.parse 会崩
+        from unittest import mock
+
+        def boom(self):
+            raise RuntimeError("数据库突发异常")
+
+        with mock.patch.object(Api, "app_info", boom), mock.patch("sys.stderr", io.StringIO()):
+            status, headers, body = self.json_call(
+                "app_info", [],
+                **{"Content-Type": "application/json", "Harness-Token": "t0ken"},
+            )
+        self.assertEqual(status, "500 Internal Server Error")
+        self.assertIn("application/json", headers["Content-Type"])
+        payload = json.loads(body)
+        self.assertFalse(payload["ok"])
+        self.assertEqual(payload["kind"], "server_error")
+        self.assertIn("数据库突发异常", payload["error"])
+
     def test_token_is_random_by_default(self):
         self.assertNotEqual(WebApp(self.api, self.static).token, WebApp(self.api, self.static).token)
 
@@ -268,6 +287,11 @@ class ShippedFrontendTestCase(unittest.TestCase):
         for name in ("app.css", "app.js"):
             self.assertTrue((WEB_DIR / name).is_file(), name)
             self.assertIn(name, self.index)
+
+    def test_api_client_does_not_parse_non_json_as_json(self):
+        source = (WEB_DIR / "app.js").read_text(encoding="utf-8")
+        self.assertNotIn(".then((response) => response.json())", source)
+        self.assertIn("JSON.parse(text)", source)
 
     def test_no_remote_resources_and_no_inline_scripts(self):
         # CSP 只允许同源脚本与样式：页面不能依赖外链，也不能有内联脚本和内联事件

@@ -1759,15 +1759,16 @@
     <div class="prompt-config">
       <div class="prompt-config__list">
         <div class="prompt-tools" id="prompt-new-tools">
-          <input class="field__input" id="prompt-new-name" type="text" maxlength="100" autocomplete="off" placeholder="新提示词名称">
-          <button type="button" class="button button--ghost" id="prompt-create-template">新建</button>
+          <button type="button" class="button button--ghost" id="prompt-create-template">
+            <svg class="icon" aria-hidden="true"><use href="#i-plus"></use></svg>新建提示词
+          </button>
         </div>
         <ul class="prompt-list" id="prompt-list"></ul>
       </div>
       <div class="prompt-config__edit">
         <div class="field">
           <label class="field__label" for="prompt-template-name">名称</label>
-          <input class="field__input" id="prompt-template-name" type="text" maxlength="100" autocomplete="off">
+          <input class="field__input" id="prompt-template-name" type="text" maxlength="100" autocomplete="off" placeholder="输入提示词名称">
         </div>
         <div class="field prompt-content-field">
           <label class="field__label" for="prompt-template">提示词内容（用 {{变量}} 注入工单内容；在框内输入 { 会弹出可插入变量）</label>

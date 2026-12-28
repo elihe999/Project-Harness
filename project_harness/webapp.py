@@ -20,6 +20,7 @@ import secrets
 import socketserver
 import sys
 import threading
+import traceback
 import webbrowser
 from pathlib import Path
 from typing import Any, Callable, Optional
@@ -92,10 +93,20 @@ class WebApp:
             args = json.loads(environ["wsgi.input"].read(int(environ.get("CONTENT_LENGTH") or 0)))
             if not isinstance(args, list):
                 raise ValueError("请求体必须是参数数组")
+        except (TypeError, ValueError) as exc:
+            return self._json(start_response, "400 Bad Request",
+                              {"ok": False, "error": f"请求参数有误：{exc}"})
+        try:
             result = method(*args)
         except (TypeError, ValueError) as exc:
             return self._json(start_response, "400 Bad Request",
                               {"ok": False, "error": f"请求参数有误：{exc}"})
+        except Exception as exc:
+            # 不能让 wsgiref 吐出纯文本的 500 错误页：前端统一按 JSON 解析，
+            # 一旦拿到 "A server error occurred..." 就会报 JSON 解析失败，用户看不到真实原因。
+            traceback.print_exc(file=sys.stderr)
+            return self._json(start_response, "500 Internal Server Error",
+                              {"ok": False, "error": f"服务器内部错误：{exc}", "kind": "server_error"})
         return self._json(start_response, "200 OK", result)
 
     # ── 静态文件 ────────────────────────────────────────────
