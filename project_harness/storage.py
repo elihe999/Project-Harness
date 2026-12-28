@@ -28,7 +28,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Dict, Iterable, List, Optional, Tuple
 
-from . import export, secrets
+from . import canvas, export, secrets
 from .models import (
     ACTIVITY_FIELDS,
     AUTOMATION_RUN_STATUSES,
@@ -496,9 +496,26 @@ _BUILTIN_PROMPT_TEMPLATES = (
 
 
 def _safe_prompt_filename(name: str) -> str:
-    """把提示词名转成安全的文件名（保留中英文数字，其余字符与空白换成下划线）。"""
-    base = re.sub(r'[\\/:*?"<>|\s]+', "_", (name or "").strip()).strip("._")
-    return (base[:80] or "prompt")
+    """把提示词名转成安全的文件名（保留中英文数字，其余字符与空白换成下划线）。
+
+    字符规则只保留 canvas.sanitize_filename 一份；提示词不做 Windows 保留设备名处理（保持原行为）。
+    """
+    return canvas.sanitize_filename(name, "prompt")
+
+_CANVASES_TABLE = """CREATE TABLE IF NOT EXISTS canvases (
+    id           TEXT PRIMARY KEY,
+    project_id   TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    name         TEXT NOT NULL,
+    storage_path TEXT NOT NULL DEFAULT '',
+    filename     TEXT NOT NULL,
+    created_at   TEXT NOT NULL DEFAULT '',
+    updated_at   TEXT NOT NULL DEFAULT '',
+    UNIQUE (project_id, name)
+)"""
+
+_CANVASES_INDEX = (
+    "CREATE INDEX IF NOT EXISTS idx_canvases_project ON canvases(project_id)",
+)
 
 _SCHEMA = "\n".join(
     f"{statement};" for statement in (
@@ -533,6 +550,8 @@ _SCHEMA = "\n".join(
         _AUTOMATION_TASKS_TABLE,
         _AUTOMATION_RUNS_TABLE,
         *_AUTOMATION_INDEXES,
+        _CANVASES_TABLE,
+        _CANVASES_INDEX,
     )
 )
 
@@ -4247,3 +4266,381 @@ class Store:
         cursor = self._conn.execute(f"DELETE FROM {table} WHERE {key} = ?", (row_id,))
         if cursor.rowcount == 0:
             raise NotFoundError(f"{label}不存在或已被删除")
+    # ── 画布（索引在库，内容在项目文件夹的 JSON 文件里） ──────────
+
+    def _canvas_row(self, canvas_id: str) -> sqlite3.Row:
+        row = self._conn.execute("SELECT * FROM canvases WHERE id = ?", (canvas_id,)).fetchone()
+        if row is None:
+            raise NotFoundError("画布不存在或已被删除")
+        return row
+
+    def _canvas_inside(self, storage_path: str, paths: List[str]) -> bool:
+        """存储文件夹是否仍是当前项目的路径之一。"""
+        target = os.path.normcase((storage_path or "").strip())
+        return bool(target) and any(os.path.normcase(path) == target for path in paths)
+
+    def _canvas_file_path(self, row: sqlite3.Row, paths: Optional[List[str]] = None) -> Optional[Path]:
+        """画布文件的预期路径；存储文件夹已不在项目路径列表里时返回 None（按缺失处理）。"""
+        paths = self._project_paths(row["project_id"]) if paths is None else paths
+        storage = (row["storage_path"] or "").strip()
+        if not storage or not self._canvas_inside(storage, paths):
+            return None
+        return Path(storage).expanduser() / ".pjm-harness" / "canvas" / row["filename"]
+
+    def _canvas_entry(self, row: sqlite3.Row, paths: Optional[List[str]] = None) -> Dict[str, Any]:
+        """索引行 + 实时状态（missing / folder_removed 不落库）。"""
+        paths = self._project_paths(row["project_id"]) if paths is None else paths
+        file_path = self._canvas_file_path(row, paths)
+        inside = file_path is not None
+        return {
+            "id": row["id"],
+            "project_id": row["project_id"],
+            "name": row["name"],
+            "storage_path": row["storage_path"],
+            "filename": row["filename"],
+            "created_at": row["created_at"],
+            "updated_at": row["updated_at"],
+            "missing": (not inside) or (not file_path.is_file()),
+            "folder_removed": not inside,
+        }
+
+    @_synchronized
+    def list_canvases(self, project_id: str) -> List[Dict[str, Any]]:
+        self.get_project(project_id)
+        paths = self._project_paths(project_id)
+        rows = self._conn.execute(
+            "SELECT * FROM canvases WHERE project_id = ? ORDER BY created_at, rowid", (project_id,)
+        ).fetchall()
+        return [self._canvas_entry(row, paths) for row in rows]
+
+    @_synchronized
+    def get_canvas(self, canvas_id: str) -> Dict[str, Any]:
+        return self._canvas_entry(self._canvas_row(canvas_id))
+
+    @_synchronized
+    def read_canvas_doc(self, canvas_id: str) -> Dict[str, Any]:
+        """读画布文件并解析；任何情况下都不改写文件。"""
+        row = self._canvas_row(canvas_id)
+        path = self._canvas_file_path(row)
+        if path is None:
+            return {"status": "missing", "doc": None, "path": "", "reason": "folder_removed"}
+        try:
+            text = path.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            return {"status": "missing", "doc": None, "path": str(path), "reason": "文件不存在"}
+        except OSError:
+            return {"status": "corrupt", "doc": None, "path": str(path), "reason": "读取失败"}
+        try:
+            doc = canvas.parse_doc(text)
+        except canvas.CanvasCorruptError as exc:
+            return {"status": "corrupt", "doc": None, "path": str(path),
+                    "reason": exc.reason or exc.message}
+        return {"status": "ok", "doc": doc, "path": str(path), "reason": ""}
+
+    @_synchronized
+    def write_canvas_doc(self, canvas_id: str, doc: Dict[str, Any]) -> bool:
+        """内容未变则不写；否则临时文件 + os.replace 原子覆盖。返回是否真的写了。"""
+        row = self._canvas_row(canvas_id)
+        path = self._canvas_file_path(row)
+        if path is None:
+            raise canvas.CanvasError("存储文件夹已不在项目的文件夹列表里", kind="missing")
+        text = canvas.dump_doc(doc)
+        try:
+            if path.is_file() and path.read_text(encoding="utf-8") == text:
+                return False
+        except OSError:
+            pass
+        tmp = path.with_name(path.name + ".tmp")
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            tmp.write_text(text, encoding="utf-8")
+            os.replace(str(tmp), str(path))
+        except OSError:
+            try:
+                if tmp.exists():
+                    tmp.unlink()
+            except OSError:
+                pass
+            raise canvas.CanvasIOError()
+        return True
+
+    def _check_canvas_name(self, name: str, project_id: str, canvas_id: str = "") -> str:
+        text = (name or "").strip()
+        if not text:
+            raise ValidationError("画布名称不能为空", field="name")
+        if len(text) > canvas.CANVAS_NAME_MAX:
+            raise ValidationError("画布名称最多 %d 字" % canvas.CANVAS_NAME_MAX, field="name")
+        rows = self._conn.execute(
+            "SELECT id, name FROM canvases WHERE project_id = ?", (project_id,)
+        ).fetchall()
+        for row in rows:
+            if row["id"] != canvas_id and row["name"].casefold() == text.casefold():
+                raise DuplicateNameError("画布名称已存在", field="name")
+        return text
+
+    def _canvas_filename_free(self, storage_path: str, filename: str, canvas_id: str) -> str:
+        """目标文件被别的画布或磁盘上的文件占用时，追加 id 前缀避让（4 / 8 / 12 位逐步加长）。"""
+        rows = self._conn.execute("SELECT storage_path, filename FROM canvases").fetchall()
+        taken = {
+            (os.path.normcase(row["storage_path"]), os.path.normcase(row["filename"]))
+            for row in rows
+        }
+        stem = filename[:-5] if filename.endswith(".json") else filename
+        candidate = filename
+        for length in (0, 4, 8, 12):
+            if length:
+                candidate = "%s_%s.json" % (stem, canvas_id[:length])
+            key = (os.path.normcase(storage_path), os.path.normcase(candidate))
+            target = Path(storage_path).expanduser() / ".pjm-harness" / "canvas" / candidate
+            if key not in taken and not target.exists():
+                return candidate
+        return "%s_%s.json" % (stem, canvas_id)
+
+    @_synchronized
+    def create_canvas(self, project_id: str, name: str, storage_path: str = "") -> Dict[str, Any]:
+        """先写文件、再插索引；文件写失败不插索引。"""
+        self.get_project(project_id)
+        paths = self._project_paths(project_id)
+        if not paths:
+            raise ValidationError("请先为项目设置文件夹，画布需要保存在项目文件夹里", field="storage_path")
+        chosen = (storage_path or "").strip()
+        if chosen:
+            match = next((path for path in paths if os.path.normcase(path) == os.path.normcase(chosen)), None)
+            if match is None:
+                raise ValidationError("选择的文件夹不属于这个项目", field="storage_path")
+            chosen = match
+        else:
+            chosen = paths[0]
+        total = self._conn.execute(
+            "SELECT COUNT(*) FROM canvases WHERE project_id = ?", (project_id,)
+        ).fetchone()[0]
+        if total >= canvas.MAX_CANVASES:
+            raise canvas.CanvasLimitError("画布数量已达上限（%d）" % canvas.MAX_CANVASES)
+        text = self._check_canvas_name(name, project_id)
+        canvas_id = uuid.uuid4().hex
+        filename = self._canvas_filename_free(
+            chosen, canvas.safe_canvas_filename(text) + ".json", canvas_id
+        )
+        path = Path(chosen).expanduser() / ".pjm-harness" / "canvas" / filename
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with open(str(path), "x", encoding="utf-8") as handle:
+                handle.write(canvas.dump_doc(canvas.empty_doc()))
+        except OSError:
+            raise canvas.CanvasIOError("画布文件创建失败，请检查项目文件夹是否可写")
+        stamp = _now()
+        self._conn.execute(
+            "INSERT INTO canvases (id, project_id, name, storage_path, filename, created_at, updated_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (canvas_id, project_id, text, chosen, filename, stamp, stamp),
+        )
+        return self._canvas_entry(self._canvas_row(canvas_id), paths)
+
+    @_synchronized
+    def rename_canvas(self, canvas_id: str, name: str) -> Dict[str, Any]:
+        row = self._canvas_row(canvas_id)
+        text = (name or "").strip()
+        if text.casefold() == row["name"].casefold():
+            return {"canvas": self._canvas_entry(row), "file_error": ""}
+        text = self._check_canvas_name(text, row["project_id"], canvas_id)
+        old_path = self._canvas_file_path(row)
+        filename = row["filename"]
+        file_error = ""
+        if old_path is not None and old_path.is_file():
+            filename = self._canvas_filename_free(
+                row["storage_path"], canvas.safe_canvas_filename(text) + ".json", canvas_id
+            )
+            if filename != row["filename"]:
+                try:
+                    os.replace(str(old_path), str(old_path.with_name(filename)))
+                except OSError:
+                    filename = row["filename"]
+                    file_error = "画布已重命名，但画布文件改名失败"
+        # 文件本来就缺失（含存储文件夹已移出项目）时不改文件名：换了名，「重新指定存储文件夹」就找不回它
+        self._conn.execute(
+            "UPDATE canvases SET name = ?, filename = ?, updated_at = ? WHERE id = ?",
+            (text, filename, _now(), canvas_id),
+        )
+        return {"canvas": self._canvas_entry(self._canvas_row(canvas_id)), "file_error": file_error}
+
+    @_synchronized
+    def relocate_canvas(self, canvas_id: str, storage_path: str) -> Dict[str, Any]:
+        """缺失画布的恢复入口：只改索引的 storage_path，不动文件。"""
+        row = self._canvas_row(canvas_id)
+        paths = self._project_paths(row["project_id"])
+        chosen = (storage_path or "").strip()
+        if not chosen:
+            raise ValidationError("请选择存储文件夹", field="storage_path")
+        match = next((path for path in paths if os.path.normcase(path) == os.path.normcase(chosen)), None)
+        if match is None:
+            raise ValidationError("选择的文件夹不属于这个项目", field="storage_path")
+        target = Path(match).expanduser() / ".pjm-harness" / "canvas" / row["filename"]
+        if not target.is_file():
+            raise ValidationError("所选文件夹里没有找到画布文件 %s" % row["filename"], field="storage_path")
+        others = self._conn.execute(
+            "SELECT name, storage_path, filename FROM canvases WHERE id != ?", (canvas_id,)
+        ).fetchall()
+        for other in others:
+            if (os.path.normcase(other["storage_path"]) == os.path.normcase(match)
+                    and os.path.normcase(other["filename"]) == os.path.normcase(row["filename"])):
+                raise ValidationError("该画布文件已被「%s」占用" % other["name"], field="storage_path")
+        self._conn.execute(
+            "UPDATE canvases SET storage_path = ?, updated_at = ? WHERE id = ?",
+            (match, _now(), canvas_id),
+        )
+        return self._canvas_entry(self._canvas_row(canvas_id), paths)
+
+    @_synchronized
+    def delete_canvas(self, canvas_id: str) -> Dict[str, Any]:
+        row = self._canvas_row(canvas_id)
+        path = self._canvas_file_path(row)
+        file_removed = True
+        if path is not None:
+            if path.exists():
+                try:
+                    path.unlink()
+                except OSError:
+                    file_removed = False
+            tmp = path.with_name(path.name + ".tmp")
+            try:
+                if tmp.exists():
+                    tmp.unlink()
+            except OSError:
+                pass
+        self._conn.execute("DELETE FROM canvases WHERE id = ?", (canvas_id,))
+        return {"deleted": True, "file_removed": file_removed, "path": str(path) if path else ""}
+
+    def _canvas_doc_for_write(self, canvas_id: str) -> Dict[str, Any]:
+        result = self.read_canvas_doc(canvas_id)
+        if result["status"] == "missing":
+            raise canvas.CanvasError("画布文件已缺失", kind="missing")
+        if result["status"] == "corrupt":
+            raise canvas.CanvasError("画布文件已损坏，请检查或移除该画布", kind="corrupt")
+        return result["doc"]
+
+    def _check_canvas_ref(self, project_id: str, kind: str, ref_id: str) -> None:
+        ref = (ref_id or "").strip()
+        if not ref:
+            raise ValidationError("请选择要添加的对象", field="ref_id")
+        if kind == "item":
+            row = self._conn.execute(
+                "SELECT 1 FROM work_items WHERE id = ? AND project_id = ? AND deleted_at = ''",
+                (ref, project_id),
+            ).fetchone()
+        elif kind == "case":
+            row = self._conn.execute(
+                "SELECT 1 FROM test_cases WHERE id = ? AND project_id = ?", (ref, project_id)
+            ).fetchone()
+        else:
+            row = self._conn.execute(
+                "SELECT 1 FROM project_files WHERE id = ? AND project_id = ?", (ref, project_id)
+            ).fetchone()
+        if row is None:
+            raise ValidationError("该对象已不存在或不属于当前项目", field="ref_id")
+
+    @_synchronized
+    def add_canvas_node(self, canvas_id: str, kind: str, ref_id: str = "", x: float = 0.0,
+                        y: float = 0.0, text: str = "", color: str = "") -> Dict[str, Any]:
+        row = self._canvas_row(canvas_id)
+        doc = self._canvas_doc_for_write(canvas_id)
+        if kind in canvas.REF_KINDS:
+            self._check_canvas_ref(row["project_id"], kind, ref_id)
+        node_id = "n_%s" % uuid.uuid4().hex
+        updated = canvas.add_node(
+            doc, kind, ref_id=ref_id, x=x, y=y, text=text, color=color, node_id=node_id
+        )
+        self.write_canvas_doc(canvas_id, updated)
+        return next(node for node in updated["nodes"] if node["id"] == node_id)
+
+    @_synchronized
+    def update_canvas_node(self, canvas_id: str, node_id: str, fields: Dict[str, Any]) -> Dict[str, Any]:
+        doc = self._canvas_doc_for_write(canvas_id)
+        updated = canvas.update_node(doc, node_id, fields)
+        self.write_canvas_doc(canvas_id, updated)
+        return next(node for node in updated["nodes"] if node["id"] == node_id)
+
+    @_synchronized
+    def delete_canvas_node(self, canvas_id: str, node_id: str) -> Dict[str, Any]:
+        doc = self._canvas_doc_for_write(canvas_id)
+        updated, removed = canvas.remove_node(doc, node_id)
+        self.write_canvas_doc(canvas_id, updated)
+        return {"deleted": True, "edges_removed": len(removed)}
+
+    @_synchronized
+    def add_canvas_edge(self, canvas_id: str, from_id: str, to_id: str) -> Dict[str, Any]:
+        doc = self._canvas_doc_for_write(canvas_id)
+        edge_id = "e_%s" % uuid.uuid4().hex
+        updated = canvas.add_edge(doc, from_id, to_id, edge_id=edge_id)
+        self.write_canvas_doc(canvas_id, updated)
+        return next(edge for edge in updated["edges"] if edge["id"] == edge_id)
+
+    @_synchronized
+    def delete_canvas_edge(self, canvas_id: str, edge_id: str) -> Dict[str, Any]:
+        doc = self._canvas_doc_for_write(canvas_id)
+        updated = canvas.remove_edge(doc, edge_id)
+        self.write_canvas_doc(canvas_id, updated)
+        return {"deleted": True}
+
+    @_synchronized
+    def save_canvas_view(self, canvas_id: str, zoom: float, pan_x: float, pan_y: float) -> Dict[str, Any]:
+        doc = self._canvas_doc_for_write(canvas_id)
+        updated = canvas.set_view(doc, zoom, pan_x, pan_y)
+        self.write_canvas_doc(canvas_id, updated)
+        return {"saved": True}
+
+    @_synchronized
+    def canvas_ref_summaries(self, project_id: str,
+                             ids_by_kind: Dict[str, Iterable[str]]) -> Dict[str, Dict[str, Dict[str, Any]]]:
+        """按 id 批量取三类实体的摘要（工单不过滤软删，带 deleted 标记）。"""
+        def ids_of(kind: str) -> List[str]:
+            return [str(value) for value in (ids_by_kind.get(kind) or []) if str(value).strip()]
+
+        result: Dict[str, Dict[str, Dict[str, Any]]] = {"item": {}, "case": {}, "file": {}}
+        item_ids = ids_of("item")
+        if item_ids:
+            rows = self._conn.execute(
+                "SELECT w.id, w.number, w.title, w.deleted_at, t.prefix AS type_prefix "
+                "FROM work_items w JOIN item_types t ON t.key = w.type "
+                "WHERE w.project_id = ? AND w.id IN (%s)" % ",".join("?" * len(item_ids)),
+                (project_id, *item_ids),
+            ).fetchall()
+            for row in rows:
+                label = "%s-%03d" % (row["type_prefix"] or "", row["number"])
+                result["item"][row["id"]] = {
+                    "label": label,
+                    "title": row["title"],
+                    "summary": "%s %s" % (label, row["title"]),
+                    "deleted": bool((row["deleted_at"] or "").strip()),
+                }
+        case_ids = ids_of("case")
+        if case_ids:
+            rows = self._conn.execute(
+                "SELECT id, number, title FROM test_cases WHERE project_id = ? AND id IN (%s)"
+                % ",".join("?" * len(case_ids)),
+                (project_id, *case_ids),
+            ).fetchall()
+            for row in rows:
+                label = "TC-%03d" % row["number"]
+                result["case"][row["id"]] = {
+                    "label": label,
+                    "title": row["title"],
+                    "summary": "%s %s" % (label, row["title"]),
+                    "deleted": False,
+                }
+        file_ids = ids_of("file")
+        if file_ids:
+            rows = self._conn.execute(
+                "SELECT id, vpath FROM project_files WHERE project_id = ? AND id IN (%s)"
+                % ",".join("?" * len(file_ids)),
+                (project_id, *file_ids),
+            ).fetchall()
+            for row in rows:
+                name = (row["vpath"] or "").rsplit("/", 1)[-1]
+                result["file"][row["id"]] = {
+                    "label": name,
+                    "title": name,
+                    "summary": name,
+                    "deleted": False,
+                }
+        return result
+

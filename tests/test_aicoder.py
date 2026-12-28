@@ -76,6 +76,14 @@ class ProbeToolsTestCase(unittest.TestCase):
     def test_opencode_is_the_first_tool(self):
         self.assertEqual(aicoder.CODING_TOOLS[0]["key"], "opencode")
 
+    def test_antigravity_is_detected_when_agy_is_on_path(self):
+        results = aicoder.probe_tools(which=lambda n: r"C:\agy\agy.exe" if n == "agy" else None, run=lambda _cmd: "1.0.10")
+        row = next(r for r in results if r["key"] == "antigravity")
+        self.assertEqual(row["name"], "Antigravity")
+        self.assertTrue(row["installed"])
+        self.assertEqual(row["version"], "1.0.10")
+        self.assertEqual(row["path"], r"C:\agy\agy.exe")
+
 
 class LaunchTestCase(unittest.TestCase):
     def setUp(self):
@@ -154,6 +162,31 @@ class LaunchTestCase(unittest.TestCase):
         prompt = "第一行\n第二行"
         aicoder.launch("aider", str(self.root), prompt, which=lambda n: "aider", popen=popen)
         self.assertEqual(captured["args"], ["--message", "第一行\n第二行"])
+
+    def test_antigravity_uses_prompt_interactive_flag(self):
+        # agy 的 --prompt 是 --print 的别名（非交互），带首条提示词进入交互会话必须用 --prompt-interactive
+        captured = {}
+
+        def popen(exe, args, cwd):
+            captured["exe"] = exe
+            captured["args"] = list(args)
+            captured["cwd"] = cwd
+
+        prompt = "请按下面完成开发：\n工单：REQ-001 登录"
+        result = aicoder.launch("antigravity", str(self.root), prompt, which=lambda n: r"C:\agy\agy.exe" if n == "agy" else None, popen=popen)
+        self.assertTrue(result["ok"])
+        self.assertEqual(captured["exe"], r"C:\agy\agy.exe")
+        self.assertEqual(captured["cwd"], self.root)
+        self.assertEqual(captured["args"], ["--prompt-interactive", prompt])
+        self.assertNotIn("--prompt", captured["args"])
+        self.assertNotIn("--print", captured["args"])
+
+    def test_antigravity_is_resolved_for_embedded_terminal(self):
+        # 前端 vibe 对话框走内嵌终端，启动参数同样来自 resolve
+        resolved = aicoder.resolve("antigravity", "修复分页", which=lambda n: "agy.exe" if n == "agy" else None)
+        self.assertTrue(resolved["ok"])
+        self.assertEqual(resolved["argv"], ["agy.exe", "--prompt-interactive", "修复分页"])
+        self.assertTrue(resolved["tool"]["interactive"])
 
     def test_unknown_tool_is_rejected(self):
         result = aicoder.launch("nope", str(self.root), "x", which=lambda n: "nope", popen=lambda *a: None)

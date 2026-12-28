@@ -98,6 +98,16 @@ CODING_TOOLS: tuple = (
         "interactive": False,
         "hint": "DeepSeek Harness 命令行，--profile headless 一次性执行任务并输出结果。",
     },
+    {
+        "key": "antigravity",
+        "name": "Antigravity",
+        "executable": "agy",
+        # agy 的 --prompt 是 --print 的别名：非交互跑一次就把回复打到 stdout。
+        # 带首条提示词进入交互会话要用 --prompt-interactive（-i），两者互斥。
+        "prompt_args": ("--prompt-interactive", "{prompt}"),
+        "interactive": True,
+        "hint": "Google Antigravity 命令行，--prompt-interactive 带首条提示词进入交互会话。",
+    },
 )
 
 
