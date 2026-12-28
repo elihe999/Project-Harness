@@ -45,7 +45,7 @@
 
 ```
 main.py                     启动入口：python main.py [--db 路径] [--serve] [--debug]
-start.bat                   Windows 双击启动（自动挑选装了 pywebview 的解释器）
+start.bat                   Windows 双击启动（用 pythonw.exe 启动窗口模式，不留控制台窗口）
 requirements.txt
 design-system/project-harness.md   设计系统（令牌 + 使用规则），和 app.css 的令牌保持同步
 project_harness/
@@ -76,6 +76,7 @@ project_harness/
                             SECRET_KEYS 决定哪些设置项要密文落库
   export.py                 纯函数：item_markdown / project_markdown / item_prompt /
                             test_cases_markdown / test_plan_markdown
+  canvas.py                 纯函数：画布文档解析 / 变换、图遍历（walk_tree）与 XMind 生成（build_xmind）
   models.py                 Project / WorkItem / ItemType / StatusDef / TestCase / TestPlan / TestRun 数据类，
                             内置类型、状态类别与默认文案、优先级、测试各层状态的枚举常量
   storage.py                Store：项目 / 项目状态配置 / 工单类型 / 工单 / 测试用例 / 测试计划与执行 / 设置的
@@ -171,6 +172,9 @@ item_links    id, project_id(外键, 级联删除), from_item_id(→ work_items.
               to_item_id(→ work_items.id, 级联删除), relation(blocks/relates/duplicates),
               created_at                          UNIQUE(project_id, from_item_id, to_item_id, relation)
 activities    id, item_id(→ work_items.id, 级联删除), field, before, after, created_at
+canvases      id, project_id(外键, 级联删除), name, storage_path, filename,
+              created_at, updated_at            UNIQUE(project_id, name)
+              （画布内容在项目文件夹的 .pjm-harness/canvas/<filename> 里，这张表只存索引）
 ```
 
 - 内置的两个类型写在 `models.BUILTIN_TYPES`，第一次打开数据库时灌进 `item_types`（`builtin=1`）：
@@ -215,6 +219,10 @@ activities    id, item_id(→ work_items.id, 级联删除), field, before, after
   存之前过 `_normalize_steps`——两头都空的行丢掉、只写预期的顶到「操作」里、最多 100 步
 - `create_test_plan` 先用 `_check_plan_cases` 校验用例（存在、同项目），通过之后才插计划行；
   顺序反了会把校验失败的半条计划留在库里
+- **新建用例必须落在计划里**：`create_test_case` 写完用例就把它挂进项目的「默认计划」
+  （`DEFAULT_TEST_PLAN_NAME`，按名称查找；没有就由 `_default_plan_id` 自动创建，描述见
+  `DEFAULT_TEST_PLAN_DESC`），再写一条 `untested` 执行记录，这样用例建完就能直接执行。
+  默认计划已存在时复用、不重复建；手工建的计划照旧，不受影响
 - **资料管理**（`project_files`）：只挂在项目下，不关联单条工单；只存本机路径引用，不复制文件内容。`path` 是绝对路径，
   `vpath` 是软件内虚拟相对路径（如 `设计稿/v1/a.png`，父目录段即「虚拟文件夹」，最后一段即显示名）。
   两者在项目内各自唯一，写入层用 `normcase` / `casefold` 判重
@@ -286,6 +294,11 @@ python -m pytest
 node <design 插件>/scripts/design-lint.mjs <把 app.css 包进 <style> 的临时 html> design-system/project-harness.md --spacing
 node <design 插件>/scripts/audit.mjs http://127.0.0.1:8765/ 1440,1180,900 --surface operate
 ```
+
+双击启动不留黑框：`start.bat` 取解释器旁边的 `pythonw.exe` 启动后立刻退出。pythonw 下 `sys.stdout` /
+`sys.stderr` 都是 `None`，所以 `main.py` 在进 `cli.main` 之前先把它们接到
+`%APPDATA%\project-harness\launcher.log`（追加，每次启动一段）。排错要在终端跑 `python main.py`；
+别把 start.bat 改回 python.exe——那会重新留下一个命令行窗口。
 
 没装 pywebview 或设置了 `PROJECT_HARNESS_SKIP_GUI=1` 时，窗口相关的用例自动跳过，其余照常运行。
 **跑窗口用例要用装了 pywebview 的那个解释器**，不一定是 PATH 里的 `python`。
@@ -397,6 +410,14 @@ node <design 插件>/scripts/audit.mjs http://127.0.0.1:8765/ 1440,1180,900 --su
   前端一律用 `statusLabel()` / `statusRole()` / `statusIcon()` / `statusTarget(role)` 取信息；CSS 与 DOM 用
   `data-role` 选颜色和图标，`data-status` 仍是具体状态 key（筛选、列标识、看板计数），两套别混用。
   删掉或改掉状态后编辑对话框/看板/图例都要跟着重画（`save_project_status` 等会返回最新 `statuses`）。
+- **画布是项目内的分区页签**（`state.section` 多一个 `canvas`，放在「资料」之后、「自动化」之前）：
+  每张画布一个 JSON 文件，位于项目文件夹的 `.pjm-harness/canvas/` 下，**文件是内容的权威存储**，
+  `canvases` 表只存索引（名称、存储文件夹、文件名）；文件里不存画布名，名称以索引为唯一来源。
+  索引里的 `storage_path` 是创建时的绝对路径：项目路径变了画布按「缺失」占位，用「重新指定存储文件夹」
+  （`relocate_canvas`）从项目现有文件夹里找回，**不做自动改指**；`missing / corrupt` 时只占位，不重建、不覆盖文件。
+  节点 / 连线 / 视图的每次变更都在 `Store` 锁内完成「读 → 纯函数变换 → 写」，不接收前端传来的整份文档。
+  文件名由 `canvas.safe_canvas_filename` 生成（非法字符转下划线、处理 Windows 保留设备名），导出 XMind 由
+  `canvas.build_xmind` 生成（mimetype 为第一个 ZIP 条目，菱形依赖只挂最先发现的父节点）。
 - 界面偏好一律用 `saveSetting(key, value)`（`app.js`）经 `save_setting` 写进数据库，启动时从 `app_info`
   返回的 `settings` 里读。**前端不要用 `localStorage` / `sessionStorage` / cookie**（有测试盯着）。
   `saveSetting` 不阻塞当前操作（返回回执的 promise，可以 `await`），而且**不做乐观更新**：

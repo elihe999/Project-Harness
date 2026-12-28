@@ -31,6 +31,7 @@ STICKY_COLORS = ("default", "yellow", "green", "blue", "pink")
 ZOOM_MIN = 0.25
 ZOOM_MAX = 2.0
 EXPORT_TEXT_MAX = 100
+EDGE_LABEL_MAX = 30
 
 XMIND_MIMETYPE = "application/vnd.xmind.workbook"
 # 1x1 透明 PNG：部分 XMind 版本没有缩略图时不渲染预览（tasks D10）
@@ -257,6 +258,7 @@ def _normalize_edges(raw_edges: Any, node_ids: Set[str]) -> List[Doc]:
             "id": edge_id,
             "from_id": from_id,
             "to_id": to_id,
+            "label": _text(item.get("label")),
             "created_at": _text(item.get("created_at")),
         })
     if _has_cycle(edges):
@@ -487,6 +489,7 @@ def add_edge(
         "id": edge_id or ("e_%s" % uuid.uuid4().hex),
         "from_id": from_id,
         "to_id": to_id,
+        "label": "",
         "created_at": _stamp(now),
     }
     result = copy.deepcopy(doc)
@@ -499,6 +502,21 @@ def remove_edge(doc: Doc, edge_id: str) -> Doc:
         if edge.get("id") == edge_id:
             result = copy.deepcopy(doc)
             result["edges"] = [item for item in result["edges"] if item["id"] != edge_id]
+            return result
+    raise CanvasError("连线不存在或已被删除", kind="not_found")
+
+
+def set_edge_label(doc: Doc, edge_id: str, label: str) -> Doc:
+    """设置 / 清除连线标签；空串表示清除。标签是画布私有信息，不参与项目文档导出。"""
+    text = (label or "").strip() if isinstance(label, str) else None
+    if text is None:
+        raise CanvasError("连线标签必须是文本", field="label")
+    if len(text) > EDGE_LABEL_MAX:
+        raise CanvasError("连线标签最多 %d 字" % EDGE_LABEL_MAX, field="label")
+    result = copy.deepcopy(doc)
+    for edge in result.get("edges") or []:
+        if edge.get("id") == edge_id:
+            edge["label"] = text
             return result
     raise CanvasError("连线不存在或已被删除", kind="not_found")
 
@@ -530,12 +548,20 @@ def build_xmind(doc: Doc, root_id: str, summaries: Dict[str, str], title: str = 
             "class": "topic",
             "title": str(mapping.get(node_id, "") or ""),
         }
+    labels = {
+        (edge["from_id"], edge["to_id"]): (edge.get("label") or "")
+        for edge in doc.get("edges") or []
+    }
     for node_id in tree["order"][1:]:
         parent_id = tree["parent"].get(node_id)
         if not parent_id:
             continue
         attached = topics[parent_id].setdefault("children", {}).setdefault("attached", [])
         attached.append(topics[node_id])
+        label = labels.get((parent_id, node_id), "")
+        if label:
+            # 父-子主题带不了连线标签，放进子主题的备注，导出不丢信息
+            topics[node_id]["notes"] = {"plain": {"content": label}}
     root_topic = topics[root_id]
     root_topic["structureClass"] = "org.xmind.ui.map.unbalanced"
 

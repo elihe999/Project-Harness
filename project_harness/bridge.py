@@ -16,6 +16,8 @@
 """
 from __future__ import annotations
 
+import base64
+import binascii
 import functools
 import inspect
 import os
@@ -30,7 +32,19 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 from urllib.parse import urlparse
 
-from . import __version__, aicoder, automation, codetests, environment, export, secrets, terminal, todoist, zentao
+from . import (
+    __version__,
+    aicoder,
+    automation,
+    canvas,
+    codetests,
+    environment,
+    export,
+    secrets,
+    terminal,
+    todoist,
+    zentao,
+)
 from .models import (
     ITERATION_KIND_LABELS,
     LINK_RELATION_LABELS,
@@ -56,6 +70,10 @@ from .storage import DuplicateNameError, NotFoundError, Store, ValidationError
 
 # 验收命令单次执行的超时上限（秒），与 codetests 保持一致
 _VERIFY_TIMEOUT = 180
+
+# 画布导出：XMind 另存为的过滤器文案与单次写入的大小上限
+XMIND_FILTER = ("XMind 文件 (*.xmind)",)
+_SAVE_BYTES_LIMIT = 10 * 1024 * 1024
 
 _UNSAFE_FILENAME = '<>:"/\\|?*'
 PROJECT_FIELDS = ("id", "name", "description", "status", "path")
@@ -116,6 +134,9 @@ def _endpoint(func: Optional[Callable] = None, *, validation_field: Optional[str
                 return _fail(str(exc), kind="validation", field=exc.field or validation_field)
             except NotFoundError as exc:
                 return _fail(str(exc), kind="not_found")
+            except canvas.CanvasError as exc:
+                # 画布错误自带 kind / field，原样透传（validation / limit / cycle / missing / corrupt / io / not_found）
+                return _fail(str(exc), kind=exc.kind, field=exc.field)
             if "ok" in payload:  # 方法内部已经给出了失败结果，原样返回
                 return payload
             return {"ok": True, **payload}
@@ -2170,6 +2191,27 @@ class Api:
             return _fail(f"文件没有写入成功：{exc}", kind="io")
         return {"ok": True, "saved": path is not None, "path": path or ""}
 
+    def save_bytes(self, filename: str = "", content_base64: str = "",
+                   file_type: str = "xmind") -> Dict[str, Any]:
+        """弹出系统的“另存为”对话框并写入二进制（目前只有 XMind）；不套 _endpoint。"""
+        if self._dialogs is None:
+            return {"ok": False, "unsupported": True}
+        filters = {"xmind": XMIND_FILTER}
+        chosen_filter = filters.get((file_type or "").strip().lower())
+        if chosen_filter is None:
+            return _fail("不支持的文件类型", kind="validation", field="file_type")
+        try:
+            data = base64.b64decode(content_base64 or "", validate=True)
+        except (binascii.Error, ValueError):
+            return _fail("文件内容格式不正确", kind="validation", field="content_base64")
+        if len(data) > _SAVE_BYTES_LIMIT:
+            return _fail("文件太大，最多 10MB", kind="validation", field="content_base64")
+        try:
+            path = self._dialogs.save_bytes(filename or "画布.xmind", data, chosen_filter)
+        except OSError as exc:
+            return _fail(f"文件没有写入成功：{exc}", kind="io")
+        return {"ok": True, "saved": path is not None, "path": path or ""}
+
     @_endpoint()
     def open_folder(self, project_id: str, path: str = "") -> Dict[str, Any]:
         """用系统文件管理器打开项目目录；多文件夹时 path 指定打开哪个，为空用默认。"""
@@ -2181,6 +2223,163 @@ class Api:
             return _fail(f"找不到目录：{target}", kind="info")
         open_directory(target)
         return {}
+
+    # ── 画布 ────────────────────────────────────────────────
+
+    @_endpoint()
+    def list_canvases(self, project_id: str) -> Dict[str, Any]:
+        """项目内的全部画布（含 missing / folder_removed 实时状态）。"""
+        return {"canvases": self._store.list_canvases(project_id)}
+
+    @_endpoint()
+    def create_canvas(self, project_id: str, name: str = "", storage_path: str = "") -> Dict[str, Any]:
+        row = self._store.create_canvas(project_id, name, storage_path)
+        return {"canvas": row, "doc": canvas.empty_doc()}
+
+    @_endpoint()
+    def rename_canvas(self, canvas_id: str, name: str) -> Dict[str, Any]:
+        return self._store.rename_canvas(canvas_id, name)
+
+    @_endpoint()
+    def relocate_canvas(self, canvas_id: str, storage_path: str = "") -> Dict[str, Any]:
+        return {"canvas": self._store.relocate_canvas(canvas_id, storage_path)}
+
+    @_endpoint()
+    def delete_canvas(self, canvas_id: str) -> Dict[str, Any]:
+        return self._store.delete_canvas(canvas_id)
+
+    def _canvas_failure(self, result: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        """读不出画布时的失败回执；读得出来返回 None。"""
+        if result["status"] == "missing":
+            return _fail("画布文件已缺失", kind="missing")
+        if result["status"] == "corrupt":
+            message = "画布文件已损坏，请检查或移除该画布"
+            if result.get("reason"):
+                message = f"{message}（{result['reason']}）"
+            return _fail(message, kind="corrupt")
+        return None
+
+    def _canvas_nodes_meta(self, project_id: str, nodes: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        """给引用节点补 summary / broken；便利贴不联查。"""
+        wanted = {"item": [], "case": [], "file": []}
+        for node in nodes:
+            kind = node.get("kind")
+            if kind in wanted and node.get("ref_id"):
+                wanted[kind].append(node["ref_id"])
+        summaries: Dict[str, Dict[str, Dict[str, Any]]] = {"item": {}, "case": {}, "file": {}}
+        if any(wanted.values()):
+            summaries = self._store.canvas_ref_summaries(project_id, wanted)
+        labels = {"item": "工单", "case": "用例", "file": "资料"}
+        result = []
+        for node in nodes:
+            item = dict(node)
+            kind = node.get("kind")
+            if kind in labels:
+                meta = summaries[kind].get(node.get("ref_id") or "")
+                if meta:
+                    item["summary"] = meta["summary"]
+                    item["broken"] = bool(meta.get("deleted"))
+                else:
+                    item["summary"] = f"已删除的{labels[kind]}"
+                    item["broken"] = True
+            else:
+                item["summary"] = ""
+                item["broken"] = False
+            result.append(item)
+        return result
+
+    def _canvas_doc_with_meta(self, project_id: str, doc: Dict[str, Any]) -> Dict[str, Any]:
+        result = dict(doc)
+        result["nodes"] = self._canvas_nodes_meta(project_id, doc.get("nodes") or [])
+        return result
+
+    @_endpoint()
+    def open_canvas(self, canvas_id: str) -> Dict[str, Any]:
+        """打开画布：读文件 + 给引用节点补摘要与失效标记；不改文件。"""
+        row = self._store.get_canvas(canvas_id)
+        result = self._store.read_canvas_doc(canvas_id)
+        failure = self._canvas_failure(result)
+        if failure is not None:
+            return failure
+        return {"canvas": row, "doc": self._canvas_doc_with_meta(row["project_id"], result["doc"])}
+
+    @_endpoint()
+    def add_canvas_node(self, canvas_id: str, kind: str, ref_id: str = "", x: float = 0.0,
+                        y: float = 0.0, text: str = "", color: str = "") -> Dict[str, Any]:
+        node = self._store.add_canvas_node(
+            canvas_id, kind, ref_id=ref_id, x=x, y=y, text=text, color=color)
+        project_id = self._store.get_canvas(canvas_id)["project_id"]
+        return {"node": self._canvas_nodes_meta(project_id, [node])[0]}
+
+    @_endpoint()
+    def update_canvas_node(self, canvas_id: str, node_id: str, fields: Dict[str, Any]) -> Dict[str, Any]:
+        if not isinstance(fields, dict):
+            raise ValidationError("提交的数据格式不正确", field="fields")
+        payload: Dict[str, Any] = {}
+        for key, value in fields.items():
+            if key in ("x", "y"):
+                if isinstance(value, bool) or not isinstance(value, (int, float)):
+                    raise ValidationError("坐标必须是数值", field=key)
+            elif key in ("text", "color"):
+                if not isinstance(value, str):
+                    raise ValidationError("文字与颜色必须是文本", field=key)
+            else:
+                raise ValidationError(f"不允许修改字段：{key}", field=key)
+            payload[key] = value
+        node = self._store.update_canvas_node(canvas_id, node_id, payload)
+        project_id = self._store.get_canvas(canvas_id)["project_id"]
+        return {"node": self._canvas_nodes_meta(project_id, [node])[0]}
+
+    @_endpoint()
+    def delete_canvas_node(self, canvas_id: str, node_id: str) -> Dict[str, Any]:
+        return self._store.delete_canvas_node(canvas_id, node_id)
+
+    @_endpoint()
+    def add_canvas_edge(self, canvas_id: str, from_id: str, to_id: str) -> Dict[str, Any]:
+        return {"edge": self._store.add_canvas_edge(canvas_id, from_id, to_id)}
+
+    @_endpoint()
+    def delete_canvas_edge(self, canvas_id: str, edge_id: str) -> Dict[str, Any]:
+        return self._store.delete_canvas_edge(canvas_id, edge_id)
+
+    @_endpoint()
+    def set_canvas_edge_label(self, canvas_id: str, edge_id: str, label: str = "") -> Dict[str, Any]:
+        """连线标签：空串等于清除；标签是画布私有信息，不进项目文档导出。"""
+        return {"edge": self._store.set_canvas_edge_label(canvas_id, edge_id, label)}
+
+    @_endpoint()
+    def save_canvas_view(self, canvas_id: str, zoom: float, pan_x: float, pan_y: float) -> Dict[str, Any]:
+        return self._store.save_canvas_view(canvas_id, zoom, pan_x, pan_y)
+
+    @_endpoint()
+    def export_canvas(self, canvas_id: str, root_id: str) -> Dict[str, Any]:
+        """按指定根导出 XMind：主题文字取节点摘要，失效节点加「（已删除）」，便利贴截断。"""
+        row = self._store.get_canvas(canvas_id)
+        result = self._store.read_canvas_doc(canvas_id)
+        failure = self._canvas_failure(result)
+        if failure is not None:
+            return failure
+        doc = result["doc"]
+        if not doc.get("nodes"):
+            return _fail("画布为空，无法导出", kind="empty")
+        annotated = self._canvas_doc_with_meta(row["project_id"], doc)
+        tree = canvas.walk_tree(annotated, root_id)
+        titles: Dict[str, str] = {}
+        for node in annotated["nodes"]:
+            if node["kind"] == "sticky":
+                titles[node["id"]] = (node.get("text") or "")[:canvas.EXPORT_TEXT_MAX]
+                continue
+            text = node.get("summary") or ""
+            if node.get("broken") and text and not text.startswith("已删除的"):
+                text = f"{text}（已删除）"
+            titles[node["id"]] = text
+        payload = canvas.build_xmind(annotated, root_id, titles, row["name"])
+        return {
+            "filename": f"{safe_filename(row['name'])}.xmind",
+            "content_base64": base64.b64encode(payload).decode("ascii"),
+            "exported": len(tree["order"]),
+            "skipped": tree["skipped"],
+        }
 
     # ── 内部 ────────────────────────────────────────────────
 

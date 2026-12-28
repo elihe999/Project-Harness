@@ -37,6 +37,8 @@ from .models import (
     AUTOMATION_WINDOW_DATE_FIELDS,
     BUILTIN_TYPES,
     DEFAULT_STATUS_LABELS,
+    DEFAULT_TEST_PLAN_DESC,
+    DEFAULT_TEST_PLAN_NAME,
     DEFAULT_TYPE_KEY,
     ITEM_RUN_KINDS,
     ITEM_STATUS_ROLES,
@@ -2812,7 +2814,11 @@ class Store:
         status="ready",
         steps=None,
     ) -> TestCase:
-        """新建一条用例：编号在项目内自增，步骤整组写进去。"""
+        """新建一条用例：编号在项目内自增，步骤整组写进去。
+
+        用例必须落在某个计划里：写入后自动归入项目的「默认计划」（没有就创建一个），
+        这样刚建好的用例就能直接在计划里执行。
+        """
         fields: Dict[str, object] = {
             "title": title,
             "precondition": precondition,
@@ -2843,6 +2849,7 @@ class Store:
             ),
         )
         self._write_steps(case_id, prepared)
+        self._join_default_plan(project_id, case_id)
         return self.get_test_case(case_id)
 
     @_synchronized
@@ -4141,6 +4148,42 @@ class Store:
             "UPDATE test_cases SET updated_at = ? WHERE id = ?", (_now(), case_id)
         )
 
+    def _default_plan_id(self, project_id: str) -> str:
+        """取项目里的「默认计划」；没有就建一个。创建用例时用它兜底。"""
+        row = self._conn.execute(
+            "SELECT id FROM test_plans WHERE project_id = ? AND name = ?",
+            (project_id, DEFAULT_TEST_PLAN_NAME),
+        ).fetchone()
+        if row is not None:
+            return row["id"]
+        plan_id = uuid.uuid4().hex
+        now = _now()
+        try:
+            self._conn.execute(
+                "INSERT INTO test_plans (id, project_id, name, description, status, start_at, end_at, "
+                "created_at, updated_at) VALUES (?, ?, ?, ?, 'pending', '', '', ?, ?)",
+                (plan_id, project_id, DEFAULT_TEST_PLAN_NAME, DEFAULT_TEST_PLAN_DESC, now, now),
+            )
+        except sqlite3.IntegrityError:
+            # 同名计划在别的连接里刚被建出来：用那一条就行
+            row = self._conn.execute(
+                "SELECT id FROM test_plans WHERE project_id = ? AND name = ?",
+                (project_id, DEFAULT_TEST_PLAN_NAME),
+            ).fetchone()
+            if row is None:
+                raise
+            return row["id"]
+        return plan_id
+
+    def _join_default_plan(self, project_id: str, case_id: str) -> None:
+        """把新用例挂进默认计划；已经有这条记录就不动，免得覆盖历史执行结果。"""
+        plan_id = self._default_plan_id(project_id)
+        self._conn.execute(
+            "INSERT OR IGNORE INTO test_runs (id, plan_id, case_id, result, note, executed_at) "
+            "VALUES (?, ?, ?, 'untested', '', '')",
+            (uuid.uuid4().hex, plan_id, case_id),
+        )
+
     def _check_plan_cases(self, project_id: str, case_ids) -> List[str]:
         """校验并去重一组用例 id，返回按给定顺序排好的清单（都必须在同一个项目里）。"""
         if case_ids is None:
@@ -4396,9 +4439,23 @@ class Store:
                 return candidate
         return "%s_%s.json" % (stem, canvas_id)
 
+    def _default_canvas_name(self, project_id: str) -> str:
+        """没填名称时自动起名：默认画布 / 默认画布 2 / 默认画布 3……"""
+        rows = self._conn.execute(
+            "SELECT name FROM canvases WHERE project_id = ?", (project_id,)
+        ).fetchall()
+        taken = {row["name"].casefold() for row in rows}
+        base = "默认画布"
+        if base.casefold() not in taken:
+            return base
+        index = 2
+        while ("%s %d" % (base, index)).casefold() in taken:
+            index += 1
+        return "%s %d" % (base, index)
+
     @_synchronized
-    def create_canvas(self, project_id: str, name: str, storage_path: str = "") -> Dict[str, Any]:
-        """先写文件、再插索引；文件写失败不插索引。"""
+    def create_canvas(self, project_id: str, name: str = "", storage_path: str = "") -> Dict[str, Any]:
+        """先写文件、再插索引；文件写失败不插索引。名称留空时用「默认画布」并按序编号。"""
         self.get_project(project_id)
         paths = self._project_paths(project_id)
         if not paths:
@@ -4416,7 +4473,8 @@ class Store:
         ).fetchone()[0]
         if total >= canvas.MAX_CANVASES:
             raise canvas.CanvasLimitError("画布数量已达上限（%d）" % canvas.MAX_CANVASES)
-        text = self._check_canvas_name(name, project_id)
+        text = (name or "").strip() or self._default_canvas_name(project_id)
+        text = self._check_canvas_name(text, project_id)
         canvas_id = uuid.uuid4().hex
         filename = self._canvas_filename_free(
             chosen, canvas.safe_canvas_filename(text) + ".json", canvas_id
@@ -4580,6 +4638,13 @@ class Store:
         updated = canvas.remove_edge(doc, edge_id)
         self.write_canvas_doc(canvas_id, updated)
         return {"deleted": True}
+
+    @_synchronized
+    def set_canvas_edge_label(self, canvas_id: str, edge_id: str, label: str = "") -> Dict[str, Any]:
+        doc = self._canvas_doc_for_write(canvas_id)
+        updated = canvas.set_edge_label(doc, edge_id, label)
+        self.write_canvas_doc(canvas_id, updated)
+        return next(edge for edge in updated["edges"] if edge["id"] == edge_id)
 
     @_synchronized
     def save_canvas_view(self, canvas_id: str, zoom: float, pan_x: float, pan_y: float) -> Dict[str, Any]:

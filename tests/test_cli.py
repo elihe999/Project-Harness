@@ -113,5 +113,41 @@ class MainTest(unittest.TestCase):
         self.assertNotIn("Traceback", err.getvalue())
 
 
+class StartupLogTest(unittest.TestCase):
+    """pythonw 下没有 stdout / stderr：要接到 launcher.log，别让问题悄无声息。"""
+
+    def test_no_console_is_redirected_to_launcher_log(self):
+        import main as launcher
+
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.dict(os.environ, {"APPDATA": tmp}), \
+                mock.patch.object(sys, "stdout", None), mock.patch.object(sys, "stderr", None):
+            launcher.attach_startup_log()
+            stream = sys.stdout
+            self.assertIsNotNone(stream)
+            print("写进日志的一行")
+            stream.flush()
+            stream.close()  # 收尾：不留未关闭的文件
+            content = (Path(tmp) / "project-harness" / "launcher.log").read_text(encoding="utf-8")
+        self.assertIn("启动", content)
+        self.assertIn("写进日志的一行", content)
+
+    def test_console_run_leaves_the_log_alone(self):
+        import main as launcher
+
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {"APPDATA": tmp}):
+            launcher.attach_startup_log()
+            self.assertFalse((Path(tmp) / "project-harness" / "launcher.log").exists())
+
+    def test_log_path_follows_the_app_data_directory(self):
+        import main as launcher
+
+        with mock.patch.dict(os.environ, {"APPDATA": "C:/Users/x/AppData/Roaming"}, clear=True):
+            self.assertEqual(
+                launcher.startup_log_path(),
+                Path("C:/Users/x/AppData/Roaming") / "project-harness" / "launcher.log",
+            )
+
+
 if __name__ == "__main__":
     unittest.main()

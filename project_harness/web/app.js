@@ -164,6 +164,26 @@ const state = {
   overallStats: {}, // 项目内所有工单的状态分布，顶部进度条专用
   statuses: [], // 当前项目的工单状态配置（顺序即展示顺序）
   flowNodes: [], // 流转线最近一次渲染的节点（key/label/role/first/terminal），随 renderStatusFlow 重建
+  canvas: {
+    canvases: [], // 当前项目的画布清单（含 missing / folder_removed 实时状态）
+    id: '', // 当前画布 id
+    doc: null, // 当前画布文档（后端返回的那一份，节点已补 summary / broken）
+    status: '', // ok / missing / corrupt / ''
+    seq: 0, // 挡竞态序号
+    unsaved: false, // 写失败标记
+    viewTimer: null, // 视图保存的防抖定时器
+    selectedKind: '', // node / edge
+    selectedId: '',
+    editing: '', // 正在编辑的便利贴节点 id
+    editingTab: '', // 正在双击改名的画布页签 id
+    pendingPath: '', // 多文件夹时，文件夹选择框里当前选中的那一项
+    editingEdge: '', // 正在双击改名的连线 id
+    connect: null, // 连线拖拽状态 {from, x1, y1}
+    preview: null, // 拖拽预览 {id, x, y}
+    formMode: 'create', // canvas-dialog 是新建还是重命名
+    picker: { kind: 'item', lists: {}, selected: new Set(), keyword: '', timer: null, seq: 0 },
+    rootId: '',
+  },
   configProjectId: '', // 项目配置页基本信息当前填的是哪个项目
   configStatusDrafts: {}, // 状态行里还没保存的名称 / 类别，重绘时按状态 key 回填
   selectedId: null,
@@ -551,6 +571,49 @@ const el = {
   confirmCancel: $('confirm-cancel'),
   confirmOk: $('confirm-ok'),
   sectionTabs: $('section-tabs'),
+  canvasPage: $('canvas-page'),
+  canvasTabs: $('canvas-tabs'),
+  canvasToolbar: $('canvas-toolbar'),
+  canvasAddElement: $('canvas-add-element'),
+  canvasAddSticky: $('canvas-add-sticky'),
+  canvasDeleteNode: $('canvas-delete-node'),
+  canvasZoomOut: $('canvas-zoom-out'),
+  canvasZoomIn: $('canvas-zoom-in'),
+  canvasZoom: $('canvas-zoom'),
+  canvasFit: $('canvas-fit'),
+  canvasDelete: $('canvas-delete'),
+  canvasExport: $('canvas-export'),
+  canvasViewport: $('canvas-viewport'),
+  canvasWorld: $('canvas-world'),
+  canvasEdges: $('canvas-edges'),
+  canvasNodes: $('canvas-nodes'),
+  canvasEmpty: $('canvas-empty'),
+  canvasEmptyTitle: $('canvas-empty-title'),
+  canvasEmptyHint: $('canvas-empty-hint'),
+  canvasPlaceholder: $('canvas-placeholder'),
+  canvasPlaceholderTitle: $('canvas-placeholder-title'),
+  canvasPlaceholderHint: $('canvas-placeholder-hint'),
+  canvasRetry: $('canvas-retry'),
+  canvasRelocatePath: $('canvas-relocate-path'),
+  canvasRelocate: $('canvas-relocate'),
+  canvasRemove: $('canvas-remove'),
+  canvasPicker: $('canvas-picker'),
+  canvasPickerTabs: $('canvas-picker-tabs'),
+  canvasPickerSearch: $('canvas-picker-search'),
+  canvasPickerList: $('canvas-picker-list'),
+  canvasPickerEmpty: $('canvas-picker-empty'),
+  canvasPickerCount: $('canvas-picker-count'),
+  canvasPickerAdd: $('canvas-picker-add'),
+  canvasRootDialog: $('canvas-root-dialog'),
+  canvasRootSearch: $('canvas-root-search'),
+  canvasRootList: $('canvas-root-list'),
+  canvasRootEmpty: $('canvas-root-empty'),
+  canvasRootContext: $('canvas-root-context'),
+  canvasRootExport: $('canvas-root-export'),
+  canvasFolderDialog: $('canvas-folder-dialog'),
+  canvasFolderList: $('canvas-folder-list'),
+  canvasFolderConfirm: $('canvas-folder-confirm'),
+  canvasFolderContext: $('canvas-folder-context'),
   itemsCount: $('items-count'),
   testCount: $('test-count'),
   itemsToolbar: $('items-toolbar'),
@@ -4366,7 +4429,7 @@ function planRange(plan) {
 
 /** 工单 / 测试 / 资料 / 自动化 / 配置互斥：切走时把本区的工具栏、列表整块收起来。 */
 function renderSection() {
-  const section = ['tests', 'files', 'automation', 'config'].includes(state.section) ? state.section : 'items';
+  const section = ['tests', 'files', 'canvas', 'automation', 'config'].includes(state.section) ? state.section : 'items';
   el.workspace.dataset.section = section;
   Array.from(el.sectionTabs.querySelectorAll('[role="tab"]')).forEach((tab) => {
     const active = tab.dataset.section === section;
@@ -4378,6 +4441,7 @@ function renderSection() {
   el.itemsContent.hidden = section !== 'items';
   el.testPage.hidden = section !== 'tests';
   el.filesPage.hidden = section !== 'files';
+  el.canvasPage.hidden = section !== 'canvas';
   el.automationPage.hidden = section !== 'automation';
   el.configPage.hidden = section !== 'config';
 }
@@ -6470,12 +6534,14 @@ async function reloadPlan() {
 }
 
 async function setSection(section) {
-  const next = ['tests', 'files', 'automation', 'config'].includes(section) ? section : 'items';
+  const next = ['tests', 'files', 'canvas', 'automation', 'config'].includes(section) ? section : 'items';
   if (state.section === next) return;
   state.section = next;
   closeMenu();
   renderSection();
-  if (next === 'tests') {
+  if (next === 'canvas') {
+    await refreshCanvases();
+  } else if (next === 'tests') {
     await refreshTests();
   } else if (next === 'files') {
     await refreshFiles();
@@ -6751,6 +6817,7 @@ async function selectProject(projectId) {
   state.testView = 'cases';
   state.testKeyword = '';
   resetAutomationState(); // 自动化：切项目后任务列表与播报基线都作废
+  resetCanvasState(); // 画布：页签、文档、选区、防抖计时器都按项目隔离
   state.codeFiles = [];
   state.codeUntested = [];
   state.codeOrphans = [];
@@ -9378,14 +9445,15 @@ function bind() {
     // 设置页里没有列表和搜索框，N 与 / 不该在背后弹出东西
     if (state.page === 'settings') return;
     // 总览页没有列表和搜索框，/ 与 N 同样不该在背后动工作区
-    if (event.key === '/' && state.view !== 'overview') {
+    if (event.key === '/' && state.view !== 'overview' && state.section !== 'canvas') {
       event.preventDefault();
       const target = state.section === 'tests' ? el.testSearch : el.search;
       target.focus();
       target.select();
       return;
     }
-    if ((event.key === 'n' || event.key === 'N') && state.projectId && state.view !== 'overview') {
+    if ((event.key === 'n' || event.key === 'N') && state.projectId && state.view !== 'overview'
+        && state.section !== 'canvas') {
       event.preventDefault();
       if (state.section === 'tests') {
         if (state.testView === 'cases') openCaseDialog(null);
@@ -9398,6 +9466,1159 @@ function bind() {
     if (event.key === 'p' || event.key === 'P') {
       event.preventDefault();
       openProjectDialog(null);
+    }
+  });
+}
+
+// ── 画布：分区页、页签、视口与交互 ─────────────────────────
+
+const CANVAS_COLORS = ['default', 'yellow', 'green', 'blue', 'pink'];
+const CANVAS_NODE_WIDTH = 190;
+
+function canvasRow() {
+  return state.canvas.canvases.find((entry) => entry.id === state.canvas.id) || null;
+}
+
+function canvasReady() {
+  return state.canvas.status === 'ok' && Boolean(state.canvas.doc);
+}
+
+function resetCanvasState() {
+  const box = state.canvas;
+  if (box.viewTimer) clearTimeout(box.viewTimer);
+  if (box.picker.timer) clearTimeout(box.picker.timer);
+  box.viewTimer = null;
+  box.canvases = [];
+  box.id = '';
+  box.doc = null;
+  box.status = '';
+  box.unsaved = false;
+  box.selectedKind = '';
+  box.selectedId = '';
+  box.editing = '';
+  box.editingEdge = '';
+  box.connect = null;
+  box.preview = null;
+  box.rootId = '';
+  box.seq += 1;
+  renderCanvasTabs();
+  renderCanvasView();
+}
+
+async function refreshCanvases() {
+  if (!state.projectId) {
+    resetCanvasState();
+    return;
+  }
+  const token = ++state.canvas.seq;
+  const result = await call('list_canvases', state.projectId);
+  if (token !== state.canvas.seq) return;
+  if (!result.ok) {
+    toast(result.error || '画布列表加载失败', 'error');
+    return;
+  }
+  state.canvas.canvases = result.canvases || [];
+  const stillThere = state.canvas.canvases.some((entry) => entry.id === state.canvas.id);
+  if (!stillThere) {
+    state.canvas.id = '';
+    state.canvas.doc = null;
+    state.canvas.status = '';
+    state.canvas.selectedId = '';
+  }
+  renderCanvasTabs();
+  if (state.canvas.id) await openCanvas(state.canvas.id);
+  else if (state.canvas.canvases.length) await openCanvas(state.canvas.canvases[0].id);
+  else renderCanvasView();
+}
+
+function renderCanvasTabs() {
+  if (!el.canvasTabs) return;
+  el.canvasTabs.textContent = '';
+  state.canvas.canvases.forEach((entry) => {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = entry.missing ? 'tab is-missing' : 'tab';
+    button.setAttribute('role', 'tab');
+    button.dataset.canvasId = entry.id;
+    button.setAttribute('aria-selected', String(entry.id === state.canvas.id));
+    button.setAttribute('aria-label', entry.name + '（双击改名）');
+    button.textContent = entry.missing ? entry.name + '（缺失）' : entry.name;
+    button.addEventListener('click', () => {
+      if (entry.id !== state.canvas.id) openCanvas(entry.id);
+    });
+    button.addEventListener('dblclick', (event) => {
+      event.preventDefault();
+      startCanvasTabRename(entry, button);
+    });
+    el.canvasTabs.appendChild(button);
+  });
+  const add = document.createElement('button');
+  add.type = 'button';
+  add.className = 'tab tab--add';
+  add.id = 'canvas-add-tab';
+  add.textContent = '+';
+  add.title = '新建画布';
+  add.setAttribute('aria-label', '新建画布');
+  add.addEventListener('click', () => createCanvasQuick());
+  el.canvasTabs.appendChild(add);
+}
+
+async function openCanvas(canvasId) {
+  const token = ++state.canvas.seq;
+  state.canvas.id = canvasId || '';
+  state.canvas.selectedKind = '';
+  state.canvas.selectedId = '';
+  state.canvas.editing = '';
+  state.canvas.connect = null;
+  state.canvas.preview = null;
+  if (!state.canvas.id) {
+    state.canvas.doc = null;
+    state.canvas.status = '';
+    renderCanvasView();
+    return;
+  }
+  const result = await call('open_canvas', state.canvas.id);
+  if (token !== state.canvas.seq) return;
+  if (!result.ok) {
+    state.canvas.doc = null;
+    state.canvas.status = result.kind === 'corrupt' ? 'corrupt' : 'missing';
+    const row = canvasRow();
+    if (row) row.missing = true;
+    renderCanvasTabs();
+    renderCanvasView();
+    return;
+  }
+  state.canvas.doc = result.doc;
+  state.canvas.status = 'ok';
+  state.canvas.canvases = state.canvas.canvases.map((entry) => (
+    entry.id === result.canvas.id ? result.canvas : entry
+  ));
+  renderCanvasTabs();
+  renderCanvasView();
+}
+
+function renderCanvasView() {
+  if (!el.canvasViewport) return;
+  const hasProject = Boolean(state.projectId);
+  const hasCanvas = state.canvas.canvases.length > 0;
+  const ready = canvasReady();
+  const row = canvasRow();
+  el.canvasEmpty.hidden = !(hasProject && !hasCanvas);
+  el.canvasPlaceholder.hidden = !(hasProject && hasCanvas && !ready && state.canvas.status !== '');
+  el.canvasViewport.hidden = !ready;
+  el.canvasToolbar.hidden = !hasCanvas;
+  if (!hasCanvas && el.canvasEmptyTitle) {
+    const paths = (state.project && state.project.paths) || [];
+    el.canvasEmptyTitle.textContent = paths.length ? '这个项目还没有画布' : '先给项目设置文件夹';
+    el.canvasEmptyHint.textContent = paths.length
+      ? '点页签栏最后的「+」新建一张画布，把工单、用例、资料摆上去，用连线理清关系；也可以先写一张便利贴。'
+      : '画布文件保存在项目文件夹里，请先到「配置」页签设置至少一个文件夹。';
+  }
+  const controls = [el.canvasAddElement, el.canvasAddSticky, el.canvasZoomIn, el.canvasZoomOut,
+    el.canvasFit, el.canvasDelete, el.canvasExport];
+  controls.forEach((button) => { if (button) button.disabled = !ready; });
+  el.canvasDeleteNode.disabled = !(ready && state.canvas.selectedKind === 'node');
+  if (state.canvas.status === 'missing' || state.canvas.status === 'corrupt') renderCanvasPlaceholder(row);
+  if (!ready) return;
+  applyCanvasTransform();
+  renderCanvasNodes();
+}
+
+function renderCanvasPlaceholder(row) {
+  const removed = row ? row.folder_removed : false;
+  const path = row ? row.storage_path + '\\.pjm-harness\\canvas\\' + row.filename : '';
+  el.canvasPlaceholderTitle.textContent = state.canvas.status === 'corrupt'
+    ? '画布文件已损坏'
+    : removed ? '存储文件夹已不在项目的文件夹列表里' : '画布文件已缺失';
+  el.canvasPlaceholderHint.textContent = state.canvas.status === 'corrupt'
+    ? '请检查或移除该画布；原文件不会被覆盖。' + (path ? '路径：' + path : '')
+    : (removed ? '把文件夹加回项目，或重新指定存储文件夹。' : '预期路径：' + path);
+  el.canvasRelocatePath.textContent = '';
+  ((state.project && state.project.paths) || []).forEach((option) => {
+    const item = document.createElement('option');
+    item.value = option;
+    item.textContent = option;
+    el.canvasRelocatePath.appendChild(item);
+  });
+  el.canvasRelocatePath.hidden = state.canvas.status === 'corrupt';
+  el.canvasRelocate.hidden = state.canvas.status === 'corrupt';
+}
+
+function applyCanvasTransform() {
+  const view = (state.canvas.doc && state.canvas.doc.view) || { zoom: 1, pan_x: 0, pan_y: 0 };
+  el.canvasWorld.style.transform =
+    'translate(' + view.pan_x + 'px, ' + view.pan_y + 'px) scale(' + view.zoom + ')';
+  el.canvasZoom.textContent = Math.round(view.zoom * 100) + '%';
+}
+
+function nodeElement(node) {
+  const div = document.createElement('div');
+  div.className = 'canvas-node' + (node.broken ? ' is-broken' : '')
+    + (state.canvas.selectedKind === 'node' && state.canvas.selectedId === node.id ? ' is-selected' : '');
+  div.dataset.kind = node.kind;
+  div.dataset.nodeId = node.id;
+  div.style.transform = 'translate(' + node.x + 'px, ' + node.y + 'px)';
+  div.tabIndex = -1;
+  div.setAttribute('role', 'button');
+  div.setAttribute('aria-label', node.kind === 'sticky'
+    ? '便利贴：' + (node.text || '空')
+    : (node.summary || '引用节点') + (node.broken ? '（已删除）' : ''));
+  if (node.kind === 'sticky') {
+    div.dataset.color = node.color || 'default';
+    const body = document.createElement('div');
+    body.className = 'canvas-node__sticky';
+    body.textContent = node.text || '';
+    div.appendChild(body);
+  } else {
+    const summary = document.createElement('div');
+    summary.className = 'canvas-node__summary';
+    summary.textContent = node.summary || '';
+    div.appendChild(summary);
+    if (node.broken) {
+      const badge = document.createElement('span');
+      badge.className = 'canvas-node__broken';
+      badge.textContent = '已删除';
+      div.appendChild(badge);
+    }
+  }
+  // 便利贴也能当连线起点 / 终点
+  const handle = document.createElement('button');
+  handle.type = 'button';
+  handle.className = 'canvas-handle';
+  handle.dataset.canvasHandle = node.id;
+  handle.setAttribute('aria-label', '从这里拖出连线');
+  div.appendChild(handle);
+  return div;
+}
+
+function renderCanvasNodes() {
+  const doc = state.canvas.doc;
+  el.canvasNodes.textContent = '';
+  (doc.nodes || []).forEach((node) => {
+    const preview = state.canvas.preview && state.canvas.preview.id === node.id ? state.canvas.preview : null;
+    const shown = preview ? { ...node, x: preview.x, y: preview.y } : node;
+    el.canvasNodes.appendChild(nodeElement(shown));
+  });
+  if (state.canvas.selectedKind === 'node') {
+    const div = el.canvasNodes.querySelector('[data-node-id="' + CSS.escape(state.canvas.selectedId) + '"]');
+    const node = (doc.nodes || []).find((entry) => entry.id === state.canvas.selectedId);
+    if (div && node && node.kind === 'sticky') {
+      const palette = document.createElement('div');
+      palette.className = 'canvas-palette';
+      CANVAS_COLORS.forEach((color) => {
+        const dot = document.createElement('button');
+        dot.type = 'button';
+        dot.className = 'canvas-palette__dot';
+        dot.dataset.color = color;
+        dot.setAttribute('aria-label', '便利贴颜色：' + color);
+        palette.appendChild(dot);
+      });
+      div.appendChild(palette);
+    }
+  }
+  renderCanvasEdges();
+}
+
+function renderCanvasEdges() {
+  const doc = state.canvas.doc;
+  const svg = el.canvasEdges;
+  if (!doc || !svg) return;
+  svg.textContent = '';
+  const defs = document.createElementNS(SVG_NS, 'defs');
+  const marker = document.createElementNS(SVG_NS, 'marker');
+  marker.setAttribute('id', 'canvas-arrow');
+  marker.setAttribute('viewBox', '0 0 10 10');
+  marker.setAttribute('refX', '9');
+  marker.setAttribute('refY', '5');
+  marker.setAttribute('markerWidth', '6');
+  marker.setAttribute('markerHeight', '6');
+  marker.setAttribute('orient', 'auto-start-reverse');
+  const tip = document.createElementNS(SVG_NS, 'path');
+  tip.setAttribute('d', 'M 0 0 L 10 5 L 0 10 z');
+  tip.setAttribute('fill', 'currentColor');
+  tip.setAttribute('class', 'canvas-arrow');
+  marker.appendChild(tip);
+  defs.appendChild(marker);
+  svg.appendChild(defs);
+
+  const nodes = doc.nodes || [];
+  const positions = new Map();
+  nodes.forEach((node) => {
+    const preview = state.canvas.preview && state.canvas.preview.id === node.id ? state.canvas.preview : null;
+    const div = el.canvasNodes.querySelector('[data-node-id="' + CSS.escape(node.id) + '"]');
+    positions.set(node.id, {
+      x: preview ? preview.x : node.x,
+      y: preview ? preview.y : node.y,
+      width: div ? div.offsetWidth : CANVAS_NODE_WIDTH,
+      height: div ? div.offsetHeight : 44,
+    });
+  });
+  (doc.edges || []).forEach((edge) => {
+    const from = positions.get(edge.from_id);
+    const to = positions.get(edge.to_id);
+    if (!from || !to) return;
+    const x1 = from.x + from.width;
+    const y1 = from.y + from.height / 2;
+    const x2 = to.x;
+    const y2 = to.y + to.height / 2;
+    const d = 'M ' + x1 + ' ' + y1 + ' L ' + x2 + ' ' + y2;
+    const path = document.createElementNS(SVG_NS, 'path');
+    path.setAttribute('d', d);
+    path.setAttribute('class', 'canvas-edge'
+      + (state.canvas.selectedKind === 'edge' && state.canvas.selectedId === edge.id ? ' is-selected' : ''));
+    path.dataset.edgeId = edge.id;
+    const hit = document.createElementNS(SVG_NS, 'path');
+    hit.setAttribute('d', d);
+    hit.setAttribute('class', 'canvas-edge-hit');
+    hit.dataset.edgeId = edge.id;
+    svg.appendChild(path);
+    svg.appendChild(hit);
+    const label = (edge.label || '').trim();
+    if (label) {
+      const text = document.createElementNS(SVG_NS, 'text');
+      text.setAttribute('x', (x1 + x2) / 2);
+      text.setAttribute('y', (y1 + y2) / 2 - 4);
+      text.setAttribute('class', 'canvas-edge-label');
+      text.setAttribute('text-anchor', 'middle');
+      text.textContent = label.length > 14 ? label.slice(0, 14) + '…' : label;
+      const title = document.createElementNS(SVG_NS, 'title');
+      title.textContent = label;
+      text.appendChild(title);
+      svg.appendChild(text);
+    }
+  });
+}
+
+function canvasCenter() {
+  const rect = el.canvasViewport.getBoundingClientRect();
+  const view = (state.canvas.doc && state.canvas.doc.view) || { zoom: 1, pan_x: 0, pan_y: 0 };
+  return {
+    x: (rect.width / 2 - view.pan_x) / view.zoom - CANVAS_NODE_WIDTH / 2,
+    y: (rect.height / 2 - view.pan_y) / view.zoom - 22,
+  };
+}
+
+async function setCanvasView(zoom, panX, panY) {
+  if (!canvasReady()) return;
+  state.canvas.doc.view = { zoom, pan_x: panX, pan_y: panY };
+  applyCanvasTransform();
+  saveCanvasViewSoon();
+}
+
+function saveCanvasViewSoon() {
+  if (state.canvas.viewTimer) clearTimeout(state.canvas.viewTimer);
+  state.canvas.viewTimer = setTimeout(() => {
+    state.canvas.viewTimer = null;
+    sendCanvasView();
+  }, 300);
+}
+
+async function sendCanvasView() {
+  if (!canvasReady()) return;
+  const view = state.canvas.doc.view;
+  const result = await call('save_canvas_view', state.canvas.id, view.zoom, view.pan_x, view.pan_y);
+  if (!result.ok) {
+    state.canvas.unsaved = true;
+    toast(result.error || '本次修改未能保存，请检查项目文件夹', 'error');
+  } else {
+    state.canvas.unsaved = false;
+  }
+}
+
+async function flushCanvasView() {
+  if (!canvasReady()) return;
+  if (state.canvas.viewTimer) {
+    clearTimeout(state.canvas.viewTimer);
+    state.canvas.viewTimer = null;
+  }
+  await sendCanvasView();
+}
+
+function zoomCanvasAt(factor, clientX, clientY) {
+  if (!canvasReady()) return;
+  const view = state.canvas.doc.view;
+  const rect = el.canvasViewport.getBoundingClientRect();
+  const px = clientX - rect.left;
+  const py = clientY - rect.top;
+  const worldX = (px - view.pan_x) / view.zoom;
+  const worldY = (py - view.pan_y) / view.zoom;
+  const zoom = Math.min(2, Math.max(0.25, Math.round(view.zoom * factor * 100) / 100));
+  setCanvasView(zoom, px - worldX * zoom, py - worldY * zoom);
+}
+
+async function fitCanvas() {
+  if (!canvasReady()) return;
+  const nodes = state.canvas.doc.nodes || [];
+  const rect = el.canvasViewport.getBoundingClientRect();
+  if (!nodes.length) {
+    setCanvasView(1, 0, 0);
+    return;
+  }
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  nodes.forEach((node) => {
+    const div = el.canvasNodes.querySelector('[data-node-id="' + CSS.escape(node.id) + '"]');
+    const width = div ? div.offsetWidth : CANVAS_NODE_WIDTH;
+    const height = div ? div.offsetHeight : 44;
+    minX = Math.min(minX, node.x);
+    minY = Math.min(minY, node.y);
+    maxX = Math.max(maxX, node.x + width);
+    maxY = Math.max(maxY, node.y + height);
+  });
+  const margin = 40;
+  const zoom = Math.min(2, Math.max(0.25,
+    Math.min((rect.width - margin * 2) / Math.max(1, maxX - minX),
+      (rect.height - margin * 2) / Math.max(1, maxY - minY))));
+  const rounded = Math.round(zoom * 100) / 100;
+  setCanvasView(rounded, (rect.width - (maxX - minX) * rounded) / 2 - minX * rounded,
+    (rect.height - (maxY - minY) * rounded) / 2 - minY * rounded);
+}
+
+function selectCanvasNode(nodeId) {
+  state.canvas.selectedKind = 'node';
+  state.canvas.selectedId = nodeId;
+  renderCanvasNodes();
+  renderCanvasView();
+}
+
+function selectCanvasEdge(edgeId) {
+  state.canvas.selectedKind = 'edge';
+  state.canvas.selectedId = edgeId;
+  renderCanvasNodes();
+  renderCanvasView();
+}
+
+function clearCanvasSelection() {
+  if (!state.canvas.selectedId) return;
+  state.canvas.selectedKind = '';
+  state.canvas.selectedId = '';
+  renderCanvasNodes();
+  renderCanvasView();
+}
+
+async function deleteCanvasNode(nodeId) {
+  const node = (state.canvas.doc.nodes || []).find((entry) => entry.id === nodeId);
+  if (!node || !canvasReady()) return;
+  const edges = (state.canvas.doc.edges || []).filter((edge) => (
+    edge.from_id === nodeId || edge.to_id === nodeId)).length;
+  const message = node.kind === 'sticky'
+    ? '便利贴的文字删除后不可恢复。' + (edges ? '同时删除 ' + edges + ' 条连线。' : '')
+    : '只从画布移除，不会删除工单 / 用例 / 资料本身。' + (edges ? '同时删除 ' + edges + ' 条连线。' : '');
+  const confirmed = await confirmDialog({ title: '删除这个节点？', message, okLabel: '删除' });
+  if (!confirmed) return;
+  const result = await call('delete_canvas_node', state.canvas.id, nodeId);
+  if (!result.ok) {
+    toast(result.error || '删除失败', 'error');
+    return;
+  }
+  state.canvas.selectedKind = '';
+  state.canvas.selectedId = '';
+  await openCanvas(state.canvas.id);
+}
+
+async function deleteCanvasEdge(edgeId) {
+  if (!canvasReady()) return;
+  const result = await call('delete_canvas_edge', state.canvas.id, edgeId);
+  if (!result.ok) {
+    toast(result.error || '删除失败', 'error');
+    return;
+  }
+  state.canvas.selectedKind = '';
+  state.canvas.selectedId = '';
+  await openCanvas(state.canvas.id);
+}
+
+function canvasSelectionKind() {
+  return state.canvas.selectedKind;
+}
+
+async function removeCanvasSelection() {
+  if (!state.canvas.selectedId) return;
+  if (state.canvas.selectedKind === 'node') await deleteCanvasNode(state.canvas.selectedId);
+  else if (state.canvas.selectedKind === 'edge') await deleteCanvasEdge(state.canvas.selectedId);
+}
+
+async function commitStickyText(nodeId, text) {
+  const node = (state.canvas.doc.nodes || []).find((entry) => entry.id === nodeId);
+  const value = (text || '').slice(0, 500);
+  if (!node || value === (node.text || '')) return;
+  const result = await call('update_canvas_node', state.canvas.id, nodeId, { text: value });
+  if (!result.ok) {
+    toast(result.error || '保存失败', 'error');
+    await openCanvas(state.canvas.id);
+    return;
+  }
+  node.text = value;
+  node.updated_at = result.node.updated_at || node.updated_at;
+  renderCanvasNodes();
+}
+
+function startEdgeLabelEdit(edge) {
+  if (state.canvas.editingEdge || !canvasReady()) return;
+  const from = (state.canvas.doc.nodes || []).find((entry) => entry.id === edge.from_id);
+  const to = (state.canvas.doc.nodes || []).find((entry) => entry.id === edge.to_id);
+  if (!from || !to) return;
+  const fromDiv = el.canvasNodes.querySelector('[data-node-id="' + CSS.escape(from.id) + '"]');
+  const toDiv = el.canvasNodes.querySelector('[data-node-id="' + CSS.escape(to.id) + '"]');
+  const x1 = from.x + (fromDiv ? fromDiv.offsetWidth : CANVAS_NODE_WIDTH);
+  const y1 = from.y + (fromDiv ? fromDiv.offsetHeight : 44) / 2;
+  const x2 = to.x;
+  const y2 = to.y + (toDiv ? toDiv.offsetHeight : 44) / 2;
+  const input = document.createElement('input');
+  input.type = 'text';
+  input.className = 'canvas-edge__edit';
+  input.maxLength = 30;
+  input.value = edge.label || '';
+  input.style.left = (x1 + x2) / 2 + 'px';
+  input.style.top = (y1 + y2) / 2 + 'px';
+  input.setAttribute('aria-label', '连线名称');
+  el.canvasNodes.appendChild(input);
+  state.canvas.editingEdge = edge.id;
+  input.focus();
+  input.select();
+  let settled = false;
+  const finish = async (commit) => {
+    if (settled) return;
+    settled = true;
+    state.canvas.editingEdge = '';
+    const value = input.value.trim();
+    input.remove();
+    if (!commit || value === (edge.label || '')) {
+      renderCanvasEdges();
+      return;
+    }
+    const result = await call('set_canvas_edge_label', state.canvas.id, edge.id, value);
+    if (!result.ok) {
+      toast(result.error || '连线名称没保存成功', 'error');
+      await openCanvas(state.canvas.id);
+      return;
+    }
+    edge.label = result.edge.label;
+    renderCanvasEdges();
+  };
+  input.addEventListener('keydown', (event) => {
+    event.stopPropagation();
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      input.blur();
+    } else if (event.key === 'Escape') {
+      event.preventDefault();
+      finish(false);
+    }
+  });
+  input.addEventListener('blur', () => finish(true), { once: true });
+}
+
+function beginStickyEdit(nodeId) {
+  const div = el.canvasNodes.querySelector('[data-node-id="' + CSS.escape(nodeId) + '"]');
+  const node = (state.canvas.doc.nodes || []).find((entry) => entry.id === nodeId);
+  if (!div || !node || node.kind !== 'sticky') return;
+  state.canvas.editing = nodeId;
+  div.setAttribute('contenteditable', 'plaintext-only');
+  let body = div.querySelector('.canvas-node__sticky');
+  if (!body) {
+    body = document.createElement('div');
+    body.className = 'canvas-node__sticky';
+    div.appendChild(body);
+  }
+  body.textContent = node.text || '';
+  body.focus();
+  const finish = () => {
+    if (state.canvas.editing !== nodeId) return;
+    state.canvas.editing = '';
+    div.removeAttribute('contenteditable');
+    commitStickyText(nodeId, body.textContent || '');
+  };
+  div.addEventListener('blur', finish, { once: true });
+  div.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) {
+      event.preventDefault();
+      div.blur();
+    }
+    event.stopPropagation();
+  });
+  div.addEventListener('input', () => {
+    if ((body.textContent || '').length > 500) body.textContent = body.textContent.slice(0, 500);
+  });
+}
+
+async function openCanvasReference(node) {
+  if (node.broken) {
+    toast('该对象已被删除', 'error');
+    return;
+  }
+  if (node.kind === 'item') {
+    state.keyword = '';
+    state.status = 'all';
+    state.priority = 'all';
+    el.search.value = '';
+    await setSection('items');
+    state.selectedId = node.ref_id;
+    await openItemDialog(node.ref_id);
+  } else if (node.kind === 'case') {
+    await setSection('tests');
+    state.testView = 'cases';
+    state.testKeyword = '';
+    el.testSearch.value = '';
+    await refreshTests();
+    selectTestCase(node.ref_id);
+  } else if (node.kind === 'file') {
+    await setSection('files');
+    await refreshFiles();
+    selectFile(node.ref_id);
+  }
+}
+
+async function addCanvasEntries(kind, entries, offset) {
+  if (!canvasReady() || !entries.length) return;
+  const center = canvasCenter();
+  const columns = Math.max(1, Math.ceil(Math.sqrt(entries.length)));
+  for (let index = 0; index < entries.length; index += 1) {
+    const x = Math.round(center.x + (index % columns) * 210 + (offset || 0));
+    const y = Math.round(center.y + Math.floor(index / columns) * 90);
+    const entry = entries[index];
+    const result = await call('add_canvas_node', state.canvas.id, kind,
+      kind === 'sticky' ? '' : entry.ref_id, x, y, entry.text || '', entry.color || '');
+    if (!result.ok) toast(result.error || '添加失败', 'error');
+  }
+  await openCanvas(state.canvas.id);
+}
+
+async function addCanvasSticky() {
+  await addCanvasEntries('sticky', [{ text: '', color: 'default' }], 0);
+  const last = (state.canvas.doc.nodes || [])[(state.canvas.doc.nodes || []).length - 1];
+  if (last && last.kind === 'sticky') beginStickyEdit(last.id);
+}
+
+async function updateStickyColor(nodeId, color) {
+  const result = await call('update_canvas_node', state.canvas.id, nodeId, { color });
+  if (!result.ok) {
+    toast(result.error || '保存失败', 'error');
+    return;
+  }
+  const node = (state.canvas.doc.nodes || []).find((entry) => entry.id === nodeId);
+  if (node) node.color = color;
+  renderCanvasNodes();
+}
+
+async function createCanvasQuick() {
+  if (!state.projectId) return;
+  const paths = (state.project && state.project.paths) || [];
+  if (!paths.length) {
+    toast('请先为项目设置文件夹，画布需要保存在项目文件夹里', 'error');
+    return;
+  }
+  if (state.canvas.canvases.length >= 20) {
+    toast('画布数量已达上限（20）', 'error');
+    return;
+  }
+  // 只有一个工作文件夹就直接建；有多个才问存在哪个 .pjm-harness 下
+  if (paths.length > 1) {
+    openCanvasFolderPick();
+    return;
+  }
+  await createCanvasIn(paths[0]);
+}
+
+async function createCanvasIn(storagePath) {
+  const result = await call('create_canvas', state.projectId, '', storagePath || '');
+  if (!result.ok) {
+    toast(result.error || '画布创建失败', 'error');
+    return;
+  }
+  await refreshCanvases();
+  await openCanvas(result.canvas.id);
+}
+
+function openCanvasFolderPick() {
+  const paths = (state.project && state.project.paths) || [];
+  state.canvas.pendingPath = paths[0] || '';
+  el.canvasFolderList.textContent = '';
+  paths.forEach((path) => {
+    const row = document.createElement('label');
+    row.className = 'canvas-picker-item';
+    const box = document.createElement('input');
+    box.type = 'radio';
+    box.name = 'canvas-folder';
+    box.value = path;
+    box.checked = path === state.canvas.pendingPath;
+    box.addEventListener('change', () => { state.canvas.pendingPath = path; });
+    const label = document.createElement('span');
+    label.textContent = path;
+    row.appendChild(box);
+    row.appendChild(label);
+    el.canvasFolderList.appendChild(row);
+  });
+  el.canvasFolderContext.textContent = '共 ' + paths.length + ' 个文件夹';
+  el.canvasFolderDialog.showModal();
+}
+
+async function confirmCanvasFolderPick() {
+  const path = state.canvas.pendingPath;
+  if (!path) return;
+  closeDialog(el.canvasFolderDialog);
+  await createCanvasIn(path);
+}
+
+function startCanvasTabRename(entry, button) {
+  if (state.canvas.editingTab) return;
+  state.canvas.editingTab = entry.id;
+  const input = document.createElement('input');
+  input.type = 'text';
+  input.className = 'canvas-tab__edit';
+  input.maxLength = 30;
+  input.value = entry.name;
+  input.setAttribute('aria-label', '画布名称');
+  button.textContent = '';
+  button.appendChild(input);
+  input.focus();
+  input.select();
+  let settled = false;
+  const finish = async (commit) => {
+    if (settled) return;
+    settled = true;
+    state.canvas.editingTab = '';
+    const value = input.value.trim();
+    if (!commit || !value || value === entry.name) {
+      renderCanvasTabs();
+      return;
+    }
+    const result = await call('rename_canvas', entry.id, value);
+    if (!result.ok) {
+      toast(result.error || '重命名失败', 'error');
+      renderCanvasTabs();
+      return;
+    }
+    if (result.file_error) toast(result.file_error, 'error');
+    await refreshCanvases();
+  };
+  input.addEventListener('keydown', (event) => {
+    event.stopPropagation();
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      input.blur();
+    } else if (event.key === 'Escape') {
+      event.preventDefault();
+      finish(false);
+    }
+  });
+  input.addEventListener('blur', () => finish(true), { once: true });
+}
+
+async function deleteCurrentCanvas() {
+  const row = canvasRow();
+  if (!row) return;
+  const confirmed = await confirmDialog({
+    title: '删除画布？',
+    message: '画布文件会一并删除，不可恢复。',
+    okLabel: '删除',
+  });
+  if (!confirmed) return;
+  const result = await call('delete_canvas', state.canvas.id);
+  if (!result.ok) {
+    toast(result.error || '删除失败', 'error');
+    return;
+  }
+  if (result.file_removed === false) {
+    toast('画布已删除，但画布文件未能移除，请手动清理：' + result.path, 'error');
+  }
+  state.canvas.id = '';
+  await refreshCanvases();
+}
+
+async function relocateCurrentCanvas() {
+  const path = el.canvasRelocatePath.value;
+  if (!path) return;
+  const result = await call('relocate_canvas', state.canvas.id, path);
+  if (!result.ok) {
+    toast(result.error || '重新指定失败', 'error');
+    return;
+  }
+  await refreshCanvases();
+}
+
+// 添加元素选择器
+function pickerKind() {
+  return state.canvas.picker.kind;
+}
+
+async function openCanvasPicker() {
+  state.canvas.picker.selected = new Set();
+  state.canvas.picker.keyword = '';
+  el.canvasPickerSearch.value = '';
+  state.canvas.picker.kind = 'item';
+  el.canvasPicker.querySelectorAll('[data-picker-kind]').forEach((button) => {
+    button.setAttribute('aria-selected', String(button.dataset.pickerKind === 'item'));
+  });
+  el.canvasPicker.showModal();
+  await loadPickerList('item');
+}
+
+async function loadPickerList(kind) {
+  const token = ++state.canvas.picker.seq;
+  if (!state.canvas.picker.lists[kind]) {
+    let entries = [];
+    if (kind === 'item') {
+      const result = await call('list_work_items', state.projectId, 'all', 'all', '', '');
+      entries = (result.items || []).map((item) => ({
+        ref_id: item.id, label: item.ref + ' ' + item.title, meta: item.status_label || '',
+      }));
+    } else if (kind === 'case') {
+      const result = await call('list_test_cases', state.projectId, '', '');
+      entries = (result.cases || []).map((entry) => ({
+        ref_id: entry.id, label: entry.ref + ' ' + entry.title, meta: '',
+      }));
+    } else {
+      const result = await call('list_project_files', state.projectId, '');
+      entries = (result.files || []).filter((file) => !file.missing).map((file) => ({
+        ref_id: file.id, label: file.name, meta: file.vpath,
+      }));
+    }
+    state.canvas.picker.lists[kind] = entries;
+  }
+  if (token !== state.canvas.picker.seq) return;
+  renderPickerList();
+}
+
+function renderPickerList() {
+  const kind = pickerKind();
+  const entries = state.canvas.picker.lists[kind] || [];
+  const keyword = state.canvas.picker.keyword.trim().toLowerCase();
+  const shown = keyword
+    ? entries.filter((entry) => (entry.label + ' ' + entry.meta).toLowerCase().includes(keyword))
+    : entries;
+  el.canvasPickerList.textContent = '';
+  shown.slice(0, 300).forEach((entry) => {
+    const row = document.createElement('label');
+    row.className = 'canvas-picker-item';
+    const box = document.createElement('input');
+    box.type = 'checkbox';
+    box.value = entry.ref_id;
+    box.checked = state.canvas.picker.selected.has(entry.ref_id);
+    box.addEventListener('change', () => {
+      if (box.checked) state.canvas.picker.selected.add(entry.ref_id);
+      else state.canvas.picker.selected.delete(entry.ref_id);
+      el.canvasPickerAdd.disabled = state.canvas.picker.selected.size === 0;
+      el.canvasPickerCount.textContent = state.canvas.picker.selected.size
+        ? '已选 ' + state.canvas.picker.selected.size + ' 项' : '';
+    });
+    const label = document.createElement('span');
+    label.textContent = entry.label;
+    row.appendChild(box);
+    row.appendChild(label);
+    if (entry.meta) {
+      const meta = document.createElement('span');
+      meta.className = 'canvas-picker-item__meta';
+      meta.textContent = entry.meta;
+      row.appendChild(meta);
+    }
+    el.canvasPickerList.appendChild(row);
+  });
+  el.canvasPickerEmpty.hidden = shown.length > 0;
+  if (!shown.length) el.canvasPickerEmpty.textContent = '没有可添加的' + ({ item: '工单', case: '用例', file: '资料' })[kind];
+  el.canvasPickerAdd.disabled = state.canvas.picker.selected.size === 0;
+}
+
+async function addPickedEntries() {
+  const kind = pickerKind();
+  const entries = (state.canvas.picker.lists[kind] || []).filter((entry) => (
+    state.canvas.picker.selected.has(entry.ref_id)));
+  closeDialog(el.canvasPicker);
+  await addCanvasEntries(kind, entries, 0);
+}
+
+// 导出
+async function openRootDialog() {
+  if (!canvasReady()) return;
+  state.canvas.rootId = (state.canvas.doc.nodes || []).length ? state.canvas.doc.nodes[0].id : '';
+  el.canvasRootSearch.value = '';
+  renderRootList('');
+  el.canvasRootDialog.showModal();
+}
+
+function nodeTitleForRoot(node) {
+  if (node.kind === 'sticky') return (node.text || '（空便利贴）').slice(0, 40);
+  return node.summary || '引用节点';
+}
+
+function renderRootList(keyword) {
+  const nodes = state.canvas.doc.nodes || [];
+  const text = keyword.trim().toLowerCase();
+  const shown = text ? nodes.filter((node) => nodeTitleForRoot(node).toLowerCase().includes(text)) : nodes;
+  el.canvasRootList.textContent = '';
+  shown.forEach((node) => {
+    const row = document.createElement('label');
+    row.className = 'canvas-picker-item';
+    const box = document.createElement('input');
+    box.type = 'radio';
+    box.name = 'canvas-root';
+    box.value = node.id;
+    box.checked = node.id === state.canvas.rootId;
+    box.addEventListener('change', () => { state.canvas.rootId = node.id; });
+    const label = document.createElement('span');
+    label.textContent = nodeTitleForRoot(node) + (node.broken ? '（已删除）' : '');
+    row.appendChild(box);
+    row.appendChild(label);
+    el.canvasRootList.appendChild(row);
+  });
+  el.canvasRootEmpty.hidden = shown.length > 0;
+  if (!shown.length) el.canvasRootEmpty.textContent = '没有匹配的节点';
+  el.canvasRootExport.disabled = !state.canvas.rootId;
+  el.canvasRootContext.textContent = '共 ' + nodes.length + ' 个节点';
+}
+
+function downloadBytes(filename, base64) {
+  const binary = atob(base64);
+  const bytes = new Uint8Array(binary.length);
+  for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index);
+  const blob = new Blob([bytes], { type: 'application/vnd.xmind.workbook' });
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement('a');
+  anchor.href = url;
+  anchor.download = filename;
+  document.body.appendChild(anchor);
+  anchor.click();
+  anchor.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+async function runCanvasExport() {
+  if (!canvasReady() || !state.canvas.rootId) return;
+  const result = await call('export_canvas', state.canvas.id, state.canvas.rootId);
+  if (!result.ok) {
+    toast(result.error || '导出失败', 'error');
+    return;
+  }
+  const saved = await call('save_bytes', result.filename, result.content_base64, 'xmind');
+  if (!saved.ok && saved.unsupported) {
+    downloadBytes(result.filename, result.content_base64);
+  } else if (!saved.ok) {
+    toast(saved.error || '导出失败', 'error');
+    return;
+  } else if (!saved.saved) {
+    closeDialog(el.canvasRootDialog);
+    return;
+  }
+  closeDialog(el.canvasRootDialog);
+  const skipped = result.skipped ? '，' + result.skipped + ' 个未连线的节点未包含' : '';
+  toast('已导出 ' + result.exported + ' 个节点' + skipped);
+}
+
+// 视口手势
+function beginCanvasDrag(event) {
+  const nodeDiv = event.target.closest ? event.target.closest('.canvas-node') : null;
+  if (!nodeDiv || state.canvas.editing) return;
+  if (event.target.closest('.canvas-handle') || event.target.closest('.canvas-palette')) return;
+  const node = (state.canvas.doc.nodes || []).find((entry) => entry.id === nodeDiv.dataset.nodeId);
+  if (!node || !canvasReady()) return;
+  event.preventDefault();
+  const startX = event.clientX;
+  const startY = event.clientY;
+  const originX = node.x;
+  const originY = node.y;
+  const zoom = state.canvas.doc.view.zoom || 1;
+  let moved = false;
+  nodeDiv.classList.add('is-dragging');
+  const move = (moveEvent) => {
+    const dx = (moveEvent.clientX - startX) / zoom;
+    const dy = (moveEvent.clientY - startY) / zoom;
+    if (!moved && Math.abs(moveEvent.clientX - startX) + Math.abs(moveEvent.clientY - startY) < 3) return;
+    moved = true;
+    state.canvas.preview = { id: node.id, x: Math.round((originX + dx) * 10) / 10,
+      y: Math.round((originY + dy) * 10) / 10 };
+    nodeDiv.style.transform = 'translate(' + state.canvas.preview.x + 'px, ' + state.canvas.preview.y + 'px)';
+    renderCanvasEdges();
+  };
+  const up = async () => {
+    window.removeEventListener('pointermove', move);
+    window.removeEventListener('pointerup', up);
+    nodeDiv.classList.remove('is-dragging');
+    const preview = state.canvas.preview;
+    state.canvas.preview = null;
+    if (!moved) {
+      selectCanvasNode(node.id);
+      return;
+    }
+    const result = await call('update_canvas_node', state.canvas.id, node.id,
+      { x: preview.x, y: preview.y });
+    if (!result.ok) {
+      toast(result.error || '本次修改未能保存，请检查项目文件夹', 'error');
+      state.canvas.unsaved = true;
+      await openCanvas(state.canvas.id);
+      return;
+    }
+    node.x = preview.x;
+    node.y = preview.y;
+    renderCanvasNodes();
+  };
+  window.addEventListener('pointermove', move);
+  window.addEventListener('pointerup', up, { once: true });
+}
+
+function beginCanvasConnect(event, handle) {
+  event.preventDefault();
+  event.stopPropagation();
+  if (!canvasReady()) return;
+  const nodeId = handle.dataset.canvasHandle;
+  const rect = el.canvasViewport.getBoundingClientRect();
+  const temp = document.createElementNS(SVG_NS, 'path');
+  temp.setAttribute('class', 'canvas-temp-edge');
+  el.canvasEdges.appendChild(temp);
+  const move = (moveEvent) => {
+    const from = (state.canvas.doc.nodes || []).find((entry) => entry.id === nodeId);
+    if (!from) return;
+    const fromDiv = el.canvasNodes.querySelector('[data-node-id="' + CSS.escape(nodeId) + '"]');
+    const x1 = from.x + (fromDiv ? fromDiv.offsetWidth : CANVAS_NODE_WIDTH);
+    const y1 = from.y + (fromDiv ? fromDiv.offsetHeight : 44) / 2;
+    const view = state.canvas.doc.view;
+    const x2 = (moveEvent.clientX - rect.left - view.pan_x) / view.zoom;
+    const y2 = (moveEvent.clientY - rect.top - view.pan_y) / view.zoom;
+    temp.setAttribute('d', 'M ' + x1 + ' ' + y1 + ' L ' + x2 + ' ' + y2);
+  };
+  const up = async (upEvent) => {
+    window.removeEventListener('pointermove', move);
+    window.removeEventListener('pointerup', up);
+    temp.remove();
+    const target = document.elementFromPoint(upEvent.clientX, upEvent.clientY);
+    const targetDiv = target && target.closest ? target.closest('.canvas-node') : null;
+    if (!targetDiv || targetDiv.dataset.nodeId === nodeId) return;
+    const result = await call('add_canvas_edge', state.canvas.id, nodeId, targetDiv.dataset.nodeId);
+    if (!result.ok) {
+      toast(result.error || '连线失败', 'error');
+      return;
+    }
+    await openCanvas(state.canvas.id);
+  };
+  window.addEventListener('pointermove', move);
+  window.addEventListener('pointerup', up, { once: true });
+}
+
+function beginCanvasPan(event) {
+  if (!canvasReady()) return;
+  if (event.target.closest('.canvas-node') || event.target.closest('.canvas-edge-hit')) return;
+  const startX = event.clientX;
+  const startY = event.clientY;
+  const view = state.canvas.doc.view;
+  const originPanX = view.pan_x;
+  const originPanY = view.pan_y;
+  let moved = false;
+  el.canvasViewport.setPointerCapture(event.pointerId);
+  const move = (moveEvent) => {
+    const dx = moveEvent.clientX - startX;
+    const dy = moveEvent.clientY - startY;
+    if (!moved && Math.abs(dx) + Math.abs(dy) < 3) return;
+    moved = true;
+    view.pan_x = originPanX + dx;
+    view.pan_y = originPanY + dy;
+    applyCanvasTransform();
+  };
+  const up = () => {
+    el.canvasViewport.removeEventListener('pointermove', move);
+    el.canvasViewport.removeEventListener('pointerup', up);
+    if (moved) saveCanvasViewSoon();
+    else clearCanvasSelection();
+  };
+  el.canvasViewport.addEventListener('pointermove', move);
+  el.canvasViewport.addEventListener('pointerup', up, { once: true });
+}
+
+function bindCanvasEvents() {
+  if (!el.canvasPage) return;
+  el.canvasDelete.addEventListener('click', () => deleteCurrentCanvas());
+  el.canvasAddElement.addEventListener('click', () => openCanvasPicker());
+  el.canvasAddSticky.addEventListener('click', () => addCanvasSticky());
+  el.canvasDeleteNode.addEventListener('click', () => removeCanvasSelection());
+  el.canvasZoomIn.addEventListener('click', () => {
+    const rect = el.canvasViewport.getBoundingClientRect();
+    zoomCanvasAt(1.2, rect.left + rect.width / 2, rect.top + rect.height / 2);
+  });
+  el.canvasZoomOut.addEventListener('click', () => {
+    const rect = el.canvasViewport.getBoundingClientRect();
+    zoomCanvasAt(0.8, rect.left + rect.width / 2, rect.top + rect.height / 2);
+  });
+  el.canvasFit.addEventListener('click', () => fitCanvas());
+  el.canvasExport.addEventListener('click', () => openRootDialog());
+  el.canvasFolderConfirm.addEventListener('click', () => confirmCanvasFolderPick());
+  el.canvasRetry.addEventListener('click', () => openCanvas(state.canvas.id));
+  el.canvasRelocate.addEventListener('click', () => relocateCurrentCanvas());
+  el.canvasRemove.addEventListener('click', () => deleteCurrentCanvas());
+  el.canvasRootExport.addEventListener('click', () => runCanvasExport());
+  el.canvasRootSearch.addEventListener('input', () => renderRootList(el.canvasRootSearch.value));
+  el.canvasPickerTabs.addEventListener('click', async (event) => {
+    const button = event.target.closest('[data-picker-kind]');
+    if (!button) return;
+    state.canvas.picker.kind = button.dataset.pickerKind;
+    el.canvasPickerTabs.querySelectorAll('[data-picker-kind]').forEach((tab) => {
+      tab.setAttribute('aria-selected', String(tab.dataset.pickerKind === state.canvas.picker.kind));
+    });
+    await loadPickerList(state.canvas.picker.kind);
+  });
+  el.canvasPickerSearch.addEventListener('input', () => {
+    state.canvas.picker.keyword = el.canvasPickerSearch.value;
+    if (state.canvas.picker.timer) clearTimeout(state.canvas.picker.timer);
+    state.canvas.picker.timer = setTimeout(renderPickerList, 150);
+  });
+  el.canvasPickerAdd.addEventListener('click', () => addPickedEntries());
+
+  el.canvasNodes.addEventListener('pointerdown', (event) => {
+    const handle = event.target.closest ? event.target.closest('.canvas-handle') : null;
+    if (handle) {
+      beginCanvasConnect(event, handle);
+      return;
+    }
+    beginCanvasDrag(event);
+  });
+  el.canvasNodes.addEventListener('click', (event) => {
+    const dot = event.target.closest ? event.target.closest('.canvas-palette__dot') : null;
+    if (dot && state.canvas.selectedId) {
+      updateStickyColor(state.canvas.selectedId, dot.dataset.color);
+    }
+  });
+  el.canvasNodes.addEventListener('dblclick', (event) => {
+    const div = event.target.closest ? event.target.closest('.canvas-node') : null;
+    if (!div) return;
+    const node = (state.canvas.doc.nodes || []).find((entry) => entry.id === div.dataset.nodeId);
+    if (!node) return;
+    if (node.kind === 'sticky') beginStickyEdit(node.id);
+    else openCanvasReference(node);
+  });
+  el.canvasEdges.addEventListener('click', (event) => {
+    const hit = event.target.closest ? event.target.closest('.canvas-edge-hit') : null;
+    if (!hit) return;
+    selectCanvasEdge(hit.dataset.edgeId);
+  });
+  el.canvasEdges.addEventListener('dblclick', (event) => {
+    const hit = event.target.closest ? event.target.closest('.canvas-edge-hit') : null;
+    if (!hit) return;
+    const edge = (state.canvas.doc.edges || []).find((entry) => entry.id === hit.dataset.edgeId);
+    if (!edge) return;
+    event.preventDefault();
+    startEdgeLabelEdit(edge);
+  });
+  el.canvasViewport.addEventListener('pointerdown', beginCanvasPan);
+  el.canvasViewport.addEventListener('wheel', (event) => {
+    if (!canvasReady()) return;
+    event.preventDefault();
+    zoomCanvasAt(event.deltaY < 0 ? 1.1 : 0.9, event.clientX, event.clientY);
+  }, { passive: false });
+  window.addEventListener('keydown', (event) => {
+    if (state.section !== 'canvas' || state.page !== 'items' || state.view !== 'project') return;
+    if (isTypingTarget(event.target) || anyDialogOpen()) return;
+    if (event.key === 'n' || event.key === 'N') {
+      event.preventDefault();
+      createCanvasQuick();
+      return;
+    }
+    if (event.key === 'Delete' || event.key === 'Backspace') {
+      event.preventDefault();
+      removeCanvasSelection();
+      return;
+    }
+    if (event.key === 'Escape') {
+      state.canvas.connect = null;
+      clearCanvasSelection();
     }
   });
 }
@@ -9456,6 +10677,7 @@ async function boot() {
 
     el.loading.hidden = true;
     bind();
+    bindCanvasEvents();
     setSettingsTab('general');
     await bootstrap();
     await refreshTodoist();
@@ -9475,6 +10697,7 @@ async function boot() {
 // 给端到端测试和截图脚本用的观察入口；正常的交互逻辑不依赖它
 window.harness = {
   ready,
+  flushCanvasView: () => flushCanvasView(),
   state: () => ({
     mode: state.mode,
     hasDialogs: state.hasDialogs,
@@ -9534,6 +10757,21 @@ window.harness = {
     itemDialog: el.itemDialog.open,
     settingsTab: state.settingsTab,
     section: state.section,
+    canvases: state.canvas.canvases.map((entry) => ({
+      id: entry.id, name: entry.name, missing: entry.missing, folder_removed: entry.folder_removed,
+    })),
+    canvasId: state.canvas.id,
+    canvasStatus: state.canvas.status,
+    canvasNodes: ((state.canvas.doc && state.canvas.doc.nodes) || []).map((node) => ({
+      id: node.id, kind: node.kind, ref_id: node.ref_id, text: node.text, color: node.color,
+      x: node.x, y: node.y, summary: node.summary || '', broken: Boolean(node.broken),
+    })),
+    canvasEdges: ((state.canvas.doc && state.canvas.doc.edges) || []).map((edge) => ({
+      id: edge.id, from_id: edge.from_id, to_id: edge.to_id, label: edge.label || '',
+    })),
+    canvasView: state.canvas.doc ? { ...state.canvas.doc.view } : null,
+    canvasUnsaved: state.canvas.unsaved,
+    canvasSelection: state.canvas.selectedId || null,
     testView: state.testView,
     automation: {
       tasks: state.automation.tasks.map((task) => ({

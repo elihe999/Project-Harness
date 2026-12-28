@@ -130,6 +130,18 @@ class ParseTests(unittest.TestCase):
                 parsed = canvas.parse_doc(json.dumps(doc))
                 self.assertEqual(parsed["view"], canvas.default_view())
 
+    def test_edge_label_is_kept_and_defaults_empty(self):
+        nodes = [raw_node("a"), raw_node("b")]
+        edge = raw_edge("e1", "a", "b")
+        parsed = canvas.parse_doc(json.dumps(raw_doc(nodes, [edge])))
+        self.assertEqual(parsed["edges"][0]["label"], "")
+        edge["label"] = "先做这个"
+        parsed = canvas.parse_doc(json.dumps(raw_doc(nodes, [edge])))
+        self.assertEqual(parsed["edges"][0]["label"], "先做这个")
+        edge["label"] = 123  # 非字符串按空串处理，不判损坏
+        parsed = canvas.parse_doc(json.dumps(raw_doc(nodes, [edge])))
+        self.assertEqual(parsed["edges"][0]["label"], "")
+
     def test_view_kept_when_valid(self):
         doc = {"version": 1, "nodes": [], "edges": [],
                "view": {"zoom": 0.5, "pan_x": -12, "pan_y": 34}}
@@ -236,6 +248,20 @@ class TransformTests(unittest.TestCase):
         self.assertEqual(recolored["nodes"][1]["color"], "pink")
         self.assertEqual(recolored["nodes"][1]["text"], "改")
 
+    def test_set_edge_label(self):
+        doc = sample_doc()  # e_1: n_item -> n_sticky
+        labelled = canvas.set_edge_label(doc, "e_1", "  先做这个  ")
+        self.assertEqual(labelled["edges"][0]["label"], "先做这个")
+        cleared = canvas.set_edge_label(labelled, "e_1", "")
+        self.assertEqual(cleared["edges"][0]["label"], "")
+        with self.assertRaises(CanvasError) as ctx:
+            canvas.set_edge_label(doc, "e_1", "x" * 31)
+        self.assertEqual(ctx.exception.field, "label")
+        with self.assertRaises(CanvasError) as ctx:
+            canvas.set_edge_label(doc, "missing", "x")
+        self.assertEqual(ctx.exception.kind, "not_found")
+        self.assertEqual(doc["edges"][0]["label"], "")
+
     def test_set_view(self):
         doc = sample_doc()
         moved = canvas.set_view(doc, 0.5, -10, 20)
@@ -334,6 +360,21 @@ class XMindTests(unittest.TestCase):
             leaves[child["title"]] = [leaf["title"] for leaf in child.get("children", {}).get("attached", [])]
         # 菱形下 D 只挂在最先发现它的父节点（BFS：左）下
         self.assertEqual(leaves, {"左": ["共享子节点"], "右": []})
+
+    def test_edge_label_goes_to_child_notes(self):
+        doc = canvas.empty_doc()
+        doc = canvas.add_node(doc, "sticky", node_id="a", now=NOW)
+        doc = canvas.add_node(doc, "sticky", node_id="b", now=NOW)
+        doc = canvas.add_edge(doc, "a", "b", edge_id="e1", now=NOW)
+        doc = canvas.set_edge_label(doc, "e1", "先做这个")
+        archive = zipfile.ZipFile(io.BytesIO(canvas.build_xmind(doc, "a", {"a": "根", "b": "子"})))
+        content = json.loads(archive.read("content.json"))
+        child = content[0]["rootTopic"]["children"]["attached"][0]
+        self.assertEqual(child["notes"]["plain"]["content"], "先做这个")
+        # 没有标签的连线不带 notes，避免给所有子主题平白加字段
+        plain = canvas.build_xmind(canvas.remove_edge(doc, "e1"), "a", {"a": "根"})
+        content = json.loads(zipfile.ZipFile(io.BytesIO(plain)).read("content.json"))
+        self.assertNotIn("notes", content[0]["rootTopic"])
 
     def test_metadata_and_manifest(self):
         archive = zipfile.ZipFile(io.BytesIO(self.build()))

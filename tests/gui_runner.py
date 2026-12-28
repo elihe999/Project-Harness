@@ -201,6 +201,12 @@ class FakeDialogs:
         self.saved[filename] = content
         return str(path)
 
+    def save_bytes(self, filename: str, data: bytes, file_types=()) -> str:
+        path = self.folder / filename
+        path.write_bytes(data)
+        self.saved[filename] = data
+        return str(path)
+
 
 def evaluate(window, code: str):
     """执行一段返回 Promise 的脚本并等它的结果（不带回调时 pywebview 不会等 Promise）。"""

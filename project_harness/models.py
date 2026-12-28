@@ -84,6 +84,10 @@ TEST_RESULT_LABELS = {
     "skipped": "跳过",
 }
 
+# 新建用例必须落在某个计划里：项目里没有计划时自动建这个计划，并把新用例挂进去
+DEFAULT_TEST_PLAN_NAME = "默认计划"
+DEFAULT_TEST_PLAN_DESC = "新建用例自动归入的计划，可以改名，也可以把用例挪到别的计划"
+
 
 @dataclass
 class ItemType:

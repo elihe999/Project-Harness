@@ -17,6 +17,12 @@ from .storage import Store
 APP_DIR_NAME = "project-harness"
 
 
+def app_data_dir() -> Path:
+    """应用数据目录：Windows 下为 %APPDATA%\\project-harness，其他系统为 ~/.project-harness。"""
+    appdata = os.environ.get("APPDATA")
+    return Path(appdata) / APP_DIR_NAME if appdata else Path.home() / f".{APP_DIR_NAME}"
+
+
 def default_db_path() -> Path:
     """默认数据库位置，可用环境变量 PROJECT_HARNESS_DB 覆盖。
 
@@ -26,9 +32,7 @@ def default_db_path() -> Path:
     override = os.environ.get("PROJECT_HARNESS_DB")
     if override:
         return Path(override).expanduser()
-    appdata = os.environ.get("APPDATA")
-    base = Path(appdata) / APP_DIR_NAME if appdata else Path.home() / f".{APP_DIR_NAME}"
-    return base / "projects.db"
+    return app_data_dir() / "projects.db"
 
 
 def webview_data_dir(store: Store) -> Path:

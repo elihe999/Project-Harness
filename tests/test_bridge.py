@@ -3,11 +3,14 @@
 """bridge.Api 的单元测试：前端能调用的每个方法都返回约定的字典结构。"""
 import base64
 import inspect
+import io
+import json
 import sqlite3
 import subprocess
 import sys
 import tempfile
 import unittest
+import zipfile
 from pathlib import Path
 from unittest import mock
 
@@ -51,6 +54,10 @@ PUBLIC_METHODS = {
     "list_automation_tasks", "save_automation_task", "delete_automation_task",
     "set_automation_task_enabled", "run_automation_task", "stop_automation_run",
     "list_automation_runs", "automation_status",
+    "list_canvases", "create_canvas", "rename_canvas", "relocate_canvas", "delete_canvas",
+    "open_canvas", "add_canvas_node", "update_canvas_node", "delete_canvas_node",
+    "add_canvas_edge", "delete_canvas_edge", "set_canvas_edge_label", "save_canvas_view",
+    "export_canvas", "save_bytes",
 }
 
 
@@ -77,6 +84,7 @@ class FakeDialogs:
 
     def __init__(self):
         self.saved = []
+        self.saved_bytes = []
         self.picked_initial = None
         self.folder = None
         self.files = []
@@ -94,6 +102,12 @@ class FakeDialogs:
         if self.fail_with:
             raise self.fail_with
         self.saved.append((filename, content))
+        return f"C:/out/{filename}"
+
+    def save_bytes(self, filename, data, file_types):
+        if self.fail_with:
+            raise self.fail_with
+        self.saved_bytes.append((filename, data, file_types))
         return f"C:/out/{filename}"
 
 
@@ -1654,6 +1668,185 @@ class AutomationApiTestCase(unittest.TestCase):
         missing = self.api.automation_status("nobody")
         self.assertEqual(missing["kind"], "not_found")
 
+
+
+class CanvasApiTestCase(unittest.TestCase):
+    """画布端点：管理、内容、导出与二进制另存为。"""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name)
+        self.root = self.tmp / "proj"
+        self.root.mkdir()
+        self.store = Store(self.tmp / "canvas.db")
+        self.addCleanup(self.store.close)
+        self.dialogs = FakeDialogs()
+        self.api = Api(self.store, mode="window")
+        self.api._attach_dialogs(self.dialogs)
+        self.project = self.store.create_project("画布项目", path=str(self.root))
+        self.store.set_project_paths(self.project.id, [str(self.root)])
+        self.item = self.store.create_work_item(self.project.id, "第一件事")
+        created = self.api.create_canvas(self.project.id, "方案梳理")
+        self.assertTrue(created["ok"], created)
+        self.canvas_id = created["canvas"]["id"]
+
+    def _add(self, kind, **kwargs):
+        result = self.api.add_canvas_node(self.canvas_id, kind, **kwargs)
+        self.assertTrue(result["ok"], result)
+        return result["node"]
+
+    def _canvas_file(self):
+        row = self.api.list_canvases(self.project.id)["canvases"][0]
+        return Path(row["storage_path"]) / ".pjm-harness" / "canvas" / row["filename"]
+
+    def test_create_list_rename_delete(self):
+        listed = self.api.list_canvases(self.project.id)
+        self.assertEqual([row["name"] for row in listed["canvases"]], ["方案梳理"])
+        self.assertFalse(listed["canvases"][0]["missing"])
+        renamed = self.api.rename_canvas(self.canvas_id, "新名")
+        self.assertEqual(renamed["canvas"]["name"], "新名")
+        self.assertEqual(renamed["file_error"], "")
+        duplicate = self.api.create_canvas(self.project.id, "新名")
+        self.assertEqual(duplicate["kind"], "duplicate")
+        deleted = self.api.delete_canvas(self.canvas_id)
+        self.assertTrue(deleted["deleted"])
+        self.assertTrue(deleted["file_removed"])
+        self.assertEqual(self.api.list_canvases(self.project.id)["canvases"], [])
+
+    def test_create_without_name_uses_default(self):
+        created = self.api.create_canvas(self.project.id)
+        self.assertTrue(created["ok"], created)
+        self.assertEqual(created["canvas"]["name"], "默认画布")
+        again = self.api.create_canvas(self.project.id)
+        self.assertEqual(again["canvas"]["name"], "默认画布 2")
+
+    def test_open_annotations(self):
+        node = self._add("item", ref_id=self.item.id)
+        sticky = self._add("sticky", text="便利贴")
+        self.assertEqual(node["summary"], "REQ-001 第一件事")
+        self.assertFalse(node["broken"])
+        self.assertEqual(sticky["summary"], "")
+        self.store.delete_work_item(self.item.id)
+        opened = self.api.open_canvas(self.canvas_id)
+        self.assertEqual(opened["doc"]["nodes"][0]["summary"], "REQ-001 第一件事")
+        self.assertTrue(opened["doc"]["nodes"][0]["broken"])
+        case = self.store.create_test_case(self.project.id, "登录")
+        case_node = self._add("case", ref_id=case.id)
+        self.assertEqual(case_node["summary"], "TC-001 登录")
+        self.store.delete_test_case(case.id)
+        reopened = self.api.open_canvas(self.canvas_id)
+        self.assertEqual(reopened["doc"]["nodes"][2]["summary"], "已删除的用例")
+        self.assertTrue(reopened["doc"]["nodes"][2]["broken"])
+
+    def test_open_missing_and_corrupt(self):
+        path = self._canvas_file()
+        path.rename(path.with_name("gone.bak"))
+        self.assertEqual(self.api.open_canvas(self.canvas_id)["kind"], "missing")
+        path.write_text("{oops", encoding="utf-8")
+        corrupt = self.api.open_canvas(self.canvas_id)
+        self.assertEqual(corrupt["kind"], "corrupt")
+        self.assertIn("JSON", corrupt["error"])
+        self.assertEqual(self.api.save_canvas_view(self.canvas_id, 1.0, 0.0, 0.0)["kind"], "corrupt")
+
+    def test_node_validation(self):
+        other = self.store.create_project("别的", path=str(self.tmp / "other"))
+        self.store.set_project_paths(other.id, [str(self.tmp / "other")])
+        foreign = self.store.create_work_item(other.id, "别人家的")
+        result = self.api.add_canvas_node(self.canvas_id, "item", ref_id=foreign.id)
+        self.assertEqual((result["kind"], result["field"]), ("validation", "ref_id"))
+        bad_kind = self.api.add_canvas_node(self.canvas_id, "note")
+        self.assertEqual(bad_kind["field"], "kind")
+
+    def test_edge_and_update(self):
+        a = self._add("sticky", text="a")
+        b = self._add("sticky", text="b")
+        edge = self.api.add_canvas_edge(self.canvas_id, a["id"], b["id"])["edge"]
+        self.assertEqual(edge["from_id"], a["id"])
+        duplicate = self.api.add_canvas_edge(self.canvas_id, a["id"], b["id"])
+        self.assertEqual((duplicate["kind"], duplicate["field"]), ("validation", "to_id"))
+        self.assertEqual(self.api.add_canvas_edge(self.canvas_id, b["id"], a["id"])["kind"], "cycle")
+        moved = self.api.update_canvas_node(self.canvas_id, a["id"], {"x": 5, "y": 6})
+        self.assertEqual((moved["node"]["x"], moved["node"]["y"]), (5.0, 6.0))
+        self.assertEqual(self.api.update_canvas_node(self.canvas_id, a["id"], {"kind": "item"})["field"], "kind")
+        self.assertEqual(self.api.update_canvas_node(self.canvas_id, a["id"], {"x": "left"})["field"], "x")
+        self.assertEqual(self.api.delete_canvas_edge(self.canvas_id, edge["id"]),
+                         {"ok": True, "deleted": True})
+        self.assertEqual(self.api.delete_canvas_edge(self.canvas_id, edge["id"])["kind"], "not_found")
+        again = self.api.add_canvas_edge(self.canvas_id, a["id"], b["id"])["edge"]
+        removed = self.api.delete_canvas_node(self.canvas_id, b["id"])
+        self.assertEqual(removed["edges_removed"], 1)
+        self.assertNotEqual(again["id"], edge["id"])
+
+    def test_export(self):
+        item_node = self._add("item", ref_id=self.item.id)
+        long_text = "便" * 150
+        sticky = self._add("sticky", text=long_text)
+        edge = self.api.add_canvas_edge(self.canvas_id, item_node["id"], sticky["id"])["edge"]
+        self.api.set_canvas_edge_label(self.canvas_id, edge["id"], "先做这个")
+        self._add("sticky", text="孤立")
+        empty_id = self.api.create_canvas(self.project.id, "空的")["canvas"]["id"]
+        self.assertEqual(self.api.export_canvas(empty_id, "nope")["kind"], "empty")
+        result = self.api.export_canvas(self.canvas_id, item_node["id"])
+        self.assertTrue(result["ok"], result)
+        self.assertEqual((result["exported"], result["skipped"]), (2, 1))
+        self.assertEqual(result["filename"], "方案梳理.xmind")
+        archive = zipfile.ZipFile(io.BytesIO(base64.b64decode(result["content_base64"])))
+        content = json.loads(archive.read("content.json"))
+        root = content[0]["rootTopic"]
+        self.assertEqual(root["title"], "REQ-001 第一件事")
+        child = root["children"]["attached"][0]
+        self.assertEqual(child["title"], "便" * 100)
+        # 连线标签进子主题备注，导出不丢
+        self.assertEqual(child["notes"]["plain"]["content"], "先做这个")
+        self.assertEqual(self.api.export_canvas(self.canvas_id, "nope")["field"], "root_id")
+        self.store.delete_work_item(self.item.id)
+        after = self.api.export_canvas(self.canvas_id, item_node["id"])
+        again = json.loads(zipfile.ZipFile(io.BytesIO(base64.b64decode(after["content_base64"]))).read("content.json"))
+        self.assertEqual(again[0]["rootTopic"]["title"], "REQ-001 第一件事（已删除）")
+
+    def test_edge_label(self):
+        a = self._add("sticky", text="a")
+        b = self._add("sticky", text="b")
+        edge = self.api.add_canvas_edge(self.canvas_id, a["id"], b["id"])["edge"]
+        labelled = self.api.set_canvas_edge_label(self.canvas_id, edge["id"], "先做这个")
+        self.assertEqual(labelled["edge"]["label"], "先做这个")
+        self.assertEqual(self.api.open_canvas(self.canvas_id)["doc"]["edges"][0]["label"], "先做这个")
+        self.assertEqual(self.api.set_canvas_edge_label(self.canvas_id, edge["id"], "x" * 31)["field"], "label")
+        self.assertEqual(self.api.set_canvas_edge_label(self.canvas_id, "missing", "x")["kind"], "not_found")
+        cleared = self.api.set_canvas_edge_label(self.canvas_id, edge["id"], "")
+        self.assertEqual(cleared["edge"]["label"], "")
+
+    def test_relocate(self):
+        moved = self.tmp / "moved"
+        moved.mkdir()
+        self.store.set_project_paths(self.project.id, [str(self.root), str(moved)])
+        row = self.api.list_canvases(self.project.id)["canvases"][0]
+        src = self.root / ".pjm-harness" / "canvas" / row["filename"]
+        dst = moved / ".pjm-harness" / "canvas" / row["filename"]
+        dst.parent.mkdir(parents=True)
+        dst.write_text(src.read_text(encoding="utf-8"), encoding="utf-8")
+        relocated = self.api.relocate_canvas(self.canvas_id, str(moved))
+        self.assertEqual(relocated["canvas"]["storage_path"], str(moved))
+        self.assertFalse(relocated["canvas"]["missing"])
+        self.assertEqual(self.api.relocate_canvas(self.canvas_id, str(self.tmp))["field"], "storage_path")
+
+    def test_save_bytes(self):
+        payload = base64.b64encode(b"PK\x03\x04fake").decode("ascii")
+        saved = self.api.save_bytes("画布.xmind", payload)
+        self.assertTrue(saved["ok"], saved)
+        self.assertTrue(saved["saved"])
+        self.assertEqual(self.dialogs.saved_bytes[0][0], "画布.xmind")
+        self.assertEqual(self.dialogs.saved_bytes[0][1], b"PK\x03\x04fake")
+        self.assertEqual(self.dialogs.saved_bytes[0][2], bridge.XMIND_FILTER)
+        self.assertEqual(self.api.save_bytes("x", "!!!!")["kind"], "validation")
+        self.assertEqual(self.api.save_bytes("x", payload, "pdf")["field"], "file_type")
+        with mock.patch("project_harness.bridge._SAVE_BYTES_LIMIT", 2):
+            self.assertEqual(self.api.save_bytes("x", payload)["kind"], "validation")
+
+    def test_save_bytes_unsupported_without_dialogs(self):
+        api = Api(self.store, mode="serve")
+        self.assertEqual(api.save_bytes("x", ""), {"ok": False, "unsupported": True})
 
 if __name__ == "__main__":
     unittest.main()

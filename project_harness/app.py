@@ -20,6 +20,7 @@ MIN_SIZE = (900, 560)
 # 窗口出现时先铺这个底色，避免闪一下白屏；与前端浅色主题的页面底色一致
 BACKGROUND_COLOR = "#F7F8F8"
 MARKDOWN_FILTER = ("Markdown 文档 (*.md)",)
+XMIND_FILTER = ("XMind 文件 (*.xmind)",)
 LOCALIZATION = {
     "global.ok": "确定",
     "global.cancel": "取消",
@@ -84,6 +85,17 @@ class WindowDialogs:
             return None
         path = Path(chosen[0])
         path.write_text(content, encoding="utf-8")
+        return str(path)
+
+    def save_bytes(self, filename: str, data: bytes, file_types=XMIND_FILTER):
+        """弹出“另存为”并写入二进制；用户取消时返回 None。"""
+        chosen = self._window.create_file_dialog(
+            self._FileDialog.SAVE, save_filename=filename, file_types=file_types
+        )
+        if not chosen:
+            return None
+        path = Path(chosen[0])
+        path.write_bytes(data)
         return str(path)
 
 

@@ -1704,11 +1704,12 @@ window.runScenarios = async function () {
   await scenario('测试计划：勾选用例、记结果、失败提缺陷', async () => {
     click('#test-tabs [data-view="plans"]');
     await until(() => state().testView === 'plans', '切到计划页签');
-    // 切换页签会重新拉一遍数据，等空状态换过来再断言
+    // 上一个场景建的两条用例都已归入「默认计划」，计划页签不再是空状态
     await until(
-      () => text('#test-blank-title') === '还没有测试计划',
-      `计划页签的空状态（当前是「${text('#test-blank-title')}」）`,
+      () => state().plans.length === 1 && state().plans[0].name === '默认计划',
+      `计划页签应只有默认计划（当前是「${text('#test-blank-title')}」）`,
     );
+    await until(() => state().runs.length === 2, '默认计划里应有刚建的两条用例');
     expect(!shown('#test-search'), '计划页签里不显示用例搜索框');
 
     click('#test-new');
@@ -1774,7 +1775,7 @@ window.runScenarios = async function () {
     await until(() => state().planDialog, '第二个计划对话框打开');
     type('#plan-name-input', '第二轮回归');
     submit('plan-form');
-    await until(() => state().planNames.length === 2 && state().planName === '第二轮回归', '第二个计划出现并选中');
+    await until(() => state().planNames.length === 3 && state().planName === '第二轮回归', '第二个计划出现并选中');
     const planRows = $$('#plan-rows tr[data-id]');
     const currentPlanIndex = planRows.findIndex((node) => node.getAttribute('aria-current') === 'true');
     const planKey = currentPlanIndex < planRows.length - 1 ? 'ArrowDown' : 'ArrowUp';
@@ -2967,6 +2968,112 @@ window.runScenarios = async function () {
     const content = document.body.innerText;
     expect(!content.includes('[object Object]') && !content.includes('undefined') && !content.includes('NaN'),
       '页面上出现了未经过格式化的值');
+  });
+
+  await scenario('画布：点「+」直接新建、双击页签改名，切走再回来内容还在', async () => {
+    click('#section-tab-canvas');
+    await until(() => state().section === 'canvas', '切到画布分区');
+    await until(() => shown('#canvas-empty'), '空状态出现');
+    const addTab = $('#canvas-add-tab');
+    expect(Boolean(addTab), '页签栏末尾应有「+」');
+    addTab.click();
+    // 项目有多个工作文件夹时会先问存在哪个；只有一个则直接建
+    if (dialogOpen('canvas-folder-dialog')) {
+      click('#canvas-folder-confirm');
+    }
+    await until(() => state().canvases.length === 1, '画布创建成功');
+    await until(() => state().canvasStatus === 'ok', '画布打开');
+    expect(state().canvases[0].name === '默认画布', '默认名应是「默认画布」，实际是 ' + state().canvases[0].name);
+    expect(shown('#canvas-viewport'), '视口应显示出来');
+    // 双击页签直接改名，不需要单独的「重命名」按钮
+    const tab = $('#canvas-tabs .tab[data-canvas-id]');
+    tab.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+    await until(() => Boolean(document.querySelector('.canvas-tab__edit')), '页签进入编辑');
+    const edit = document.querySelector('.canvas-tab__edit');
+    edit.value = '方案梳理';
+    press(edit, 'Enter');
+    await until(() => state().canvases[0].name === '方案梳理', '改名生效');
+    click('#canvas-add-sticky');
+    await until(() => state().canvasNodes.length === 1, '便利贴出现在画布上');
+    const node = $('#canvas-nodes .canvas-node');
+    node.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+    await until(() => node.getAttribute('contenteditable') === 'plaintext-only', '便利贴进入编辑');
+    const body = node.querySelector('.canvas-node__sticky');
+    body.textContent = '先定方案';
+    body.dispatchEvent(new Event('input', { bubbles: true }));
+    node.dispatchEvent(new FocusEvent('blur'));
+    await until(() => state().canvasNodes[0] && state().canvasNodes[0].text === '先定方案', '文字写进画布文件');
+    click('#section-tab-items');
+    await until(() => state().section === 'items', '切回工单区');
+    click('#section-tab-canvas');
+    await until(() => state().canvasStatus === 'ok', '再切回画布');
+    await until(() => state().canvasNodes.length === 1 && state().canvasNodes[0].text === '先定方案', '内容还在');
+    expect(text('#canvas-tabs .tab[data-canvas-id]') === '方案梳理', '页签标题应是画布名，实际是 ' + text('#canvas-tabs .tab[data-canvas-id]'));
+  });
+
+  await scenario('画布：用选择器添加工单节点，删除要走确认框', async () => {
+    click('#section-tab-canvas');
+    await until(() => state().canvasStatus === 'ok', '画布打开');
+    const before = state().canvasNodes.length;
+    click('#canvas-add-element');
+    await until(() => dialogOpen('canvas-picker'), '选择器打开');
+    await until(() => $$('#canvas-picker-list input[type="checkbox"]').length > 0, '候选工单加载');
+    $('#canvas-picker-list input[type="checkbox"]').click();
+    click('#canvas-picker-add');
+    await until(() => state().canvasNodes.length === before + 1, '工单节点添加成功');
+    const added = state().canvasNodes.find((entry) => entry.kind === 'item');
+    expect(/^(REQ|BUG)-\\d{3}/.test(added.summary), '工单节点应带编号摘要，实际是 ' + added.summary);
+    const div = $('#canvas-nodes .canvas-node[data-kind="item"]');
+    div.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, clientX: 10, clientY: 10, pointerId: 1 }));
+    div.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, clientX: 10, clientY: 10, pointerId: 1 }));
+    await until(() => state().canvasSelection === added.id, '节点被选中');
+    click('#canvas-delete-node');
+    await until(() => dialogOpen('confirm-dialog'), '删除确认框打开');
+    click('#confirm-ok');
+    await until(() => state().canvasNodes.length === before, '节点被删掉');
+  });
+
+  await scenario('画布：导出 XMind 选择根节点后落盘', async () => {
+    click('#section-tab-canvas');
+    await until(() => state().canvasStatus === 'ok', '画布打开');
+    click('#canvas-add-sticky');
+    await until(() => state().canvasNodes.length > 0, '画布上有节点可导出');
+    click('#canvas-export');
+    await until(() => dialogOpen('canvas-root-dialog'), '根节点对话框打开');
+    await until(() => !document.querySelector('#canvas-root-export').disabled, '导出按钮可用');
+    click('#canvas-root-export');
+    await until(() => state().toast && state().toast.indexOf('已导出') === 0, '导出成功的提示');
+    await until(() => !dialogOpen('canvas-root-dialog'), '导出后对话框关闭');
+  });
+
+  await scenario('画布：双击连线给它起名，切走再回来还在', async () => {
+    click('#section-tab-canvas');
+    await until(() => state().section === 'canvas', '切到画布分区');
+    await until(() => state().canvasStatus === 'ok', '画布打开');
+    click('#canvas-add-sticky');
+    await until(() => state().canvasNodes.length >= 2, '画布上至少两个节点');
+    const nodes = $$('#canvas-nodes .canvas-node');
+    const source = nodes[nodes.length - 1];
+    const target = nodes[0];
+    const handle = source.querySelector('.canvas-handle');
+    expect(Boolean(handle), '便利贴也应有连线手柄');
+    const box = target.getBoundingClientRect();
+    const point = { clientX: box.left + box.width / 2, clientY: box.top + box.height / 2 };
+    handle.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, clientX: 10, clientY: 10, pointerId: 3 }));
+    window.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, pointerId: 3, ...point }));
+    window.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, pointerId: 3, ...point }));
+    await until(() => state().canvasEdges.length === 1, '连线创建成功');
+    const hit = $('#canvas-edges .canvas-edge-hit');
+    hit.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+    await until(() => Boolean(document.querySelector('.canvas-edge__edit')), '连线进入命名');
+    const input = document.querySelector('.canvas-edge__edit');
+    input.value = '先做这个';
+    press(input, 'Enter');
+    await until(() => state().canvasEdges[0].label === '先做这个', '标签保存');
+    click('#section-tab-items');
+    await until(() => state().section === 'items', '切回工单区');
+    click('#section-tab-canvas');
+    await until(() => state().canvasStatus === 'ok' && state().canvasEdges[0].label === '先做这个', '标签还在');
   });
 
   await window.harness.resetUi();

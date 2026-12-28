@@ -1051,6 +1051,38 @@ class TestManagementTestCase(unittest.TestCase):
             {"draft": 1, "ready": 1, "deprecated": 1},
         )
 
+    def test_new_case_lands_in_the_default_plan(self):
+        first = self.store.create_test_case(self.project.id, "登录成功")
+        plans = self.store.list_test_plans(self.project.id)
+        self.assertEqual([plan.name for plan in plans], ["默认计划"])
+        self.assertEqual(plans[0].total, 1)
+        self.assertEqual([run.case_id for run in self.store.list_test_runs(plans[0].id)], [first.id])
+
+        # 第二条用例复用同一个默认计划，不会每建一条用例就多一个计划
+        self.store.create_test_case(self.project.id, "下单失败")
+        plans = self.store.list_test_plans(self.project.id)
+        self.assertEqual(len(plans), 1)
+        self.assertEqual(
+            [run.case_ref for run in self.store.list_test_runs(plans[0].id)], ["TC-001", "TC-002"]
+        )
+        # 用户自建的计划照旧；默认计划只负责兜住新用例
+        own = self.store.create_test_plan(self.project.id, "回归", case_ids=[first.id])
+        self.store.create_test_case(self.project.id, "改密码")
+        self.assertEqual(self.store.get_test_plan(own.id).total, 1)
+        self.assertEqual(self.store.get_test_plan(plans[0].id).total, 3)
+
+    def test_default_plan_is_reused_by_name(self):
+        # 手工先建一个同名计划：新用例直接挂进去，不再重复创建
+        plan = self.store.create_test_plan(self.project.id, "默认计划")
+        self.store.create_test_case(self.project.id, "登录")
+        self.assertEqual(len(self.store.list_test_plans(self.project.id)), 1)
+        self.assertEqual(self.store.get_test_plan(plan.id).total, 1)
+        # 校验失败的用例不会留下默认计划
+        with self.assertRaises(ValidationError):
+            self.store.create_test_case(self.project.id, "   ")
+        self.assertEqual(len(self.store.list_test_plans(self.project.id)), 1)
+        self.assertEqual(self.store.get_test_plan(plan.id).total, 1)
+
     def test_plans_are_listed_newest_first(self):
         first = self.store.create_test_plan(self.project.id, "第一轮")
         second = self.store.create_test_plan(self.project.id, "第二轮")
@@ -2250,9 +2282,15 @@ class CanvasStoreTestCase(CanvasBaseCase):
 
     def test_name_validation(self):
         with self.assertRaises(ValidationError):
-            self._create("   ")
-        with self.assertRaises(ValidationError):
             self._create("x" * 31)
+
+    def test_default_name_when_blank(self):
+        first = self._create("")
+        self.assertEqual(first["name"], "默认画布")
+        second = self._create("   ")
+        self.assertEqual(second["name"], "默认画布 2")
+        third = self.store.create_canvas(self.project.id)
+        self.assertEqual(third["name"], "默认画布 3")
 
     def test_requires_project_folder(self):
         bare = self.store.create_project("Bare")
@@ -2518,6 +2556,21 @@ class CanvasContentTestCase(CanvasBaseCase):
         with self.assertRaises(CanvasError) as ctx:
             self.store.add_canvas_edge(self.canvas_row["id"], a["id"], a["id"])
         self.assertEqual(ctx.exception.kind, "validation")
+
+    def test_edge_label_is_saved_and_cleared(self):
+        a = self.store.add_canvas_node(self.canvas_row["id"], "sticky")
+        b = self.store.add_canvas_node(self.canvas_row["id"], "sticky")
+        edge = self.store.add_canvas_edge(self.canvas_row["id"], a["id"], b["id"])
+        self.assertEqual(edge["label"], "")
+        labelled = self.store.set_canvas_edge_label(self.canvas_row["id"], edge["id"], "先做这个")
+        self.assertEqual(labelled["label"], "先做这个")
+        stored = self.store.read_canvas_doc(self.canvas_row["id"])["doc"]["edges"][0]
+        self.assertEqual(stored["label"], "先做这个")
+        cleared = self.store.set_canvas_edge_label(self.canvas_row["id"], edge["id"], "")
+        self.assertEqual(cleared["label"], "")
+        with self.assertRaises(CanvasError) as ctx:
+            self.store.set_canvas_edge_label(self.canvas_row["id"], edge["id"], "x" * 31)
+        self.assertEqual(ctx.exception.field, "label")
 
     def test_delete_edge_keeps_nodes(self):
         a = self.store.add_canvas_node(self.canvas_row["id"], "sticky")

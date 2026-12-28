@@ -426,6 +426,7 @@
         <button type="button" class="tab" role="tab" id="section-tab-items" data-section="items" aria-controls="items-content">工单<span class="tab__count" id="items-count">0</span></button>
         <button type="button" class="tab" role="tab" id="section-tab-tests" data-section="tests" aria-controls="test-page">测试<span class="tab__count" id="test-count">0</span></button>
         <button type="button" class="tab" role="tab" id="section-tab-files" data-section="files" aria-controls="files-page">资料<span class="tab__count" id="files-count">0</span></button>
+        <button type="button" class="tab" role="tab" id="section-tab-canvas" data-section="canvas" aria-controls="canvas-page">画布</button>
         <button type="button" class="tab" role="tab" id="section-tab-automation" data-section="automation" aria-controls="automation-page">自动化<span class="tab__count" id="automation-count">0</span></button>
         <button type="button" class="tab" role="tab" id="section-tab-config" data-section="config" aria-controls="config-page">配置</button>
       </div>
@@ -921,6 +922,48 @@
       </section>
 
       <!-- 自动化：项目级的定时任务（当前只有禅道工单自动同步），见 app.js 的 refreshAutomation -->
+      <section class="canvas-page" id="canvas-page" hidden aria-label="画布">
+        <div class="canvas-tabbar">
+          <div class="tabs" id="canvas-tabs" role="tablist" aria-label="画布列表"></div>
+        </div>
+
+        <div class="toolbar canvas-toolbar" id="canvas-toolbar">
+          <button type="button" class="button button--primary" id="canvas-add-element">添加元素</button>
+          <button type="button" class="button button--ghost" id="canvas-add-sticky">添加便利贴</button>
+          <button type="button" class="button button--ghost" id="canvas-delete-node" disabled>删除节点</button>
+          <span class="toolbar__spacer"></span>
+          <button type="button" class="button button--ghost" id="canvas-zoom-out" aria-label="缩小画布">−</button>
+          <span class="canvas-zoom" id="canvas-zoom">100%</span>
+          <button type="button" class="button button--ghost" id="canvas-zoom-in" aria-label="放大画布">＋</button>
+          <button type="button" class="button button--ghost" id="canvas-fit">适应画布</button>
+          <button type="button" class="button button--ghost" id="canvas-delete">删除</button>
+          <button type="button" class="button button--ghost" id="canvas-export">导出 XMind</button>
+        </div>
+
+        <div class="canvas-viewport" id="canvas-viewport" tabindex="0" aria-label="画布视图">
+          <div class="canvas-world" id="canvas-world">
+            <svg class="canvas-edges" id="canvas-edges" aria-hidden="true"></svg>
+            <div class="canvas-nodes" id="canvas-nodes"></div>
+          </div>
+        </div>
+
+        <div class="canvas-empty" id="canvas-empty" hidden>
+          <p class="canvas-empty__title" id="canvas-empty-title">这个项目还没有画布</p>
+          <p class="canvas-empty__hint" id="canvas-empty-hint">点页签栏最后的「+」新建一张画布，把工单、用例、资料摆上去，用连线理清关系；也可以先写一张便利贴。</p>
+        </div>
+
+        <div class="canvas-placeholder" id="canvas-placeholder" hidden>
+          <p class="canvas-placeholder__title" id="canvas-placeholder-title"></p>
+          <p class="canvas-placeholder__hint" id="canvas-placeholder-hint"></p>
+          <div class="canvas-placeholder__actions">
+            <button type="button" class="button button--ghost" id="canvas-retry">重试</button>
+            <select class="field__input" id="canvas-relocate-path" aria-label="重新指定存储文件夹"></select>
+            <button type="button" class="button button--ghost" id="canvas-relocate">重新指定存储文件夹</button>
+            <button type="button" class="button button--ghost" id="canvas-remove">移除画布</button>
+          </div>
+        </div>
+      </section>
+
       <section class="automation-page" id="automation-page" hidden aria-label="自动化">
         <div class="toolbar" id="automation-toolbar">
           <p class="toolbar__hint" id="automation-running-hint" hidden>有任务正在执行…</p>
@@ -1076,6 +1119,74 @@
 </div>
 
 <div class="menu" id="menu" role="menu" hidden></div>
+
+<dialog class="dialog" id="canvas-folder-dialog" aria-labelledby="canvas-folder-title">
+  <div class="form">
+    <header class="dialog__head">
+      <h2 class="dialog__title" id="canvas-folder-title">选择存储文件夹</h2>
+      <button type="button" class="icon-button" data-close aria-label="关闭"><svg class="icon" aria-hidden="true"><use href="#i-close"></use></svg></button>
+    </header>
+    <p class="canvas-empty__hint">这个项目有多个文件夹，画布文件会写入选定文件夹下的 .pjm-harness/canvas/。</p>
+    <div class="canvas-picker-list" id="canvas-folder-list" role="radiogroup" aria-label="存储文件夹"></div>
+    <footer class="dialog__foot">
+      <span class="dialog__context" id="canvas-folder-context"></span>
+      <button type="button" class="button button--ghost" data-close>取消</button>
+      <button type="button" class="button button--primary" id="canvas-folder-confirm">在这里创建</button>
+    </footer>
+  </div>
+</dialog>
+
+<dialog class="dialog dialog--wide" id="canvas-picker" aria-labelledby="canvas-picker-title">
+  <div class="form">
+    <header class="dialog__head">
+      <h2 class="dialog__title" id="canvas-picker-title">添加元素</h2>
+      <button type="button" class="icon-button" data-close aria-label="关闭"><svg class="icon" aria-hidden="true"><use href="#i-close"></use></svg></button>
+    </header>
+
+    <div class="tabs" id="canvas-picker-tabs" role="tablist" aria-label="元素类型">
+      <button type="button" class="tab" role="tab" data-picker-kind="item" aria-selected="true">工单</button>
+      <button type="button" class="tab" role="tab" data-picker-kind="case" aria-selected="false">用例</button>
+      <button type="button" class="tab" role="tab" data-picker-kind="file" aria-selected="false">资料</button>
+    </div>
+
+    <label class="search">
+      <svg class="icon" aria-hidden="true"><use href="#i-search"></use></svg>
+      <input id="canvas-picker-search" type="search" placeholder="搜索…" aria-label="搜索可添加的元素">
+    </label>
+
+    <div class="canvas-picker-list" id="canvas-picker-list" role="listbox" aria-label="可添加的元素" aria-multiselectable="true"></div>
+    <p class="setting__status" id="canvas-picker-empty" hidden></p>
+
+    <footer class="dialog__foot">
+      <span class="dialog__context" id="canvas-picker-count"></span>
+      <button type="button" class="button button--ghost" data-close>取消</button>
+      <button type="button" class="button button--primary" id="canvas-picker-add" disabled>添加所选</button>
+    </footer>
+  </div>
+</dialog>
+
+<dialog class="dialog" id="canvas-root-dialog" aria-labelledby="canvas-root-title">
+  <div class="form">
+    <header class="dialog__head">
+      <h2 class="dialog__title" id="canvas-root-title">导出 XMind</h2>
+      <button type="button" class="icon-button" data-close aria-label="关闭"><svg class="icon" aria-hidden="true"><use href="#i-close"></use></svg></button>
+    </header>
+
+    <label class="search">
+      <svg class="icon" aria-hidden="true"><use href="#i-search"></use></svg>
+      <input id="canvas-root-search" type="search" placeholder="搜索节点" aria-label="搜索节点">
+    </label>
+
+    <div class="canvas-picker-list" id="canvas-root-list" role="radiogroup" aria-label="根节点"></div>
+    <p class="setting__status" id="canvas-root-empty" hidden></p>
+
+    <footer class="dialog__foot">
+      <span class="dialog__context" id="canvas-root-context"></span>
+      <button type="button" class="button button--ghost" data-close>取消</button>
+      <button type="button" class="button button--primary" id="canvas-root-export" disabled>导出</button>
+    </footer>
+  </div>
+</dialog>
 
 <dialog class="dialog" id="project-dialog" aria-labelledby="project-dialog-title">
   <form class="form" id="project-form" novalidate>
