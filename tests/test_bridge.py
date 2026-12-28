@@ -1754,6 +1754,19 @@ class CanvasApiTestCase(unittest.TestCase):
         self.assertEqual(reopened["doc"]["nodes"][2]["summary"], "已删除的用例")
         self.assertTrue(reopened["doc"]["nodes"][2]["broken"])
 
+    def test_item_node_color_follows_type(self):
+        """工单节点按类型的配置色着色：颜色只在读取时派生，不写进画布文件。"""
+        node = self._add("item", ref_id=self.item.id)
+        requirement = next(t for t in self.store.list_item_types() if t.key == "requirement")
+        self.assertEqual(node["color"], requirement.color)
+        self.store.update_item_type("requirement", color="#db2777")
+        reopened = self.api.open_canvas(self.canvas_id)
+        self.assertEqual(reopened["doc"]["nodes"][0]["color"], "#db2777")
+        stored = json.loads(self._canvas_file().read_text(encoding="utf-8"))
+        self.assertEqual(stored["nodes"][0].get("color", ""), "")
+        sticky = self._add("sticky", text="便利贴", color="yellow")
+        self.assertEqual(sticky["color"], "yellow")
+
     def test_open_missing_and_corrupt(self):
         path = self._canvas_file()
         path.rename(path.with_name("gone.bak"))

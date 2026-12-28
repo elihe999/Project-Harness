@@ -4664,7 +4664,8 @@ class Store:
         item_ids = ids_of("item")
         if item_ids:
             rows = self._conn.execute(
-                "SELECT w.id, w.number, w.title, w.deleted_at, t.prefix AS type_prefix "
+                "SELECT w.id, w.number, w.title, w.deleted_at, t.prefix AS type_prefix, "
+                "t.color AS type_color "
                 "FROM work_items w JOIN item_types t ON t.key = w.type "
                 "WHERE w.project_id = ? AND w.id IN (%s)" % ",".join("?" * len(item_ids)),
                 (project_id, *item_ids),
@@ -4676,6 +4677,7 @@ class Store:
                     "title": row["title"],
                     "summary": "%s %s" % (label, row["title"]),
                     "deleted": bool((row["deleted_at"] or "").strip()),
+                    "color": (row["type_color"] or ""),
                 }
         case_ids = ids_of("case")
         if case_ids:

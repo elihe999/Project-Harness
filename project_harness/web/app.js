@@ -9735,6 +9735,8 @@ function nodeElement(node) {
     body.textContent = node.text || '';
     div.appendChild(body);
   } else {
+    // 工单节点用类型的配置色：只设自定义属性（CSP 不允许内联 style 属性），颜色不落画布文件
+    if (node.kind === 'item' && node.color) div.style.setProperty('--canvas-node-color', node.color);
     const summary = document.createElement('div');
     summary.className = 'canvas-node__summary';
     summary.textContent = node.summary || '';

@@ -5701,6 +5701,32 @@ tr[data-tested='false'] .time {
   border-style: dotted;
 }
 
+/* 工单节点跟着工单类型的配置色走：左侧一道色条，底色淡淡染一层同色；
+   颜色由 nodeElement 从 --canvas-node-color 注入，失效节点退回中性灰 */
+.canvas-node[data-kind="item"] {
+  padding-left: 13px;
+  background: color-mix(in srgb, var(--canvas-node-color, var(--surface)) 8%, var(--surface));
+}
+
+.canvas-node[data-kind="item"]::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: 3px;
+  border-radius: 7px 0 0 7px;
+  background: var(--canvas-node-color, var(--border-strong));
+}
+
+.canvas-node[data-kind="item"].is-broken {
+  background: var(--surface);
+}
+
+.canvas-node[data-kind="item"].is-broken::before {
+  background: var(--border-strong);
+}
+
 .canvas-node__summary {
   display: -webkit-box;
   -webkit-line-clamp: 2;

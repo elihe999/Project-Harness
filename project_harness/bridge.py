@@ -2265,7 +2265,7 @@ class Api:
         return None
 
     def _canvas_nodes_meta(self, project_id: str, nodes: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-        """给引用节点补 summary / broken；便利贴不联查。"""
+        """给引用节点补 summary / broken / color；便利贴不联查。"""
         wanted = {"item": [], "case": [], "file": []}
         for node in nodes:
             kind = node.get("kind")
@@ -2284,9 +2284,14 @@ class Api:
                 if meta:
                     item["summary"] = meta["summary"]
                     item["broken"] = bool(meta.get("deleted"))
+                    # 工单节点跟着工单类型的配置色走：读的时候现取，不写进画布文件
+                    if kind == "item":
+                        item["color"] = meta.get("color") or ""
                 else:
                     item["summary"] = f"已删除的{labels[kind]}"
                     item["broken"] = True
+                    if kind == "item":
+                        item["color"] = ""
             else:
                 item["summary"] = ""
                 item["broken"] = False

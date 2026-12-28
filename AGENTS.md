@@ -238,6 +238,10 @@ canvases      id, project_id(外键, 级联删除), name, storage_path, filename
 - `note` 是资料备注，既可在资料列表行上的「编辑资料」对话框里改，也可选中一行后在右侧
   `files-detail` 面板原地编辑并点「保存备注」（走 `update_project_file` 只提交 `note`）；
   资料列表按虚拟路径或备注搜索
+- 资料的**类型**按扩展名现算（`models.file_kind`，不落库）：`image` / `video` / `audio` /
+  `document`（常见文档：pdf、Office、纯文本、Markdown、CSV 等）/ `file`（认不出来的都算「文件」，
+  没有扩展名同理）。`_file_json` 带出 `kind` 与 `kind_label`，列表的「类型」列与工具栏的类型筛选都读它；
+  筛选是前端过滤（`state.fileKind`），不给 `list_project_files` 加参数
 - **闭环**（工单 ↔ 用例 ↔ 验收 ↔ 交接）：`work_item_cases` 是双向关联（同项目校验，删任一端级联清理）；
   `item_verifications` 保存验收命令（`command` 留空即未配置），只在用户触发时执行，超时 180 秒、
   输出截断 4000 字符；`item_runs` 只追加不修改，`kind=handoff` 记交接包导出、`kind=verify` 记验收执行。
@@ -249,6 +253,11 @@ canvases      id, project_id(外键, 级联删除), name, storage_path, filename
   `item_links` 是工单间关系（`blocks` 阻塞 / `relates` 关联 / `duplicates` 重复），写入前做可达性
   环检测，成环时拒绝并列出环上的工单编号；跨项目关系拒绝。`activities` 只追加地记录工单的状态 /
   优先级 / 两段正文变更（before/after 各截 200 字符），随工单级联删除，不提供编辑或删除方法
+- **迭代列表在前端也按项目隔离**：`state.iterations` 配 `state.iterationsProjectId` 标明这份属于哪个项目，
+  渲染（工具栏「迭代」筛选、详情「时间盒」行、管理对话框）一律走 `iterationList()`，项目对不上就当空；
+  换项目的每个入口（`selectProject`、新建项目、归档 / 恢复、删项目后的 `bootstrap`）都先 `resetIterationState()`
+  再 `refreshIterations()`。**别只清 `state.iterations` 不重新拉**：切到没有时间盒的项目后下拉会留着上一个项目的迭代
+  （出过这个 bug，`tests/gui_scenarios.js` 里「迭代不跨项目」那一条盯着它）
 - **自动化**（`automation_tasks` / `automation_runs`）：任务归属单个项目、名称项目内唯一，目前只有
   「禅道工单自动同步」（`zentao_sync`，仅在 `zentao_connected=1` 时可选）。调度是**单守护线程**
   （`Scheduler`，Condition 等待最近 `next_run_at`，错过不补跑、撞车记 `skipped`），执行是
@@ -418,6 +427,11 @@ node <design 插件>/scripts/audit.mjs http://127.0.0.1:8765/ 1440,1180,900 --su
   节点 / 连线 / 视图的每次变更都在 `Store` 锁内完成「读 → 纯函数变换 → 写」，不接收前端传来的整份文档。
   文件名由 `canvas.safe_canvas_filename` 生成（非法字符转下划线、处理 Windows 保留设备名），导出 XMind 由
   `canvas.build_xmind` 生成（mimetype 为第一个 ZIP 条目，菱形依赖只挂最先发现的父节点）。
+- **画布上的工单节点按工单类型的配置色着色**：颜色不写进画布文件（`canvas._normalize_nodes`
+  对引用节点恒把 `color` 清空），由 `storage.canvas_ref_summaries` 联表带出 `item_types.color`、
+  `bridge._canvas_nodes_meta` 塞进 `node["color"]`；前端 `nodeElement` 只设 `--canvas-node-color`
+  自定义属性（CSP 不允许内联 style 属性），CSS 用左侧 3px 色条 + 8% 同色底，失效节点退回中性灰。
+  改了类型颜色重开画布即生效。
 - 界面偏好一律用 `saveSetting(key, value)`（`app.js`）经 `save_setting` 写进数据库，启动时从 `app_info`
   返回的 `settings` 里读。**前端不要用 `localStorage` / `sessionStorage` / cookie**（有测试盯着）。
   `saveSetting` 不阻塞当前操作（返回回执的 promise，可以 `await`），而且**不做乐观更新**：
