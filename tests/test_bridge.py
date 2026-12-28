@@ -848,7 +848,7 @@ class TestApiTests(unittest.TestCase):
         self.assertEqual((bad["kind"], bad["field"]), ("validation", "end_at"))
 
     def test_code_tests_scan_and_run(self):
-        root = Path(self.tmp.name) / "repo"
+        root = self.tmp / "repo"
         (root / "app").mkdir(parents=True)
         (root / "tests").mkdir()
         (root / "app" / "calc.py").write_text("def add(a, b):\n    return a + b\n", encoding="utf-8")
@@ -877,7 +877,7 @@ class TestApiTests(unittest.TestCase):
         self.assertIn(result["run"]["status"], {"passed", "failed", "unavailable", "error", "timeout"})
 
     def test_code_tests_run_orphan_file(self):
-        root = Path(self.tmp.name) / "repo"
+        root = self.tmp / "repo"
         (root / "tests").mkdir(parents=True)
         (root / "tests" / "test_standalone.py").write_text(
             "def test_true():\n    assert True\n", encoding="utf-8"
@@ -900,7 +900,7 @@ class TestApiTests(unittest.TestCase):
         except ImportError:
             self.skipTest("这台机器没有 pytest")
 
-        root = Path(self.tmp.name) / "repo"
+        root = self.tmp / "repo"
         root.mkdir(parents=True)
         (root / "test_here.py").write_text("def test_ok():\n    assert 1 + 1 == 2\n", encoding="utf-8")
         self.api.save_project({"id": self.project.id, "path": str(root)})
@@ -920,7 +920,7 @@ class TestApiTests(unittest.TestCase):
         self.assertEqual(blank["files"], [])
         self.assertFalse(self.api.run_code_tests(self.project.id, "")["ok"])
 
-        self.api.save_project({"id": self.project.id, "path": str(Path(self.tmp.name) / "现在就没了")})
+        self.api.save_project({"id": self.project.id, "path": str(self.tmp / "现在就没了")})
         missing = self.api.scan_code_tests(self.project.id)
         self.assertTrue(missing["has_path"])
         self.assertFalse(missing["exists"])

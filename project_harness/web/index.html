@@ -1855,53 +1855,70 @@
 
 <dialog class="dialog dialog--prompt" id="prompt-dialog" aria-labelledby="prompt-dialog-title">
   <form class="dialog__form" id="prompt-form" novalidate>
-    <header class="dialog__head">
-      <h2 class="dialog__title" id="prompt-dialog-title">管理 AI 提示词</h2>
+    <header class="prompt-head">
+      <div class="prompt-head__text">
+        <h2 class="prompt-head__title" id="prompt-dialog-title">管理 AI 提示词</h2>
+        <p class="prompt-head__meta" id="prompt-context"></p>
+      </div>
       <button type="button" class="icon-button" data-close aria-label="关闭对话框">
         <svg class="icon" aria-hidden="true"><use href="#i-close"></use></svg>
       </button>
     </header>
-    <p class="dialog__hint" id="prompt-context"></p>
-    <div class="field" id="prompt-path-field" hidden>
+    <div class="field prompt-path" id="prompt-path-field" hidden>
       <label class="field__label" for="prompt-path-select">提示词文件目录</label>
       <select class="field__input" id="prompt-path-select"></select>
       <p class="field__hint">项目有多个文件夹时，选择 .pjm-harness 提示词落在哪个目录。</p>
     </div>
     <div class="prompt-config">
-      <div class="prompt-config__list">
-        <div class="prompt-tools" id="prompt-new-tools">
-          <button type="button" class="button button--ghost" id="prompt-create-template">
-            <svg class="icon" aria-hidden="true"><use href="#i-plus"></use></svg>新建提示词
-          </button>
+      <aside class="prompt-rail">
+        <div class="prompt-rail__head">
+          <span class="prompt-rail__label">模板</span>
+          <div class="prompt-tools" id="prompt-new-tools">
+            <button type="button" class="button button--tiny" id="prompt-create-template" aria-label="新建提示词">
+              <svg class="icon" aria-hidden="true"><use href="#i-plus"></use></svg>新建
+            </button>
+          </div>
         </div>
         <ul class="prompt-list" id="prompt-list"></ul>
-      </div>
-      <div class="prompt-config__edit">
-        <div class="field">
-          <label class="field__label" for="prompt-template-name">名称</label>
+      </aside>
+      <section class="prompt-pane prompt-pane--edit">
+        <header class="prompt-pane__head">
+          <span class="prompt-pane__label">内容</span>
+          <span class="prompt-pane__note" id="prompt-source"></span>
+        </header>
+        <div class="prompt-field">
+          <label class="prompt-field__label" for="prompt-template-name">名称</label>
           <input class="field__input" id="prompt-template-name" type="text" maxlength="100" autocomplete="off" placeholder="输入提示词名称">
         </div>
-        <div class="field prompt-content-field">
-          <label class="field__label" for="prompt-template">提示词内容（用 {{变量}} 注入工单内容；在框内输入 { 会弹出可插入变量）</label>
-          <div class="prompt-vars" id="prompt-vars"></div>
+        <div class="prompt-field prompt-field--content">
+          <label class="prompt-field__label" for="prompt-template">提示词内容</label>
+          <p class="prompt-field__hint">用 {{变量}} 注入工单内容；在框内输入 { 会弹出可插入变量。</p>
+          <div class="prompt-vartray">
+            <div class="prompt-vartray__head">
+              <span class="prompt-vartray__label">可用变量</span>
+              <div class="prompt-vars-manage" id="prompt-vars-manage">
+                <span class="field__hint" id="prompt-vars-count">项目级变量：0 个</span>
+                <button type="button" class="button button--tiny" id="prompt-manage-variables">管理变量</button>
+              </div>
+            </div>
+            <div class="prompt-vars" id="prompt-vars"></div>
+          </div>
           <div class="prompt-content-wrap">
             <textarea class="field__input field__input--area" id="prompt-template" rows="10" spellcheck="false"></textarea>
             <ul class="prompt-var-suggest" id="prompt-var-suggest" hidden></ul>
           </div>
         </div>
-        <div class="prompt-vars-manage" id="prompt-vars-manage">
-          <span class="field__hint" id="prompt-vars-count">项目级变量：0 个</span>
-          <button type="button" class="button button--ghost" id="prompt-manage-variables">管理变量</button>
-        </div>
-      </div>
-      <div class="prompt-config__preview">
-        <span class="field__label" id="prompt-preview-label">预览（针对当前工单）</span>
+      </section>
+      <section class="prompt-pane prompt-pane--preview">
+        <header class="prompt-pane__head">
+          <span class="prompt-pane__label">预览</span>
+          <span class="prompt-pane__note" id="prompt-preview-label">原始文本，未套用工单变量</span>
+        </header>
         <pre class="prompt-preview" id="prompt-preview"></pre>
-      </div>
+      </section>
     </div>
-    <p class="field__error" id="prompt-error" role="alert" hidden></p>
-    <footer class="dialog__actions">
-      <span class="dialog__context" id="prompt-source"></span>
+    <p class="field__error prompt-error" id="prompt-error" role="alert" hidden></p>
+    <footer class="dialog__actions prompt-foot">
       <button type="button" class="button button--ghost button--danger-text" id="prompt-delete-template">删除此提示词</button>
       <button type="button" class="button button--ghost" data-close>取消</button>
       <button type="submit" class="button button--primary" id="prompt-save">保存</button>

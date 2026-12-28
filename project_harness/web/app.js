@@ -3375,13 +3375,30 @@ function renderDetail() {
 
 // ── 渲染：规划与关系 / 活动流（P1） ─────────────────────────
 
+/** 迭代（时间盒）列表按项目隔离：切项目、进出详情、打开管理对话框都走这里。
+ *  用 projectId 认领结果，慢请求回来时项目已经切走就丢弃，
+ *  免得把上一个项目的迭代写回 state（下拉里就会出现别的项目的迭代）。 */
+async function refreshIterations() {
+  const projectId = state.projectId;
+  const result = await call('list_iterations', projectId);
+  if (state.projectId !== projectId) return false;
+  state.iterations = result.ok ? result.iterations : [];
+  if (
+    state.iterationFilter &&
+    state.iterationFilter !== 'none' &&
+    !state.iterations.some((it) => it.id === state.iterationFilter)
+  ) {
+    state.iterationFilter = '';
+  }
+  renderIterationFilter();
+  return true;
+}
+
 async function refreshPlanning() {
   const item = currentItem();
   if (!item) return;
-  const result = await call('list_iterations', state.projectId);
-  state.iterations = result.ok ? result.iterations : [];
+  await refreshIterations();
   renderPlanning();
-  renderIterationFilter();
 }
 
 function renderPlanning() {
@@ -3487,8 +3504,7 @@ function renderActivities() {
 // ── 交互：迭代 / 规划 / 依赖关系（P1） ──────────────────────
 
 async function openIterationDialog() {
-  const result = await call('list_iterations', state.projectId);
-  state.iterations = result.ok ? result.iterations : [];
+  await refreshIterations();
   cancelIterationEdit();
   renderIterationRows();
   openDialog(el.iterationDialog);
@@ -3562,7 +3578,7 @@ async function deleteIteration(iterationId, name) {
   }
   toast('已删除时间盒');
   await openIterationDialog();
-  await refreshPlanning();
+  renderPlanning();
   await reloadAndRender();
 }
 
@@ -6805,6 +6821,8 @@ async function selectProject(projectId) {
   state.keyword = '';
   state.status = 'all';
   state.priority = 'all';
+  state.iterationFilter = ''; // 迭代 id 是项目内的，切项目后旧筛选必须作废
+  state.iterations = [];
   el.search.value = '';
   state.testSelectedId = null;
   state.testSelectedPlanId = null;
@@ -6834,6 +6852,8 @@ async function selectProject(projectId) {
   el.filesSearch.value = '';
   saveSetting('last_project', projectId);
   await reloadAndRender();
+  // 上面的 reloadAndRender 用的是刚清空的列表，这里补当前项目的迭代，迭代下拉才和项目对得上
+  await refreshIterations().catch(() => {});
   // 三个分区页签的角标要反映当前项目：不管停留在哪个分区，都把资料和测试的数量拉一遍
   // 只为了角标，失败不应挡住切项目，单独兜住异常
   await refreshFiles().catch(() => {});
@@ -7478,8 +7498,8 @@ function updatePromptPreviewChrome() {
   if (el.promptPreview) el.promptPreview.classList.toggle('is-unfilled', unfilled);
   if (el.promptPreviewLabel) {
     el.promptPreviewLabel.textContent = unfilled
-      ? '预览（原始文本，未套用工单变量）'
-      : '预览（针对当前工单）';
+      ? '原始文本，未套用工单变量'
+      : '已套用当前工单';
   }
 }
 

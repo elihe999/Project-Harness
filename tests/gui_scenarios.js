@@ -1991,6 +1991,45 @@ window.runScenarios = async function () {
     await until(() => state().itemLinks.outgoing.length === 0, '关系解除成功');
   });
 
+  // 回归：迭代（时间盒）是按项目配置的，切项目后不能把上一个项目的时间盒带过来
+  await scenario('迭代不跨项目：切项目后迭代筛选与状态里都不残留别的项目的时间盒', async () => {
+    const owner = state().project;
+    const ownerId = state().projectId;
+    expect(
+      state().iterations.some((it) => it.name === 'Sprint 1'),
+      `当前项目应有 Sprint 1：${JSON.stringify(state().iterations)}`,
+    );
+
+    await newProject('迭代隔离演示');
+    await until(() => state().project === '迭代隔离演示' && !state().loading, '新项目被选中');
+    // 以前 selectProject 不清 state.iterations，也不重新拉，切过来就带着上一个项目的时间盒
+    await until(
+      () => state().iterations.length === 0,
+      `新项目不该有别的项目的时间盒：${JSON.stringify(state().iterations)}`,
+    );
+    const fresh = Array.from($('#iteration-filter').options).map((o) => o.textContent);
+    expect(
+      !fresh.some((label) => label.includes('Sprint 1')),
+      `新项目的迭代筛选不该出现 Sprint 1：${fresh}`,
+    );
+
+    clickNode($(`#project-list .project[data-id="${ownerId}"]`), '回到原项目');
+    await until(() => state().project === owner, '切回原项目');
+    await until(() => state().iterations.some((it) => it.name === 'Sprint 1'), '原项目的 Sprint 1 还在');
+    const back = Array.from($('#iteration-filter').options).map((o) => o.textContent);
+    expect(back.some((label) => label.includes('Sprint 1')), `回到原项目后筛选里应有 Sprint 1：${back}`);
+
+    // 收拾现场：删掉临时项目，别影响后面按项目数量断言的场景
+    const temp = project('迭代隔离演示');
+    clickNode($(`#project-list .project[data-id="${temp[0]}"]`), '临时项目');
+    await until(() => state().project === '迭代隔离演示', '切到临时项目准备删除');
+    await until(() => !$('#delete-project').dataset.pending, '删除项目按钮可用');
+    click('#delete-project');
+    await until(() => dialogOpen('confirm-dialog'), '删除确认框打开');
+    click('#confirm-ok');
+    await until(() => !state().projects.some((entry) => entry[1] === '迭代隔离演示'), '临时项目已删除');
+  });
+
   await scenario('看板拖拽：卡片拖到别的列，状态跟着切换', async () => {
     // 上一个场景结束时停在工单区；这里确保在看板视图
     click('#section-tab-items');
