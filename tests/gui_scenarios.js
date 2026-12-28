@@ -2339,7 +2339,7 @@ window.runScenarios = async function () {
     await until(() => !state().refs.includes(ref), '演示单被删除');
   });
 
-  await scenario('vibe coding：对话框里可切换提示词模板并保存为工单默认', async () => {
+  await scenario('vibe coding：对话框里可临时切换提示词模板，不回写工单', async () => {
     await until(() => state().project, '当前项目就绪');
     const ref = await addItem('vibe 模板演示单', 'todo');
     await until(() => state().selectedRef === ref, '演示单被选中');
@@ -2363,27 +2363,21 @@ window.runScenarios = async function () {
     const defaultId = select.value;
     expect(defaultId, '默认应选中一个模板');
     expect($('#vibe-prompt').value.trim().length > 0, '提示词已预填');
+    expect(!$('#vibe-template-save'), '不该再有「设为该工单默认」按钮');
 
-    // 切到另一个模板：文本框内容跟着重填
+    // 切到另一个模板：文本框内容跟着重填，但工单上的选用保持不动（只影响本次启动）
     const other = Array.from(select.options).find((opt) => opt.value && opt.value !== defaultId);
     expect(other, '提示词池里应有可切换的另一个模板');
     const before = $('#vibe-prompt').value;
     select.value = other.value;
     select.dispatchEvent(new Event('change'));
     await until(() => $('#vibe-prompt').value !== before, '切换模板后提示词重填');
-
-    // 「设为该工单默认」：工单记下选用的模板
-    click('#vibe-template-save');
-    await until(
-      () => state().items.find((entry) => entry.ref === ref).prompt_template_id === other.value,
-      '工单记下选用的模板',
-    );
-    await until(
-      () => (state().toast || '').includes('设为该工单的默认提示词'),
-      '出现保存默认的提示',
+    expect(
+      state().items.find((entry) => entry.ref === ref).prompt_template_id === defaultId,
+      '切换模板不该回写工单选用的模板',
     );
 
-    // 关掉再打开：默认选中的就是刚保存的模板
+    // 关掉再打开：工单的生效模板没变，下拉仍默认带出原来的
     click('#vibe-form .dialog__actions [data-close]');
     await until(() => !dialogOpen('vibe-dialog'), 'vibe 对话框关闭');
     const rowAgain = rowOf();
@@ -2396,8 +2390,8 @@ window.runScenarios = async function () {
     await until(() => dialogOpen('vibe-dialog'), 'vibe 对话框再次打开');
     await until(() => $('#vibe-template') && $('#vibe-template').value, '模板下拉再次加载');
     expect(
-      $('#vibe-template').value === other.value,
-      `重新打开应默认选中刚保存的模板：${$('#vibe-template').value} != ${other.value}`,
+      $('#vibe-template').value === defaultId,
+      `重新打开应仍默认带出原模板：${$('#vibe-template').value} != ${defaultId}`,
     );
     click('#vibe-form .dialog__actions [data-close]');
     await until(() => !dialogOpen('vibe-dialog'), 'vibe 对话框关闭');
@@ -2407,6 +2401,105 @@ window.runScenarios = async function () {
     await until(() => dialogOpen('confirm-dialog'), '确认框打开');
     click('#confirm-ok');
     await until(() => !state().refs.includes(ref), '演示单被删除');
+  });
+
+  await scenario('vibe coding：右侧提示词选词器支持分类浏览、搜索、点选插入撤销与会话级导入', async () => {
+    const pname = `选词器演示-${Date.now()}`;
+    await newProject(pname);
+    await until(() => state().project === pname, '切到选词器演示项目');
+
+    const ref = await addItem('验证提示词选词器', 'todo');
+    await until(() => state().selectedRef === ref, '工单建好');
+    const rowOf = () =>
+      $$('#item-rows tr').find((tr) => {
+        const refNode = tr.querySelector('.item__ref');
+        return refNode && refNode.textContent === ref;
+      });
+    const vibeRow = rowOf();
+    expect(vibeRow, '列表里应出现演示单所在的行');
+    clickNode(vibeRow.querySelector('.item__more'), '行内「更多」按钮');
+    await until(() => state().menuOpen, '「更多」菜单打开');
+    clickNode(
+      $$('#menu button').find((b) => b.textContent.includes('vibe coding')),
+      '「自动 vibe coding」菜单项',
+    );
+    await until(() => dialogOpen('vibe-dialog'), 'vibe 对话框打开');
+    await until(() => state().vibeTerms.loaded && state().vibeTerms.categories.length === 11, '11 个一级分类加载完成');
+    expect(state().vibeTerms.total >= 400, `内置词汇应不少于 400，实际 ${state().vibeTerms.total}`);
+
+    // 切换一级分类「2」→ 二级分类「2.1」
+    clickNode($('#vibe-cat-list [data-cat-id="2"]'), '切到一级分类 2');
+    await until(() => state().vibeTerms.activeCat === '2', '当前一级分类切到 2');
+    clickNode($('#vibe-subcat-list [data-subcat-id="2.1"]'), '切到二级分类 2.1');
+    await until(() => state().vibeTerms.activeSubcat === '2.1', '当前二级分类切到 2.1');
+
+    // 点选两个词汇写入提示词，再撤销其中一个
+    const beforePrompt = $('#vibe-prompt').value;
+    clickNode($('#vibe-term-grid [data-term="optimistic UI"]'), '点选 optimistic UI');
+    await until(() => state().vibeTerms.selected.includes('optimistic UI'), 'optimistic UI 进入已选');
+    expect($('#vibe-prompt').value.includes('optimistic UI'), '提示词包含 optimistic UI');
+    expect(shown('#vibe-selected-bar'), '已选词汇栏显示');
+
+    clickNode($('#vibe-term-grid [data-term="skeleton screen"]'), '点选 skeleton screen');
+    await until(() => state().vibeTerms.selected.includes('skeleton screen'), 'skeleton screen 进入已选');
+    expect(
+      $('#vibe-prompt').value.includes('optimistic UI、skeleton screen'),
+      `相邻点选应以顿号分隔：${$('#vibe-prompt').value.slice(-40)}`,
+    );
+
+    clickNode($('#vibe-selected-chips [data-remove-term="optimistic UI"]'), '从已选栏移除 optimistic UI');
+    await until(() => !state().vibeTerms.selected.includes('optimistic UI'), 'optimistic UI 已移出');
+    expect(!$('#vibe-prompt').value.includes('optimistic UI'), '提示词中 optimistic UI 已干净移除');
+    expect($('#vibe-prompt').value.includes('skeleton screen'), '其余已选词保留');
+    expect(!$('#vibe-prompt').value.includes('、skeleton screen'), '移除首词后不留悬空顿号');
+
+    // 再次点击已选词条可撤销
+    clickNode($('#vibe-term-grid [data-term="skeleton screen"]'), '再次点选 skeleton screen 撤销');
+    await until(() => !state().vibeTerms.selected.includes('skeleton screen'), 'skeleton screen 已撤销');
+    expect(!$('#vibe-prompt').value.includes('skeleton screen'), '提示词中 skeleton screen 已移除');
+    expect(!shown('#vibe-selected-bar'), '全部撤销后已选栏隐藏');
+
+    // 跨分类中文搜索并点选
+    type('#vibe-term-search', '幂等');
+    await until(() => Boolean($('#vibe-term-grid [data-term="idempotency key"]')), '中文搜索命中 idempotency key');
+    clickNode($('#vibe-term-grid [data-term="idempotency key"]'), '点选 idempotency key');
+    await until(() => state().vibeTerms.selected.includes('idempotency key'), '搜索结果点选成功');
+    expect($('#vibe-prompt').value.includes('idempotency key'), '提示词插入 idempotency key');
+
+    // 一键清空已选
+    click('#vibe-selected-clear');
+    await until(() => state().vibeTerms.selected.length === 0, '已选词汇已清空');
+    expect(!shown('#vibe-selected-bar'), '清空后已选词汇栏隐藏');
+    expect(!$('#vibe-prompt').value.includes('idempotency key'), '清空后提示词不再残留已选词');
+    expect($('#vibe-prompt').value.length >= beforePrompt.trim().length, '原提示词主体保持完整');
+
+    // 会话级 Markdown 导入 + 恢复内置词库
+    click('#vibe-terms-import-open');
+    await until(() => dialogOpen('vibe-terms-import-dialog'), '导入词表弹窗打开');
+    type('#vibe-terms-import-text', '## 2.2 交互与状态\n- custom-vibe-term | 测试自定义词');
+    submit('vibe-terms-import-form');
+    await until(() => !dialogOpen('vibe-terms-import-dialog'), '导入弹窗关闭');
+    await until(() => state().vibeTerms.custom === true, '标记为已导入自定义词表');
+    type('#vibe-term-search', 'custom-vibe-term');
+    await until(() => Boolean($('#vibe-term-grid [data-term="custom-vibe-term"]')), '导入的新词可搜索到');
+
+    click('#vibe-terms-import-open');
+    await until(() => dialogOpen('vibe-terms-import-dialog'), '再次打开导入弹窗');
+    click('#vibe-terms-reset');
+    await until(() => !dialogOpen('vibe-terms-import-dialog'), '恢复内置并关闭弹窗');
+    await until(() => state().vibeTerms.custom === false, '恢复为内置词库');
+    expect(!$('#vibe-term-grid [data-term="custom-vibe-term"]'), '恢复内置后临时词不再出现');
+    expect(localStorage.length === 0, 'localStorage 应始终为空');
+    expect(document.cookie === '', 'cookie 应始终为空');
+
+    cancelDialog('vibe-dialog');
+    await until(() => !dialogOpen('vibe-dialog'), '关闭 vibe 对话框');
+
+    // 收尾：删掉临时项目
+    click('#delete-project');
+    await until(() => dialogOpen('confirm-dialog'), '确认删除演示项目');
+    click('#confirm-ok');
+    await until(() => !state().projects.some((entry) => entry[1] === pname), '选词器演示项目已删除');
   });
 
   await scenario('总览页：进行中工单按截止期排前面，项目进度在分割线下面', async () => {

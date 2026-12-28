@@ -283,6 +283,19 @@ _WORK_ITEM_CASES_INDEXES = (
     "CREATE INDEX IF NOT EXISTS idx_work_item_cases_case ON work_item_cases(case_id)",
 )
 
+# 工单 ↔ 参考资料的关联：文件本体登记在 project_files（项目级），这里只记关系；
+# 两端删除都级联清理（删资料登记记录只解除关联，不碰本机原文件）
+_WORK_ITEM_FILES_TABLE = """CREATE TABLE IF NOT EXISTS work_item_files (
+    item_id     TEXT NOT NULL REFERENCES work_items(id) ON DELETE CASCADE,
+    file_id     TEXT NOT NULL REFERENCES project_files(id) ON DELETE CASCADE,
+    created_at  TEXT NOT NULL,
+    PRIMARY KEY (item_id, file_id)
+)"""
+
+_WORK_ITEM_FILES_INDEXES = (
+    "CREATE INDEX IF NOT EXISTS idx_work_item_files_file ON work_item_files(file_id)",
+)
+
 # 工单上配置的一条验收命令：命令留空表示未配置；只在用户触发时执行
 _ITEM_VERIFICATIONS_TABLE = """CREATE TABLE IF NOT EXISTS item_verifications (
     item_id      TEXT PRIMARY KEY REFERENCES work_items(id) ON DELETE CASCADE,
@@ -501,6 +514,8 @@ _SCHEMA = "\n".join(
         *_PROJECT_FOLDERS_INDEXES,
         _WORK_ITEM_CASES_TABLE,
         *_WORK_ITEM_CASES_INDEXES,
+        _WORK_ITEM_FILES_TABLE,
+        *_WORK_ITEM_FILES_INDEXES,
         _ITEM_VERIFICATIONS_TABLE,
         _ITEM_RUNS_TABLE,
         *_ITEM_RUNS_INDEXES,
@@ -3318,6 +3333,50 @@ class Store:
             (case_id,),
         ).fetchall()
         return [self.get_work_item(row["item_id"]) for row in rows]
+
+    @_synchronized
+    def link_work_item_file(self, item_id: str, file_id: str) -> None:
+        """把一份项目资料挂到工单上作为参考文档；重复关联幂等。"""
+        if not file_id:
+            raise ValidationError("请选择要关联的参考文档", field="file_id")
+        item = self.get_work_item(item_id)
+        file = self.get_project_file(file_id)
+        if file.project_id != item.project_id:
+            raise ValidationError("不能关联到其他项目的资料", field="file_id")
+        self._conn.execute(
+            "INSERT OR IGNORE INTO work_item_files (item_id, file_id, created_at) VALUES (?, ?, ?)",
+            (item_id, file_id, _now()),
+        )
+
+    @_synchronized
+    def unlink_work_item_file(self, item_id: str, file_id: str) -> None:
+        """解除一条工单 ↔ 参考文档关联；只解除关系，不动资料登记与本机文件。"""
+        self._conn.execute(
+            "DELETE FROM work_item_files WHERE item_id = ? AND file_id = ?",
+            (item_id, file_id),
+        )
+
+    @_synchronized
+    def list_work_item_files(self, item_id: str) -> List[ProjectFile]:
+        """列出工单关联的参考文档（资料本体在项目级），按虚拟路径排序。"""
+        rows = self._conn.execute(
+            "SELECT f.* FROM work_item_files l JOIN project_files f ON f.id = l.file_id "
+            "WHERE l.item_id = ? ORDER BY f.vpath",
+            (item_id,),
+        ).fetchall()
+        return [_file_from(row) for row in rows]
+
+    @_synchronized
+    def find_project_file_by_path(self, project_id: str, path) -> Optional[ProjectFile]:
+        """按本机路径找已登记的资料（大小写不敏感）；没登记过返回 None。"""
+        cleaned = os.path.normcase(os.path.normpath(str(path)))
+        rows = self._conn.execute(
+            "SELECT * FROM project_files WHERE project_id = ?", (project_id,)
+        ).fetchall()
+        for row in rows:
+            if os.path.normcase(os.path.normpath(row["path"])) == cleaned:
+                return _file_from(row)
+        return None
 
     @_synchronized
     def latest_case_run(self, case_id: str) -> Optional[TestRun]:

@@ -1,0 +1,761 @@
+{
+  "version": 1,
+  "categories": [
+    {
+      "id": "1",
+      "name": "产品与用户认知",
+      "group": "domain",
+      "summary": "为什么做、为谁做、如何判断有效，以及用户行为背后的心理规律",
+      "children": [
+        {
+          "id": "1.1",
+          "name": "产品与增长",
+          "terms": [
+            { "term": "activation", "zh": "用户激活" },
+            { "term": "retention", "zh": "用户留存" },
+            { "term": "funnel", "zh": "转化漏斗" },
+            { "term": "North Star Metric", "zh": "北极星指标" },
+            { "term": "A/B test", "zh": "A/B 对照实验" },
+            { "term": "cohort retention", "zh": "同期群留存" },
+            { "term": "guardrail metric", "zh": "护栏指标" },
+            { "term": "session replay", "zh": "会话回放" },
+            { "term": "aha moment", "zh": "价值顿悟时刻" },
+            { "term": "time to value", "zh": "首次见效时间" },
+            { "term": "onboarding flow", "zh": "新手引导流程" },
+            { "term": "churn rate", "zh": "流失率" },
+            { "term": "conversion rate", "zh": "转化率" },
+            { "term": "feature adoption", "zh": "功能采纳率" },
+            { "term": "progressive rollout", "zh": "渐进式放量" },
+            { "term": "kill switch", "zh": "紧急熔断开关" }
+          ]
+        },
+        {
+          "id": "1.2",
+          "name": "交互心理",
+          "terms": [
+            { "term": "Nielsen 十大启发式", "zh": "尼尔森十条可用性原则" },
+            { "term": "Gestalt principles", "zh": "格式塔视觉分组原则" },
+            { "term": "cognitive load", "zh": "认知负荷" },
+            { "term": "Fitts's law", "zh": "菲茨定律（目标大小与距离）" },
+            { "term": "Hick's law", "zh": "希克定律（选项越多决策越慢）" },
+            { "term": "Miller's law", "zh": "米勒定律（工作记忆 7±2 项）" },
+            { "term": "Jakob's law", "zh": "雅各布定律（遵循用户既有心智）" },
+            { "term": "Zeigarnik effect", "zh": "蔡格尼克效应（未完成更难忘）" },
+            { "term": "peak-end rule", "zh": "峰终定律" },
+            { "term": "affordance", "zh": "可供性（看一眼就知道怎么用）" },
+            { "term": "mental model", "zh": "用户心智模型" },
+            { "term": "loss aversion", "zh": "损失厌恶" },
+            { "term": "progressive commitment", "zh": "渐进式投入" },
+            { "term": "choice overload", "zh": "选择过载" },
+            { "term": "change blindness", "zh": "变化盲视" },
+            { "term": "feedback loop", "zh": "即时反馈闭环" }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "2",
+      "name": "交互与体验设计",
+      "group": "domain",
+      "summary": "用户如何感知速度、操作是否可靠、内容能否找到、触屏与媒体如何交互",
+      "children": [
+        {
+          "id": "2.1",
+          "name": "感知体验",
+          "terms": [
+            { "term": "perceived latency", "zh": "感知延迟" },
+            { "term": "optimistic UI", "zh": "乐观更新界面" },
+            { "term": "skeleton screen", "zh": "骨架屏" },
+            { "term": "stale-while-revalidate", "zh": "先旧后新后台刷新" },
+            { "term": "Doherty threshold", "zh": "多尔蒂阈值（400ms 内反馈）" },
+            { "term": "progressive hydration", "zh": "渐进式水合" },
+            { "term": "prefetch on hover", "zh": "悬停预取" },
+            { "term": "predictive prefetch", "zh": "预测性预加载" },
+            { "term": "progressive image", "zh": "渐进式图片加载" },
+            { "term": "blur-up placeholder", "zh": "低清模糊占位图" },
+            { "term": "content-visibility", "zh": "屏外内容跳过渲染" },
+            { "term": "layout stability", "zh": "布局稳定性" },
+            { "term": "instant feedback", "zh": "即时视觉反馈" },
+            { "term": "background sync", "zh": "后台静默同步" },
+            { "term": "streaming response", "zh": "流式渐进输出" },
+            { "term": "zero-jank scrolling", "zh": "零卡顿滚动" }
+          ]
+        },
+        {
+          "id": "2.2",
+          "name": "交互与状态",
+          "terms": [
+            { "term": "loading state", "zh": "加载中状态" },
+            { "term": "empty state", "zh": "空状态引导" },
+            { "term": "error state", "zh": "错误态与恢复入口" },
+            { "term": "undo over confirm", "zh": "可撤销优先于二次确认" },
+            { "term": "poka-yoke", "zh": "防呆设计" },
+            { "term": "graceful degradation", "zh": "优雅降级" },
+            { "term": "race condition", "zh": "竞态条件" },
+            { "term": "double-submit prevention", "zh": "防重复提交" },
+            { "term": "idempotent action", "zh": "幂等交互操作" },
+            { "term": "inline validation", "zh": "行内即时校验" },
+            { "term": "dirty state guard", "zh": "未保存离开提醒" },
+            { "term": "autosave draft", "zh": "草稿自动保存" },
+            { "term": "bulk selection", "zh": "批量选择操作" },
+            { "term": "retry with backoff", "zh": "失败退避重试" },
+            { "term": "partial failure", "zh": "批量操作部分失败处理" },
+            { "term": "stale request cancellation", "zh": "过期请求自动取消" }
+          ]
+        },
+        {
+          "id": "2.3",
+          "name": "信息架构",
+          "terms": [
+            { "term": "information scent", "zh": "信息线索清晰度" },
+            { "term": "progressive disclosure", "zh": "渐进式披露" },
+            { "term": "recognition over recall", "zh": "识别优于回忆" },
+            { "term": "faceted navigation", "zh": "分面多维筛选" },
+            { "term": "breadcrumb", "zh": "面包屑路径导航" },
+            { "term": "URL state", "zh": "URL 状态持久化" },
+            { "term": "deep-linkable filter", "zh": "可分享筛选链接" },
+            { "term": "saved view", "zh": "保存的筛选视图" },
+            { "term": "hierarchical grouping", "zh": "层级分组" },
+            { "term": "flat navigation", "zh": "扁平导航结构" },
+            { "term": "contextual action", "zh": "上下文就近操作" },
+            { "term": "scannable hierarchy", "zh": "可扫视视觉层级" },
+            { "term": "zero-result recovery", "zh": "无搜索结果恢复引导" },
+            { "term": "recent items", "zh": "最近访问记录" },
+            { "term": "pinned favorites", "zh": "置顶收藏项" },
+            { "term": "master-detail layout", "zh": "主从列表详情布局" }
+          ]
+        },
+        {
+          "id": "2.4",
+          "name": "手势与媒体",
+          "terms": [
+            { "term": "tap", "zh": "轻触点击" },
+            { "term": "long-press", "zh": "长按触发" },
+            { "term": "pinch", "zh": "双指缩放" },
+            { "term": "pointer events", "zh": "统一指针事件" },
+            { "term": "touch-action", "zh": "触控滚动行为声明" },
+            { "term": "overscroll-behavior", "zh": "滚动链式穿透控制" },
+            { "term": "Lottie", "zh": "Lottie 矢量动效" },
+            { "term": "Rive", "zh": "Rive 交互动效" },
+            { "term": "WebGPU", "zh": "WebGPU 图形计算" },
+            { "term": "WebVTT", "zh": "WebVTT 字幕轨" },
+            { "term": "swipe-to-action", "zh": "滑动快捷操作" },
+            { "term": "drag-and-drop", "zh": "拖拽排序与投放" },
+            { "term": "pull-to-refresh", "zh": "下拉刷新" },
+            { "term": "haptic feedback", "zh": "触觉震动反馈" },
+            { "term": "lazy media loading", "zh": "媒体按需懒加载" },
+            { "term": "responsive srcset", "zh": "多分辨率适配图源" }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "3",
+      "name": "视觉、动效与组件",
+      "group": "domain",
+      "summary": "界面长什么样、控件叫什么、动起来是什么手感",
+      "children": [
+        {
+          "id": "3.1",
+          "name": "动效",
+          "terms": [
+            { "term": "ease-out", "zh": "先快后慢减速缓动" },
+            { "term": "stagger", "zh": "交错依次入场" },
+            { "term": "spring animation", "zh": "弹簧物理动效" },
+            { "term": "interruptible animation", "zh": "可随时打断的动效" },
+            { "term": "shared element transition", "zh": "共享元素过渡" },
+            { "term": "FLIP", "zh": "FLIP 布局变化动画技术" },
+            { "term": "reduced motion", "zh": "减弱动态效果偏好" },
+            { "term": "micro-interaction", "zh": "微交互反馈" },
+            { "term": "choreography", "zh": "动效编排节奏" },
+            { "term": "enter/exit transition", "zh": "进出场过渡" },
+            { "term": "GPU-composited only", "zh": "仅动画合成层属性" },
+            { "term": "layout thrashing", "zh": "避免强制同步布局抖动" },
+            { "term": "origin-aware transform", "zh": "从触发源展开的变换" },
+            { "term": "momentum scrolling", "zh": "惯性滚动衰减" },
+            { "term": "shimmer effect", "zh": "微光扫过加载效果" },
+            { "term": "motion token", "zh": "时长与缓动动效令牌" }
+          ]
+        },
+        {
+          "id": "3.2",
+          "name": "组件名词",
+          "terms": [
+            { "term": "Modal", "zh": "模态对话框" },
+            { "term": "Drawer", "zh": "侧边抽屉" },
+            { "term": "Bottom Sheet", "zh": "底部半屏面板" },
+            { "term": "Combobox", "zh": "可输入筛选下拉框" },
+            { "term": "Tag Input", "zh": "多标签输入框" },
+            { "term": "Data Grid", "zh": "高性能数据表格" },
+            { "term": "Command Palette", "zh": "快捷命令面板" },
+            { "term": "Virtual List", "zh": "虚拟滚动长列表" },
+            { "term": "Popover", "zh": "轻量气泡浮层" },
+            { "term": "Tooltip", "zh": "悬停文字提示" },
+            { "term": "Accordion", "zh": "折叠手风琴" },
+            { "term": "Segmented Control", "zh": "分段切换器" },
+            { "term": "Stepper", "zh": "分步向导条" },
+            { "term": "Split Pane", "zh": "可拖拽分栏面板" },
+            { "term": "Toast", "zh": "轻量非阻塞提示条" },
+            { "term": "Inline Banner", "zh": "页内状态横幅" }
+          ]
+        },
+        {
+          "id": "3.3",
+          "name": "视觉与设计系统",
+          "terms": [
+            { "term": "design token", "zh": "设计令牌" },
+            { "term": "semantic token", "zh": "语义化令牌" },
+            { "term": "type scale", "zh": "字阶体系" },
+            { "term": "tabular numerals", "zh": "等宽数字对齐" },
+            { "term": "concentric radius", "zh": "同心嵌套圆角" },
+            { "term": "optical alignment", "zh": "视觉光学对齐" },
+            { "term": "oklch", "zh": "OKLCH 感知均匀色彩空间" },
+            { "term": "contrast ratio", "zh": "WCAG 对比度门槛" },
+            { "term": "surface elevation", "zh": "层级与表面亮度" },
+            { "term": "hairline border", "zh": "极细分隔边框" },
+            { "term": "8pt spacing grid", "zh": "倍数间距栅格" },
+            { "term": "visual density", "zh": "界面信息密度" },
+            { "term": "monospace glyph", "zh": "等宽代码字体" },
+            { "term": "icon stroke weight", "zh": "统一图标描边粗细" },
+            { "term": "dark mode parity", "zh": "深浅双主题一致打磨" },
+            { "term": "high-DPI crispness", "zh": "高分屏像素清晰度" }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "4",
+      "name": "无障碍与国际化",
+      "group": "domain",
+      "summary": "辅助技术能否使用、多语言多地区是否适配",
+      "children": [
+        {
+          "id": "4.1",
+          "name": "无障碍（A11y）",
+          "terms": [
+            { "term": "ARIA APG patterns", "zh": "WAI-ARIA 标准组件模式" },
+            { "term": "focus trap", "zh": "弹窗焦点陷阱" },
+            { "term": "focus restoration", "zh": "关闭后焦点归位" },
+            { "term": "roving tabindex", "zh": "方向键漫游焦点" },
+            { "term": "aria-live", "zh": "动态区域读屏播报" },
+            { "term": "WCAG 2.2 AA", "zh": "WCAG 2.2 AA 合规标准" },
+            { "term": "accessible name", "zh": "无障碍可读名称" },
+            { "term": "keyboard navigation", "zh": "纯键盘完整可达" },
+            { "term": "skip link", "zh": "跳至主内容链接" },
+            { "term": "visible focus ring", "zh": "清晰焦点轮廓环" },
+            { "term": "color-independent cue", "zh": "不只靠颜色传达状态" },
+            { "term": "screen reader announcement", "zh": "读屏器状态通知" },
+            { "term": "landmark region", "zh": "页面语义地标区" },
+            { "term": "hit target size", "zh": "最小可点击热区" },
+            { "term": "high contrast mode", "zh": "高对比度模式适配" },
+            { "term": "semantic heading order", "zh": "正确标题层级顺序" }
+          ]
+        },
+        {
+          "id": "4.2",
+          "name": "国际化与合规",
+          "terms": [
+            { "term": "ICU MessageFormat", "zh": "ICU 国际化消息模板" },
+            { "term": "plural rules", "zh": "多语种复数规则" },
+            { "term": "RTL mirroring", "zh": "从右到左镜像布局" },
+            { "term": "pseudolocalization", "zh": "伪本地化长度测试" },
+            { "term": "GDPR", "zh": "欧盟通用数据保护条例" },
+            { "term": "cookie consent", "zh": "Cookie 授权同意管理" },
+            { "term": "text expansion", "zh": "译文变长预留空间" },
+            { "term": "locale-aware formatting", "zh": "按地区格式化日期货币" },
+            { "term": "timezone conversion", "zh": "时区换算与展示" },
+            { "term": "UTF-8 grapheme cluster", "zh": "按字形簇安全截断" },
+            { "term": "Bidirectional isolation", "zh": "双向文本隔离防错乱" },
+            { "term": "no concatenated strings", "zh": "禁止硬拼语序字符串" },
+            { "term": "CJK line breaking", "zh": "中英混排换行规则" },
+            { "term": "translation key hygiene", "zh": "文案键名语义规范" },
+            { "term": "regional compliance", "zh": "地区合规与免责声明" },
+            { "term": "fallback locale", "zh": "缺省语言回退策略" }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "5",
+      "name": "前端工程与性能",
+      "group": "domain",
+      "summary": "性能是否可度量、用哪些浏览器原生能力、不同平台生命周期如何处理",
+      "children": [
+        {
+          "id": "5.1",
+          "name": "性能指标与预算",
+          "terms": [
+            { "term": "LCP", "zh": "最大内容绘制时间" },
+            { "term": "INP", "zh": "交互到下次绘制延迟" },
+            { "term": "CLS", "zh": "累积布局偏移" },
+            { "term": "TTFB", "zh": "首字节响应时间" },
+            { "term": "p75", "zh": "第 75 百分位真实体感" },
+            { "term": "Long Tasks", "zh": "超过 50ms 的主线程长任务" },
+            { "term": "main thread blocking", "zh": "主线程阻塞时间" },
+            { "term": "performance budget", "zh": "性能体积与耗时预算" },
+            { "term": "FCP", "zh": "首次内容绘制" },
+            { "term": "TBT", "zh": "总阻塞时间" },
+            { "term": "bundle splitting", "zh": "按需分包拆解" },
+            { "term": "tree shaking", "zh": "无用代码摇树剔除" },
+            { "term": "Web Worker offload", "zh": "耗时计算移入 Worker" },
+            { "term": "frame rate 60fps", "zh": "稳定 60fps 渲染帧率" },
+            { "term": "memory leak check", "zh": "内存泄漏排查" },
+            { "term": "resource hints", "zh": "preload/preconnect 资源提示" }
+          ]
+        },
+        {
+          "id": "5.2",
+          "name": "前端工程与 CSS 原语",
+          "terms": [
+            { "term": "container query", "zh": "CSS 容器查询" },
+            { "term": ":has()", "zh": "父元素状态匹配选择器" },
+            { "term": "@layer", "zh": "CSS 级联优先级分层" },
+            { "term": "logical properties", "zh": "逻辑方向布局属性" },
+            { "term": "popover API", "zh": "浏览器原生顶层浮层" },
+            { "term": "View Transition", "zh": "原生视图过渡 API" },
+            { "term": "AbortController", "zh": "可取消异步请求控制器" },
+            { "term": "IntersectionObserver", "zh": "元素可见性交叉观察器" },
+            { "term": "ResizeObserver", "zh": "容器尺寸变化监听" },
+            { "term": "native <dialog>", "zh": "原生模态对话框元素" },
+            { "term": "CSS subgrid", "zh": "嵌套子网格对齐" },
+            { "term": "scroll-snap", "zh": "原生滚动吸附定位" },
+            { "term": "strict CSP", "zh": "严格内容安全策略" },
+            { "term": "zero-dependency vanilla", "zh": "零框架原生轻实现" },
+            { "term": "event delegation", "zh": "事件委托绑定" },
+            { "term": "DOM batch update", "zh": "DOM 批量片段更新" }
+          ]
+        },
+        {
+          "id": "5.3",
+          "name": "移动端、跨端与桌面端",
+          "terms": [
+            { "term": "app lifecycle", "zh": "应用前后台生命周期" },
+            { "term": "state restoration", "zh": "进程回收后状态恢复" },
+            { "term": "deep link", "zh": "深链直达指定页面" },
+            { "term": "runtime permission", "zh": "运行时按需申请权限" },
+            { "term": "background task", "zh": "后台受限任务调度" },
+            { "term": "offline-first", "zh": "离线优先可用架构" },
+            { "term": "safe area inset", "zh": "刘海屏安全区适配" },
+            { "term": "soft keyboard avoidance", "zh": "软键盘弹起不遮挡输入" },
+            { "term": "native menu bar", "zh": "桌面原生菜单与快捷键" },
+            { "term": "multi-window sync", "zh": "多窗口状态同步" },
+            { "term": "system tray", "zh": "系统托盘常驻" },
+            { "term": "IPC bridge contract", "zh": "桌面端桥接通信契约" },
+            { "term": "network reachability", "zh": "弱网与断网感知" },
+            { "term": "DPI scaling", "zh": "高分屏缩放适配" },
+            { "term": "wake lock", "zh": "屏幕常亮保护" },
+            { "term": "single-instance lock", "zh": "单实例启动锁" }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "6",
+      "name": "数据、状态与同步",
+      "group": "domain",
+      "summary": "前端状态放哪、数据怎么存取、多端如何保持一致",
+      "children": [
+        {
+          "id": "6.1",
+          "name": "数据流与状态管理",
+          "terms": [
+            { "term": "single source of truth", "zh": "单一数据源" },
+            { "term": "derived state", "zh": "派生状态避免冗余副本" },
+            { "term": "selector", "zh": "记忆化状态选择器" },
+            { "term": "state normalization", "zh": "按 ID 扁平化范式存储" },
+            { "term": "query cache", "zh": "服务端请求缓存层" },
+            { "term": "hydration mismatch", "zh": "服务端客户端水合不一致" },
+            { "term": "Suspense", "zh": "异步加载边界声明" },
+            { "term": "unidirectional data flow", "zh": "单向数据流" },
+            { "term": "immutable update", "zh": "不可变状态更新" },
+            { "term": "state machine UI", "zh": "有限状态机管理界面态" },
+            { "term": "cache invalidation", "zh": "精准缓存失效策略" },
+            { "term": "request deduplication", "zh": "并发相同请求去重" },
+            { "term": "serial request queue", "zh": "请求串行队列防乱序" },
+            { "term": "form state isolation", "zh": "表单草稿与全局状态隔离" },
+            { "term": "URL as state source", "zh": "以 URL 作为筛选真源" },
+            { "term": "error boundary", "zh": "局部错误隔离边界" }
+          ]
+        },
+        {
+          "id": "6.2",
+          "name": "存储、缓存与检索",
+          "terms": [
+            { "term": "covering index", "zh": "覆盖索引免回表" },
+            { "term": "N+1 query problem", "zh": "消除 N+1 查询放大" },
+            { "term": "EXPLAIN ANALYZE", "zh": "执行计划实测分析" },
+            { "term": "cache-aside", "zh": "旁路缓存模式" },
+            { "term": "cache stampede", "zh": "缓存击穿与雪崩防护" },
+            { "term": "TTL jitter", "zh": "过期时间随机抖动" },
+            { "term": "inverted index", "zh": "全文检索倒排索引" },
+            { "term": "composite index order", "zh": "联合索引最左前缀顺序" },
+            { "term": "keyset pagination", "zh": "键集深分页优化" },
+            { "term": "WAL mode", "zh": "SQLite WAL 读写并发模式" },
+            { "term": "read-through cache", "zh": "读写穿透缓存" },
+            { "term": "write-behind queue", "zh": "异步削峰写回队列" },
+            { "term": "cold vs hot data", "zh": "冷热数据分层归档" },
+            { "term": "soft delete filter", "zh": "软删除统一过滤约束" },
+            { "term": "full-text tokenization", "zh": "中英文分词检索" },
+            { "term": "connection pool sizing", "zh": "数据库连接池配额" }
+          ]
+        },
+        {
+          "id": "6.3",
+          "name": "实时通信与多人协作",
+          "terms": [
+            { "term": "WebSocket connection lifecycle", "zh": "长连接建连心跳与重连" },
+            { "term": "presence", "zh": "在线成员状态感知" },
+            { "term": "read receipt", "zh": "消息已读回执" },
+            { "term": "CRDT", "zh": "无冲突复制数据类型" },
+            { "term": "Operational Transformation", "zh": "OT 协同编辑变换" },
+            { "term": "conflict-free sync", "zh": "无冲突多端同步" },
+            { "term": "SSE streaming", "zh": "服务端单向事件推送" },
+            { "term": "exponential reconnect", "zh": "指数退避断线重连" },
+            { "term": "heartbeat ping/pong", "zh": "长连接保活探活" },
+            { "term": "sequence gap recovery", "zh": "消息序号断层补拉" },
+            { "term": "optimistic lock retry", "zh": "版本冲突乐观重试" },
+            { "term": "multi-tab leader", "zh": "多标签页主控选举" },
+            { "term": "broadcast channel", "zh": "同源多页签实时广播" },
+            { "term": "cursor awareness", "zh": "协作者光标位置同步" },
+            { "term": "offline mutation queue", "zh": "离线写操作待发队列" },
+            { "term": "last-write-wins", "zh": "按时间戳最终写入胜出" }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "7",
+      "name": "后端、API 与分布式系统",
+      "group": "domain",
+      "summary": "接口契约、数据正确性、异常情况下系统是否仍能工作",
+      "children": [
+        {
+          "id": "7.1",
+          "name": "后端 API",
+          "terms": [
+            { "term": "idempotency key", "zh": "幂等键防重复扣款建单" },
+            { "term": "cursor pagination", "zh": "游标分页防漏重" },
+            { "term": "rate limiting", "zh": "接口限流保护" },
+            { "term": "webhook", "zh": "事件回调通知" },
+            { "term": "OpenAPI", "zh": "OpenAPI 接口契约规范" },
+            { "term": "ETag", "zh": "条件请求与协商缓存" },
+            { "term": "RFC 9457 problem details", "zh": "结构化错误响应体" },
+            { "term": "versioned endpoint", "zh": "向后兼容的接口版本" },
+            { "term": "request validation", "zh": "入口参数强校验" },
+            { "term": "timeout budget", "zh": "端到端超时预算" },
+            { "term": "HMAC webhook signature", "zh": "回调签名防伪造" },
+            { "term": "batch endpoint", "zh": "批量接口减少往返" },
+            { "term": "field filtering", "zh": "按需返回字段瘦身" },
+            { "term": "async job handle", "zh": "长耗时任务异步轮询" },
+            { "term": "HTTP status semantics", "zh": "严格区分状态码语义" },
+            { "term": "backward compatibility", "zh": "接口演进不破坏旧端" }
+          ]
+        },
+        {
+          "id": "7.2",
+          "name": "数据与一致性",
+          "terms": [
+            { "term": "ACID", "zh": "事务原子一致隔离持久" },
+            { "term": "MVCC", "zh": "多版本并发控制" },
+            { "term": "OCC", "zh": "乐观并发控制" },
+            { "term": "linearizability", "zh": "强一致性线性一致" },
+            { "term": "eventual consistency", "zh": "最终一致性" },
+            { "term": "saga", "zh": "长事务补偿编排" },
+            { "term": "outbox", "zh": "事务发件箱可靠投递" },
+            { "term": "pessimistic locking", "zh": "悲观锁防超卖冲突" },
+            { "term": "unique constraint", "zh": "数据库唯一约束兜底" },
+            { "term": "foreign key cascade", "zh": "外键级联与置空策略" },
+            { "term": "read-after-write", "zh": "写后立即可读一致性" },
+            { "term": "snapshot isolation", "zh": "快照隔离级别" },
+            { "term": "deadlock avoidance", "zh": "固定加锁顺序防死锁" },
+            { "term": "compensating transaction", "zh": "失败逆向补偿动作" },
+            { "term": "two-phase commit", "zh": "两阶段提交协议" },
+            { "term": "quorum consensus", "zh": "多数派共识写入" }
+          ]
+        },
+        {
+          "id": "7.3",
+          "name": "并发与可靠性",
+          "terms": [
+            { "term": "backpressure", "zh": "背压流控防打垮下游" },
+            { "term": "circuit breaker", "zh": "熔断器快速失败" },
+            { "term": "bulkhead isolation", "zh": "舱壁隔离防级联故障" },
+            { "term": "dead-letter queue", "zh": "死信队列兜底排查" },
+            { "term": "retry with jitter", "zh": "带随机抖动的退避重试" },
+            { "term": "graceful shutdown", "zh": "优雅停机排空在途请求" },
+            { "term": "bounded concurrency", "zh": "有界并发池限流" },
+            { "term": "at-least-once delivery", "zh": "至少一次投递语义" },
+            { "term": "exactly-once semantics", "zh": "端到端精确一次生效" },
+            { "term": "distributed lock", "zh": "分布式互斥锁与租约" },
+            { "term": "leader election", "zh": "主节点选主防脑裂" },
+            { "term": "load shedding", "zh": "过载主动丢弃低优请求" },
+            { "term": "timeout propagation", "zh": "调用链超时逐层透传" },
+            { "term": "poison pill isolation", "zh": "毒丸消息隔离防卡死" },
+            { "term": "chaos fault injection", "zh": "混沌故障注入演练" },
+            { "term": "health check probe", "zh": "存活与就绪探针分离" }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "8",
+      "name": "架构、领域与交付",
+      "group": "domain",
+      "summary": "系统边界如何划分、业务规则写在哪、代码如何安全上线",
+      "children": [
+        {
+          "id": "8.1",
+          "name": "架构与运维",
+          "terms": [
+            { "term": "event sourcing", "zh": "事件溯源" },
+            { "term": "CQRS", "zh": "命令查询职责分离" },
+            { "term": "DDD", "zh": "领域驱动设计" },
+            { "term": "bounded context", "zh": "限界上下文边界" },
+            { "term": "feature flag", "zh": "功能灰度开关" },
+            { "term": "canary", "zh": "金丝雀小流量发布" },
+            { "term": "blue-green", "zh": "蓝绿双环境切换" },
+            { "term": "expand-contract migration", "zh": "先扩后缩零停机迁移" },
+            { "term": "hexagonal architecture", "zh": "六边形端口适配器架构" },
+            { "term": "anti-corruption layer", "zh": "防腐层隔离外部模型" },
+            { "term": "modular monolith", "zh": "模块化单体架构" },
+            { "term": "strangler fig", "zh": "绞杀者渐进替换旧系统" },
+            { "term": "dependency inversion", "zh": "依赖倒置解耦核心逻辑" },
+            { "term": "twelve-factor config", "zh": "配置与代码严格分离" },
+            { "term": "zero-downtime deploy", "zh": "零停机滚动升级" },
+            { "term": "disaster recovery RTO/RPO", "zh": "容灾恢复时间与数据点目标" }
+          ]
+        },
+        {
+          "id": "8.2",
+          "name": "领域建模与业务规则",
+          "terms": [
+            { "term": "aggregate root", "zh": "聚合根一致性边界" },
+            { "term": "entity", "zh": "有唯一标识的领域实体" },
+            { "term": "value object", "zh": "不可变值对象" },
+            { "term": "domain invariant", "zh": "领域不变量强约束" },
+            { "term": "transition guard", "zh": "状态流转前置守卫" },
+            { "term": "state machine", "zh": "显式业务状态机" },
+            { "term": "ubiquitous language", "zh": "代码与业务统一语言" },
+            { "term": "domain event", "zh": "领域事件解耦联动" },
+            { "term": "policy rule", "zh": "可组合业务策略规则" },
+            { "term": "specification pattern", "zh": "规约模式复用查询条件" },
+            { "term": "audit trail", "zh": "不可篡改业务变更流水" },
+            { "term": "optimistic version check", "zh": "版本号防并发覆写" },
+            { "term": "idempotent command", "zh": "幂等业务命令处理" },
+            { "term": "explicit error kind", "zh": "可预期业务错误分类返回" },
+            { "term": "rule table over if-else", "zh": "数据驱动替代硬编码分支" },
+            { "term": "snapshot vs history", "zh": "当前快照与历史记录分离" }
+          ]
+        },
+        {
+          "id": "8.3",
+          "name": "交付、CI/CD 与软件供应链",
+          "terms": [
+            { "term": "reproducible build", "zh": "可复现确定性构建" },
+            { "term": "immutable artifact", "zh": "不可变构建产物晋级" },
+            { "term": "SBOM", "zh": "软件物料清单" },
+            { "term": "SLSA", "zh": "软件供应链完整性等级" },
+            { "term": "dependency lockfile", "zh": "依赖版本锁定文件" },
+            { "term": "merge queue", "zh": "合并队列防主干破坏" },
+            { "term": "rollback runbook", "zh": "可演练回滚预案手册" },
+            { "term": "schema backward compat", "zh": "库表变更向前向后兼容" },
+            { "term": "pre-commit hook", "zh": "提交前自动门禁检查" },
+            { "term": "artifact signing", "zh": "发布包数字签名校验" },
+            { "term": "pinned toolchain", "zh": "固定构建工具链版本" },
+            { "term": "environment parity", "zh": "开发测试生产环境一致" },
+            { "term": "smoke test suite", "zh": "上线后核心冒烟验证" },
+            { "term": "release changelog", "zh": "自动生成变更日志" },
+            { "term": "secret scanning", "zh": "密钥泄露自动扫描" },
+            { "term": "dependency vulnerability scan", "zh": "第三方依赖漏洞扫描" }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "9",
+      "name": "质量、测试与可观测性",
+      "group": "guardrail",
+      "summary": "怎么证明代码是对的、可维护的，出问题怎么查",
+      "children": [
+        {
+          "id": "9.1",
+          "name": "代码质量与重构",
+          "terms": [
+            { "term": "high cohesion", "zh": "模块内高内聚" },
+            { "term": "low coupling", "zh": "模块间低耦合" },
+            { "term": "SOLID", "zh": "SOLID 面向对象设计原则" },
+            { "term": "DRY", "zh": "消除重复逻辑抽象" },
+            { "term": "YAGNI", "zh": "不写当前不需要的预设代码" },
+            { "term": "guard clause", "zh": "卫语句提前返回降嵌套" },
+            { "term": "cyclomatic complexity", "zh": "控制圈复杂度" },
+            { "term": "pure function", "zh": "无副作用纯函数" },
+            { "term": "composition over inheritance", "zh": "组合优于继承" },
+            { "term": "fail fast", "zh": "非法状态尽早显式失败" },
+            { "term": "explicit boundary", "zh": "清晰模块边界与契约" },
+            { "term": "characterization test", "zh": "重构前先补特征保护测试" },
+            { "term": "strangler refactor", "zh": "小步可验证渐进重构" },
+            { "term": "readability first", "zh": "可读性优先于炫技" },
+            { "term": "static type safety", "zh": "静态类型与空值约束" },
+            { "term": "dead code removal", "zh": "及时清理无用死代码" }
+          ]
+        },
+        {
+          "id": "9.2",
+          "name": "测试与质量门禁",
+          "terms": [
+            { "term": "property-based test", "zh": "基于性质的不变量测试" },
+            { "term": "mutation testing", "zh": "变异测试检验用例效力" },
+            { "term": "visual regression", "zh": "界面截图像素回归对比" },
+            { "term": "axe", "zh": "axe 自动化无障碍审计" },
+            { "term": "Lighthouse CI", "zh": "Lighthouse 性能质量门禁" },
+            { "term": "flaky test", "zh": "消除不稳定偶发失败用例" },
+            { "term": "quality gate", "zh": "合并与发布质量门禁" },
+            { "term": "contract test", "zh": "服务间契约测试" },
+            { "term": "test pyramid", "zh": "单元集成端到端测试金字塔" },
+            { "term": "deterministic clock", "zh": "可控假时钟消除时间抖动" },
+            { "term": "hermetic test", "zh": "隔离外部网络的封闭测试" },
+            { "term": "boundary value analysis", "zh": "边界值与极端输入覆盖" },
+            { "term": "regression test", "zh": "缺陷必补防复发回归用例" },
+            { "term": "golden master snapshot", "zh": "黄金基准快照对比" },
+            { "term": "code coverage threshold", "zh": "关键路径覆盖率门槛" },
+            { "term": "end-to-end user journey", "zh": "真实用户路径端到端验证" }
+          ]
+        },
+        {
+          "id": "9.3",
+          "name": "可观测性",
+          "terms": [
+            { "term": "structured logging", "zh": "结构化 JSON 日志" },
+            { "term": "correlation ID", "zh": "全链路请求追踪 ID" },
+            { "term": "distributed tracing", "zh": "分布式链路追踪" },
+            { "term": "OpenTelemetry", "zh": "OpenTelemetry 统一遥测" },
+            { "term": "SLI/SLO", "zh": "服务等级指标与目标" },
+            { "term": "error budget", "zh": "错误预算控制发布节奏" },
+            { "term": "RED/USE", "zh": "速率错误耗时与资源饱和度" },
+            { "term": "high-cardinality guard", "zh": "避免监控指标高基数爆炸" },
+            { "term": "PII log redaction", "zh": "日志敏感信息自动脱敏" },
+            { "term": "actionable alert", "zh": "可行动告警拒绝噪音" },
+            { "term": "golden signals", "zh": "延迟流量错误饱和度四大黄金信号" },
+            { "term": "trace span context", "zh": "跨服务上下文透传" },
+            { "term": "real user monitoring", "zh": "真实用户性能监控 RUM" },
+            { "term": "crash report symbolication", "zh": "崩溃堆栈符号化还原" },
+            { "term": "audit log retention", "zh": "审计日志留存周期" },
+            { "term": "symptom-based alerting", "zh": "基于用户症状而非原因告警" }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "10",
+      "name": "安全、隐私与合规底线",
+      "group": "guardrail",
+      "summary": "谁能访问什么、数据能留多久、如何防止越权与攻击",
+      "children": [
+        {
+          "id": "10.1",
+          "name": "安全",
+          "terms": [
+            { "term": "authn vs authz", "zh": "认证与鉴权严格分离" },
+            { "term": "RBAC", "zh": "基于角色的访问控制" },
+            { "term": "ABAC", "zh": "基于属性的细粒度授权" },
+            { "term": "OAuth 2.1", "zh": "OAuth 2.1 安全授权规范" },
+            { "term": "passkey", "zh": "Passkey 无密码抗钓鱼认证" },
+            { "term": "least privilege", "zh": "最小权限原则" },
+            { "term": "SQL injection", "zh": "参数化防 SQL 注入" },
+            { "term": "XSS", "zh": "输出转义防跨站脚本" },
+            { "term": "CSRF", "zh": "防跨站请求伪造" },
+            { "term": "IDOR", "zh": "防对象级越权访问" },
+            { "term": "SSRF", "zh": "防服务端请求伪造内网探测" },
+            { "term": "path traversal", "zh": "防目录穿越校验真实路径" },
+            { "term": "DNS rebinding guard", "zh": "本地服务校验回环 Host" },
+            { "term": "timing-safe comparison", "zh": "常量时间比对令牌防侧信道" },
+            { "term": "secret rotation", "zh": "密钥定期轮换机制" },
+            { "term": "secure by default", "zh": "默认安全关闭高危配置" }
+          ]
+        },
+        {
+          "id": "10.2",
+          "name": "隐私与数据治理",
+          "terms": [
+            { "term": "data minimization", "zh": "最小化数据采集" },
+            { "term": "purpose limitation", "zh": "数据用途严格限定" },
+            { "term": "pseudonymization", "zh": "去标识化假名处理" },
+            { "term": "field-level encryption", "zh": "敏感字段级加密落库" },
+            { "term": "data residency", "zh": "数据驻留地域合规" },
+            { "term": "deletion propagation", "zh": "删除指令全链路级联生效" },
+            { "term": "encryption at rest", "zh": "静态落盘加密" },
+            { "term": "encryption in transit", "zh": "传输层 TLS 加密" },
+            { "term": "right to erasure", "zh": "用户被遗忘权彻底清除" },
+            { "term": "data retention policy", "zh": "数据到期自动清理策略" },
+            { "term": "consent audit record", "zh": "用户授权版本留痕" },
+            { "term": "zero plaintext secret", "zh": "严禁明文回传前端与日志" },
+            { "term": "data lineage", "zh": "敏感数据流转血缘追踪" },
+            { "term": "anonymization", "zh": "不可逆匿名化统计" },
+            { "term": "tenant isolation", "zh": "多租户数据硬隔离" },
+            { "term": "privacy by design", "zh": "设计即隐私默认保护" }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "11",
+      "name": "AI 工程与人机协作",
+      "group": "ai",
+      "summary": "AI 功能怎么搭，以及如何把需求说清楚并让结果可验收",
+      "children": [
+        {
+          "id": "11.1",
+          "name": "AI / Agent 语境",
+          "terms": [
+            { "term": "context engineering", "zh": "上下文工程精准供料" },
+            { "term": "prompt caching", "zh": "提示词前缀缓存降本提速" },
+            { "term": "structured output", "zh": "Schema 约束结构化输出" },
+            { "term": "RAG", "zh": "检索增强生成" },
+            { "term": "rerank", "zh": "召回结果二次重排" },
+            { "term": "function calling", "zh": "工具函数调用协议" },
+            { "term": "MCP", "zh": "Model Context Protocol 工具协议" },
+            { "term": "LLM-as-judge", "zh": "模型自动化评测打分" },
+            { "term": "guardrail", "zh": "输入输出安全护栏" },
+            { "term": "prompt injection", "zh": "提示词注入防护" },
+            { "term": "eval dataset", "zh": "离线评测基准集" },
+            { "term": "hybrid search", "zh": "向量加关键词混合检索" },
+            { "term": "human-in-the-loop", "zh": "高风险动作人工确认闭环" },
+            { "term": "token budget", "zh": "上下文令牌预算控制" },
+            { "term": "grounded citation", "zh": "回答附带可溯源出处" },
+            { "term": "tool call sandbox", "zh": "Agent 工具调用权限沙箱" }
+          ]
+        },
+        {
+          "id": "11.2",
+          "name": "提示词协作词",
+          "terms": [
+            { "term": "acceptance criteria", "zh": "明确可验证验收标准" },
+            { "term": "definition of done", "zh": "完成定义 DoD 清单" },
+            { "term": "repro steps", "zh": "最小可复现步骤" },
+            { "term": "non-goals", "zh": "明确本次不做的范围边界" },
+            { "term": "prove empirically", "zh": "用实测结果而非口头证明" },
+            { "term": "before/after benchmark", "zh": "改动前后对比基准数据" },
+            { "term": "smallest coherent change", "zh": "最小内聚改动不顺手重构" },
+            { "term": "plan before coding", "zh": "先给方案再动手写代码" },
+            { "term": "edge case checklist", "zh": "边界与异常情况清单" },
+            { "term": "preserve existing behavior", "zh": "保持既有对外行为不变" },
+            { "term": "no speculative abstraction", "zh": "不做过度预设抽象" },
+            { "term": "verify end-to-end", "zh": "端到端真实链路验证" },
+            { "term": "report trade-offs", "zh": "显式说明设计权衡与风险" },
+            { "term": "fail loudly", "zh": "错误如实暴露不静默吞掉" },
+            { "term": "match codebase idiom", "zh": "严格沿用项目现有风格约定" },
+            { "term": "cite exact evidence", "zh": "给出具体文件行号与命令输出" }
+          ]
+        }
+      ]
+    }
+  ],
+  "crossRefs": {
+    "cls": ["3.3"],
+    "empty state": ["2.3", "3.2"],
+    "optimistic ui": ["2.2", "6.1"],
+    "contract test": ["7.1"],
+    "feature flag": ["1.1"],
+    "prompt injection": ["10.1"]
+  }
+}

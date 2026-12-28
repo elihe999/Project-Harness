@@ -36,7 +36,8 @@ PUBLIC_METHODS = {
     "open_project_file", "open_project_file_folder",
     "save_project_folder", "delete_project_folder",
     "list_work_item_cases", "list_case_work_items", "link_work_item_case",
-    "unlink_work_item_case", "get_item_verification", "save_item_verification",
+    "unlink_work_item_case", "list_item_files", "attach_item_files", "detach_item_file",
+    "get_item_verification", "save_item_verification",
     "verify_item", "build_handoff", "list_item_runs", "check_item_gate",
     "save_iteration", "list_iterations", "delete_iteration",
     "list_item_links", "save_item_link", "delete_item_link", "list_activities",
@@ -58,6 +59,15 @@ def settings_rows(store):
     conn = sqlite3.connect(store.db_path)
     try:
         return dict(conn.execute("SELECT key, value FROM settings"))
+    finally:
+        conn.close()
+
+
+def scalar(db_path, sql, params=()):
+    """绕过 Store 直接查数据库文件里的一个标量。"""
+    conn = sqlite3.connect(db_path)
+    try:
+        return conn.execute(sql, params).fetchone()[0]
     finally:
         conn.close()
 
@@ -1125,6 +1135,63 @@ class ClosureApiTestCase(ApiTestCase):
         result = self.api.link_work_item_case(self.login.id, foreign.id)
         self.assertFalse(result["ok"])
         self.assertEqual(result["field"], "case_id")
+
+    # ── 工单参考文档 ────────────────────────────────────────
+
+    def test_attach_registers_and_links_files(self):
+        doc = self.tmp / "需求说明书.md"
+        doc.write_text("v1", encoding="utf-8")
+        sub = self.tmp / "sub"
+        sub.mkdir()
+        same_name = sub / "需求说明书.md"
+        same_name.write_text("v2", encoding="utf-8")
+        result = self.api.attach_item_files(self.blog.id, self.login.id, [str(doc), str(same_name)])
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["added"], 2)
+        self.assertEqual(result["skipped"], [])
+        vpaths = [f["vpath"] for f in result["files"]]
+        # 虚拟路径落在 参考文档/<工单编号>/ 下，同名不同路径自动加序号
+        self.assertIn(f"参考文档/{self.login.ref}/需求说明书.md", vpaths)
+        self.assertIn(f"参考文档/{self.login.ref}/需求说明书-2.md", vpaths)
+        listed = self.api.list_item_files(self.login.id)
+        self.assertEqual(len(listed["files"]), 2)
+
+    def test_attach_reuses_registered_paths_and_skips_bad_ones(self):
+        doc = self.tmp / "接口文档.md"
+        doc.write_text("v1", encoding="utf-8")
+        first = self.api.attach_item_files(self.blog.id, self.login.id, [str(doc)])
+        self.assertEqual(first["added"], 1)
+        # 同一路径再次关联：复用登记记录，不产生重复资料
+        second = self.api.attach_item_files(
+            self.blog.id, self.login.id, [str(doc), str(self.tmp / "不存在.md")]
+        )
+        self.assertEqual(second["added"], 1)
+        self.assertEqual(len(second["files"]), 1)
+        self.assertEqual(len(second["skipped"]), 1)
+        self.assertEqual(
+            scalar(self.store.db_path, "SELECT COUNT(*) FROM project_files"), 1
+        )
+
+    def test_attach_validates_input_and_project(self):
+        empty = self.api.attach_item_files(self.blog.id, self.login.id, [])
+        self.assertFalse(empty["ok"])
+        self.assertEqual(empty["field"], "paths")
+        other = self.store.create_project("另一个")
+        wrong = self.api.attach_item_files(other.id, self.login.id, ["x"])
+        self.assertFalse(wrong["ok"])
+
+    def test_detach_only_removes_the_link(self):
+        doc = self.tmp / "需求说明书.md"
+        doc.write_text("v1", encoding="utf-8")
+        attached = self.api.attach_item_files(self.blog.id, self.login.id, [str(doc)])
+        file_id = attached["files"][0]["id"]
+        result = self.api.detach_item_file(self.login.id, file_id)
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["files"], [])
+        # 只解除关联：资料登记记录还在
+        self.assertEqual(
+            scalar(self.store.db_path, "SELECT COUNT(*) FROM project_files"), 1
+        )
 
     def test_verification_save_and_get(self):
         saved = self.api.save_item_verification(self.login.id, {"command": "python -c 'print(1)'"})

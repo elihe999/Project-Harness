@@ -1246,7 +1246,7 @@ class WorkItemClosureTestCase(unittest.TestCase):
     def test_tables_are_created(self):
         names = table_names(self.store.db_path)
         self.assertTrue(
-            {"work_item_cases", "item_verifications", "item_runs"} <= names,
+            {"work_item_cases", "work_item_files", "item_verifications", "item_runs"} <= names,
         )
 
     def test_link_lists_and_reverse_lookup(self):
@@ -1325,6 +1325,73 @@ class WorkItemClosureTestCase(unittest.TestCase):
     def test_snapshot_is_truncated(self):
         run = self.store.append_item_run(self.item.id, "verify", snapshot="x" * 5000, result="passed")
         self.assertEqual(len(run.snapshot), 4000)
+
+
+class WorkItemFileLinkTestCase(unittest.TestCase):
+    """工单 ↔ 参考文档关联：文件本体在项目级资料里，这里只记关系。"""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.store = Store(Path(tmp.name) / "links.db")
+        self.addCleanup(self.store.close)
+        self.project = self.store.create_project("博客系统")
+        self.item = self.store.create_work_item(self.project.id, "用户登录")
+        self.file = self.store.create_project_file(
+            self.project.id, "D:/docs/a.pdf", "参考文档/REQ-001/a.pdf"
+        )
+
+    def test_link_list_and_unlink(self):
+        self.store.link_work_item_file(self.item.id, self.file.id)
+        files = self.store.list_work_item_files(self.item.id)
+        self.assertEqual([f.id for f in files], [self.file.id])
+        # 幂等：重复关联不报错、不重复
+        self.store.link_work_item_file(self.item.id, self.file.id)
+        self.assertEqual(len(self.store.list_work_item_files(self.item.id)), 1)
+        self.store.unlink_work_item_file(self.item.id, self.file.id)
+        self.assertEqual(self.store.list_work_item_files(self.item.id), [])
+        # 幂等解除
+        self.store.unlink_work_item_file(self.item.id, self.file.id)
+
+    def test_link_rejects_cross_project_file(self):
+        other = self.store.create_project("另一个项目")
+        foreign = self.store.create_project_file(other.id, "D:/docs/b.pdf", "b.pdf")
+        with self.assertRaises(ValidationError) as ctx:
+            self.store.link_work_item_file(self.item.id, foreign.id)
+        self.assertEqual(ctx.exception.field, "file_id")
+        self.assertEqual(self.store.list_work_item_files(self.item.id), [])
+
+    def test_soft_delete_keeps_links_purge_cascades(self):
+        self.store.link_work_item_file(self.item.id, self.file.id)
+        # 软删除：关联保留，恢复后仍可见
+        self.store.delete_work_item(self.item.id)
+        self.assertEqual(
+            scalar(self.store.db_path, "SELECT COUNT(*) FROM work_item_files"), 1
+        )
+        self.store.restore_work_item(self.item.id)
+        self.assertEqual(len(self.store.list_work_item_files(self.item.id)), 1)
+        # 彻底删除工单：级联清理关联，资料登记记录不动
+        self.store.purge_work_item(self.item.id)
+        self.assertEqual(
+            scalar(self.store.db_path, "SELECT COUNT(*) FROM work_item_files"), 0
+        )
+        self.assertEqual(
+            scalar(self.store.db_path, "SELECT COUNT(*) FROM project_files"), 1
+        )
+
+    def test_deleting_file_cascades_links(self):
+        self.store.link_work_item_file(self.item.id, self.file.id)
+        # 移除资料登记记录：级联解除关联，不碰本机文件与工单
+        self.store.delete_project_file(self.file.id)
+        self.assertEqual(self.store.list_work_item_files(self.item.id), [])
+
+    def test_find_project_file_by_path_is_case_insensitive(self):
+        found = self.store.find_project_file_by_path(self.project.id, "d:/DOCS/A.PDF")
+        self.assertIsNotNone(found)
+        self.assertEqual(found.id, self.file.id)
+        self.assertIsNone(
+            self.store.find_project_file_by_path(self.project.id, "D:/docs/none.pdf")
+        )
 
 
 class IterationTestCase(unittest.TestCase):

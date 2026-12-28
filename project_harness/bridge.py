@@ -1081,6 +1081,70 @@ class Api:
         self._store.purge_work_item(item_id)
         return {}
 
+    # ── 工单参考文档（资料本体在项目级资料管理里） ──────────────
+
+    @_endpoint()
+    def list_item_files(self, item_id: str) -> Dict[str, Any]:
+        """工单关联的参考文档，按虚拟路径排序。"""
+        files = self._store.list_work_item_files(item_id)
+        return {"files": [_file_json(file) for file in files]}
+
+    @_endpoint(validation_field="paths")
+    def attach_item_files(self, project_id: str, item_id: str, paths: list) -> Dict[str, Any]:
+        """把选中的本机文件登记进项目资料（已登记过直接复用），并挂到工单上作参考文档。
+
+        虚拟路径统一落在 参考文档/<工单编号>/ 下；同名不同路径的文件自动加序号。
+        """
+        if not isinstance(paths, (list, tuple)) or not paths:
+            raise ValidationError("请先选择要关联的文件", field="paths")
+        item = self._store.get_work_item(item_id)
+        if item.project_id != project_id:
+            raise ValidationError("工单不属于这个项目", field="paths")
+        added, skipped = [], []
+        for raw in paths:
+            if not isinstance(raw, str) or not raw.strip():
+                skipped.append({"path": str(raw), "reason": "路径格式不正确"})
+                continue
+            real = Path(raw).expanduser().resolve()
+            if not real.is_file():
+                skipped.append({"path": str(real), "reason": "找不到文件"})
+                continue
+            file = self._store.find_project_file_by_path(project_id, real)
+            if file is None:
+                try:
+                    size = real.stat().st_size
+                except OSError:
+                    size = 0
+                base = _join_vpath(_join_vpath("参考文档", item.ref), real.name)
+                vpath, attempt = base, 2
+                while file is None:
+                    try:
+                        file = self._store.create_project_file(
+                            project_id, str(real), vpath, size=size
+                        )
+                    except ValidationError as exc:
+                        if exc.field != "vpath" or attempt > 50:
+                            skipped.append({"path": str(real), "reason": str(exc)})
+                            break
+                        stem, dot, suffix = base.rpartition(".")
+                        vpath = f"{stem}-{attempt}{dot}{suffix}" if dot else f"{base}-{attempt}"
+                        attempt += 1
+                if file is None:
+                    continue
+            self._store.link_work_item_file(item_id, file.id)
+            added.append(_file_json(file))
+        return {
+            "files": [_file_json(f) for f in self._store.list_work_item_files(item_id)],
+            "added": len(added),
+            "skipped": skipped,
+        }
+
+    @_endpoint()
+    def detach_item_file(self, item_id: str, file_id: str) -> Dict[str, Any]:
+        """解除工单与一份参考文档的关联；不动资料登记与本机文件。"""
+        self._store.unlink_work_item_file(item_id, file_id)
+        return {"files": [_file_json(f) for f in self._store.list_work_item_files(item_id)]}
+
     # ── 测试用例 ────────────────────────────────────────────
 
     @_endpoint()

@@ -3843,6 +3843,22 @@ tr[data-tested='false'] .time {
   color: var(--danger-text);
 }
 
+/* 可点击的 chip 文本（如详情面板的参考文档文件名） */
+.chip-list .chip__link {
+  cursor: pointer;
+}
+
+.chip-list .chip__link:hover {
+  color: var(--fg-1);
+  text-decoration: underline;
+}
+
+.chip-list .chip__link:focus-visible {
+  outline: 2px solid var(--fg-1);
+  outline-offset: 1px;
+  border-radius: var(--radius-sm);
+}
+
 /* 以下只作用于工单详情的运行记录 / 活动流，不影响测试计划页的 .run-list */
 #detail-runs,
 #detail-activities {
@@ -3923,21 +3939,6 @@ tr[data-tested='false'] .time {
   padding: 0;
 }
 
-/* vibe 对话框里的模板选择：下拉撑满，右边跟「设为默认」按钮 */
-.vibe-template-row {
-  display: flex;
-  gap: var(--space-2);
-  align-items: center;
-}
-
-.vibe-template-row .field__input {
-  flex: 1;
-  min-width: 0;
-}
-
-.vibe-template-row .button {
-  flex: none;
-}
 
 /* 项目多文件夹路径编辑器：一行一个目录，可增删、可浏览 */
 .path-editor {

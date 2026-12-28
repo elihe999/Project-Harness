@@ -190,6 +190,7 @@ const state = {
   fileAddPaths: [], // 刚从系统对话框选中的文件或文件夹
   fileEditingId: null, // 正在编辑的资料 id（null = 手工登记新资料）
   itemCases: [], // 当前工单覆盖的用例
+  itemFiles: [], // 当前工单关联的参考文档（资料本体在项目级资料管理里）
   itemRuns: [], // 当前工单的运行记录（只读时间线）
   promptItemId: null, // 「管理 AI 提示词」对话框当前用于预览的工单
   promptSelectedId: '', // 当前选中的提示词模板 id
@@ -524,6 +525,8 @@ const el = {
   itemOutcome: $('item-outcome'),
   itemOutcomeLabel: $('item-outcome-label'),
   itemOutcomeHint: $('item-outcome-hint'),
+  itemFiles: $('item-files'),
+  itemFilesPick: $('item-files-pick'),
   itemContext: $('item-context'),
   itemSubmit: $('item-submit'),
   typeList: $('type-list'),
@@ -726,6 +729,8 @@ const el = {
   fileVpath: $('file-vpath'),
   fileVpathError: $('file-vpath-error'),
   detailCases: $('detail-cases'),
+  detailFiles: $('detail-files'),
+  itemFilesAdd: $('item-files-add'),
   detailRuns: $('detail-runs'),
   detailRunsToggle: null, // 超过 3 条运行记录时动态插入的兄弟按钮
   detailPlanning: $('detail-planning'),
@@ -762,7 +767,7 @@ const el = {
   vibeForm: $('vibe-form'),
   vibeTools: $('vibe-tools'),
   vibeTemplate: $('vibe-template'),
-  vibeTemplateSave: $('vibe-template-save'),
+
   vibePrompt: $('vibe-prompt'),
   vibeError: $('vibe-error'),
   vibeContext: $('vibe-context'),
@@ -3531,21 +3536,6 @@ async function onVibeTemplateChange() {
   else showVibeError(result.error || '提示词渲染失败');
 }
 
-/** 「设为该工单默认」：把当前下拉选中的模板记到工单上。 */
-async function saveVibeTemplateDefault() {
-  const itemId = state.vibeItemId;
-  const templateId = el.vibeTemplate.value;
-  if (!itemId || !templateId) return;
-  const result = await call('set_item_prompt_template', itemId, templateId);
-  if (!result.ok) {
-    showVibeError(result.error || '没有保存成功');
-    return;
-  }
-  const item = findItem(itemId);
-  if (item) item.prompt_template_id = templateId;
-  const template = (state.promptTemplates || []).find((t) => t.id === templateId);
-  toast(template ? `已把「${template.name}」设为该工单的默认提示词` : '已保存为该工单的默认提示词');
-}
 
 function renderVibeTools(tools) {
   // 只列出本机已安装的工具，没装的直接不显示，免得列表里一堆点不动的「未安装」
@@ -3954,19 +3944,22 @@ async function refreshClosure() {
   const item = currentItem();
   if (!item) {
     state.itemCases = [];
+    state.itemFiles = [];
     state.itemRuns = [];
     state.verification = null;
     renderClosure();
     return;
   }
-  const [cases, runs, verification] = await Promise.all([
+  const [cases, runs, verification, files] = await Promise.all([
     call('list_work_item_cases', item.id),
     call('list_item_runs', item.id),
     call('get_item_verification', item.id),
+    call('list_item_files', item.id),
   ]);
   state.itemCases = cases.ok ? cases.cases : [];
   state.itemRuns = runs.ok ? runs.runs : [];
   state.verification = verification.ok ? verification.verification : null;
+  state.itemFiles = files.ok ? files.files : [];
   renderClosure();
 }
 
@@ -3998,6 +3991,44 @@ function renderClosure() {
     li.className = 'chip chip--empty';
     li.textContent = '暂无覆盖用例';
     el.detailCases.replaceChildren(li);
+  }
+
+  // 参考文档：一条 chip 一个，点文件名打开，点 × 解除关联（不动资料登记与本机文件）
+  if (state.itemFiles.length) {
+    el.detailFiles.replaceChildren(
+      ...state.itemFiles.map((file) => {
+        const li = document.createElement('li');
+        li.className = 'chip';
+        const text = document.createElement('span');
+        text.textContent = file.missing ? `${file.name}（已移动）` : file.name;
+        text.title = file.path;
+        text.className = 'chip__link';
+        text.setAttribute('role', 'button');
+        text.tabIndex = 0;
+        const open = () => guard(openItemFile)(file.id);
+        text.addEventListener('click', open);
+        text.addEventListener('keydown', (event) => {
+          if (event.key === 'Enter' || event.key === ' ') {
+            event.preventDefault();
+            open();
+          }
+        });
+        li.append(text);
+        const remove = document.createElement('button');
+        remove.type = 'button';
+        remove.className = 'chip__remove';
+        remove.setAttribute('aria-label', `解除关联 ${file.name}`);
+        remove.textContent = '×';
+        remove.addEventListener('click', () => guard(detachItemFile)(file.id));
+        li.append(remove);
+        return li;
+      }),
+    );
+  } else {
+    const li = document.createElement('li');
+    li.className = 'chip chip--empty';
+    li.textContent = '暂无参考文档';
+    el.detailFiles.replaceChildren(li);
   }
 
   // 验收命令：输入框回显，状态行显示最近结果
@@ -4070,6 +4101,46 @@ function renderDetailRuns() {
   } else if (el.detailRunsToggle) {
     el.detailRunsToggle.remove();
     el.detailRunsToggle = null;
+  }
+}
+
+/** 详情面板点参考文档文件名：用系统默认程序打开本机文件。 */
+async function openItemFile(fileId) {
+  const result = await call('open_project_file', fileId);
+  if (!result.ok) toast(result.error || '文件打不开', 'error');
+}
+
+/** 详情面板 × 掉一条参考文档：只解除关联，不动资料登记与本机文件。 */
+async function detachItemFile(fileId) {
+  const item = currentItem();
+  if (!item) return;
+  const result = await call('detach_item_file', item.id, fileId);
+  if (!result.ok) {
+    toast(result.error || '解除关联失败', 'error');
+    return;
+  }
+  state.itemFiles = result.files;
+  renderClosure();
+  toast('已解除关联');
+}
+
+/** 详情面板「添加文件」：多选后立即登记并关联当前工单。 */
+async function addItemFilesFromPicker() {
+  const item = currentItem();
+  if (!item) return;
+  const picked = await call('pick_files', '');
+  if (!picked.ok || !picked.paths || !picked.paths.length) return;
+  const result = await call('attach_item_files', state.projectId, item.id, picked.paths);
+  if (!result.ok) {
+    toast(result.error || '参考文档没有登记成功', 'error');
+    return;
+  }
+  state.itemFiles = result.files;
+  renderClosure();
+  if (result.skipped && result.skipped.length) {
+    toast(`已关联 ${result.added} 个文件，${result.skipped.length} 个被跳过`, 'error');
+  } else {
+    toast(`已关联 ${result.added} 个参考文档`);
   }
 }
 
@@ -7759,7 +7830,78 @@ function openProjectDialog(project) {
 
 // ── 对话框：工单 ──────────────────────────────────────────
 
-const itemDialog = { editingId: null, typeKey: 'requirement' };
+const itemDialog = {
+  editingId: null,
+  typeKey: 'requirement',
+  refFiles: [], // 已关联的参考文档（后端返回的 file 对象，带 id）
+  newPaths: [], // 对话框里新选、尚未登记的本地路径
+  removedIds: new Set(), // 编辑模式下被 × 掉、待保存时解除关联的 file_id
+};
+
+/** 工单对话框里的参考文档 chips：已关联的和新选的混排，× 仅做本地移除，保存时才落库。 */
+function renderItemFiles() {
+  const chips = [];
+  for (const file of itemDialog.refFiles) {
+    const li = document.createElement('li');
+    li.className = 'chip';
+    const text = document.createElement('span');
+    text.textContent = file.name || file.vpath;
+    li.append(text);
+    const remove = document.createElement('button');
+    remove.type = 'button';
+    remove.className = 'chip__remove';
+    remove.setAttribute('aria-label', `移除参考文档 ${text.textContent}`);
+    remove.textContent = '×';
+    remove.addEventListener('click', () => {
+      itemDialog.removedIds.add(file.id);
+      itemDialog.refFiles = itemDialog.refFiles.filter((entry) => entry.id !== file.id);
+      renderItemFiles();
+    });
+    li.append(remove);
+    chips.push(li);
+  }
+  for (const path of itemDialog.newPaths) {
+    const li = document.createElement('li');
+    li.className = 'chip';
+    const text = document.createElement('span');
+    text.textContent = path.split(/[\\/]/).pop() || path;
+    text.title = path;
+    li.append(text);
+    const remove = document.createElement('button');
+    remove.type = 'button';
+    remove.className = 'chip__remove';
+    remove.setAttribute('aria-label', `移除 ${text.textContent}`);
+    remove.textContent = '×';
+    remove.addEventListener('click', () => {
+      itemDialog.newPaths = itemDialog.newPaths.filter((entry) => entry !== path);
+      renderItemFiles();
+    });
+    li.append(remove);
+    chips.push(li);
+  }
+  if (!chips.length) {
+    const li = document.createElement('li');
+    li.className = 'chip chip--empty';
+    li.textContent = '暂无参考文档';
+    chips.push(li);
+  }
+  el.itemFiles.replaceChildren(...chips);
+}
+
+/** 多选文件后并入待登记列表（按路径去重，已关联同路径的不再重复）。 */
+function addItemFilePaths(paths) {
+  const known = new Set([
+    ...itemDialog.newPaths,
+    ...itemDialog.refFiles.map((file) => file.path),
+  ]);
+  for (const path of paths || []) {
+    if (path && !known.has(path)) {
+      itemDialog.newPaths.push(path);
+      known.add(path);
+    }
+  }
+  renderItemFiles();
+}
 
 /** 拉取当前项目的提示词池，缓存到 state.promptTemplates。 */
 async function loadPromptTemplates(projectId) {
@@ -7809,6 +7951,19 @@ async function openItemDialog(itemId) {
   el.itemDescHint.textContent = text.detailHint;
   el.itemOutcomeLabel.textContent = text.extra;
   el.itemOutcomeHint.textContent = text.extraHint;
+
+  itemDialog.refFiles = [];
+  itemDialog.newPaths = [];
+  itemDialog.removedIds = new Set();
+  renderItemFiles();
+  if (item) {
+    call('list_item_files', item.id).then((listed) => {
+      if (listed.ok && itemDialog.editingId === item.id) {
+        itemDialog.refFiles = listed.files || [];
+        renderItemFiles();
+      }
+    });
+  }
 
   buildChoices(
     el.itemStatusGroup,
@@ -8903,6 +9058,11 @@ function bind() {
   });
   // 验收与交接
   el.linkCase.addEventListener('click', guard(openCaseLinkDialog));
+  el.itemFilesAdd.addEventListener('click', guard(addItemFilesFromPicker));
+  el.itemFilesPick.addEventListener('click', guard(async () => {
+    const picked = await call('pick_files', '');
+    if (picked.ok && picked.paths && picked.paths.length) addItemFilePaths(picked.paths);
+  }));
   el.caseLinkForm.addEventListener(
     'submit',
     guard(async (event) => {
@@ -8919,7 +9079,7 @@ function bind() {
   el.planningForm.addEventListener('submit', guard(savePlanning));
   el.vibeForm.addEventListener('submit', guard(startVibeCoding));
   el.vibeTemplate.addEventListener('change', onVibeTemplateChange);
-  el.vibeTemplateSave.addEventListener('click', guard(saveVibeTemplateDefault));
+
   el.terminalDialog.addEventListener('close', closeTerminalSession);
   el.terminalStatusSelect.addEventListener('change', guard(onTerminalStatusChange));
   el.terminalBugSubmit.addEventListener('click', guard(submitTerminalBug));
@@ -9090,6 +9250,20 @@ function bind() {
       }
       const tplResult = await call('set_item_prompt_template', result.item.id, el.itemPromptTemplate.value || '');
       if (!tplResult.ok) toast(tplResult.error || '提示词模板没有设置成功', 'error');
+      // 参考文档：先解除编辑时 × 掉的关联，再把新选的文件登记并挂上来
+      for (const fileId of itemDialog.removedIds) {
+        await call('detach_item_file', result.item.id, fileId);
+      }
+      if (itemDialog.newPaths.length) {
+        const attachResult = await call(
+          'attach_item_files', state.projectId, result.item.id, itemDialog.newPaths,
+        );
+        if (!attachResult.ok) {
+          toast(attachResult.error || '参考文档没有登记成功', 'error');
+        } else if (attachResult.skipped && attachResult.skipped.length) {
+          toast(`有 ${attachResult.skipped.length} 个文件没有登记成功`, 'error');
+        }
+      }
       closeDialog(el.itemDialog);
       flashFresh(result.item.id);
       state.selectedId = result.item.id;

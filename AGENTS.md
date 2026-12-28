@@ -63,6 +63,8 @@ project_harness/
     app.js                  全部交互逻辑
     assets/audio/gongdan_xiao_ya.wav   自动化「语音播报提示」的提示音（语音：你有一个新的工单
                                        请注意查收）；必须放在 web/ 下才能被静态服务提供
+    assets/vibe-terms.json    vibe 对话框右侧选词器的内置静态词库（11 一级 × 30 二级 ≈ 480 词 +
+                              crossRefs 交叉引用索引）；同源 fetch 加载，导入词表只在内存生效、不落库
   cli.py                    参数解析、默认数据库位置、main()
   codetests.py              扫项目目录里已有的单元测试（pytest / PHPUnit）、映射回源文件、真跑一遍
   environment.py            本机开发工具监测：Git / npm / openspec / LeanSpec / Go / PHP / Java 是否安装（PATH 查找 + 版本命令），设置页「环境」用
@@ -155,6 +157,8 @@ test_runs     id, plan_id(外键, 级联删除), case_id(外键, 级联删除), 
               bug_item_id(→ work_items.id, 删了置空), executed_at  UNIQUE(plan_id, case_id)
 project_files id, project_id(外键, 级联删除), path, vpath, note, size,
               created_at, updated_at        UNIQUE(project_id, path), UNIQUE(project_id, vpath)
+project_folders id, project_id(外键, 级联删除), path, created_at, updated_at
+                                                  UNIQUE(project_id, path)
 work_item_cases  item_id(→ work_items.id, 级联删除), case_id(→ test_cases.id, 级联删除),
                  created_at                              PRIMARY KEY(item_id, case_id)
 item_verifications item_id(主键, → work_items.id, 级联删除), command, runner,
@@ -212,11 +216,15 @@ activities    id, item_id(→ work_items.id, 级联删除), field, before, after
 - `create_test_plan` 先用 `_check_plan_cases` 校验用例（存在、同项目），通过之后才插计划行；
   顺序反了会把校验失败的半条计划留在库里
 - **资料管理**（`project_files`）：只挂在项目下，不关联单条工单；只存本机路径引用，不复制文件内容。`path` 是绝对路径，
-  `vpath` 是软件内虚拟相对路径（如 `设计稿/v1/a.png`，父目录段即「虚拟文件夹」，不单独落库，
-  最后一段即显示名）。两者在项目内各自唯一，写入层用 `normcase` / `casefold` 判重
-- 添加文件夹是**一次性快照**：`bridge.Api.save_project_files` 递归扫描当时存在的文件逐条落库，
-  跳过 `.` 开头的隐藏项和 `.git` / `node_modules` / `__pycache__` / `.venv` / `venv`，单次最多 500 个；
-  之后磁盘上的增删不会自动同步
+  `vpath` 是软件内虚拟相对路径（如 `设计稿/v1/a.png`，父目录段即「虚拟文件夹」，最后一段即显示名）。
+  两者在项目内各自唯一，写入层用 `normcase` / `casefold` 判重
+- **虚拟文件夹落库**（`project_folders`）：允许空文件夹单独存在（界面「新建文件夹」→ `save_project_folder`），
+  与资料 `vpath` 的父目录段同源；登记/改路径资料时由 `_ensure_folders` 自动补齐祖先文件夹行，
+  所以删光文件夹里的资料后空文件夹仍然保留。删除文件夹（`delete_project_folder`）连同子文件夹与其下的
+  资料登记记录一起移除（不碰本机原文件），返回 `{folders, files}` 计数供前端提示
+- 「批量导入」（原「添加文件夹」）是**一次性快照**：`bridge.Api.save_project_files` 递归扫描当时存在的
+  文件逐条落库，跳过 `.` 开头的隐藏项和 `.git` / `node_modules` / `__pycache__` / `.venv` / `venv`，
+  单次最多 500 个；之后磁盘上的增删不会自动同步
 - 文件是否存在不落库：读取时由 `_file_json` 实时 `Path(path).is_file()` 得出 `missing`，
   前端据此显示「文件已移动」；可用 `relocate_project_file` 只改 `path` 重新定位，虚拟路径不变
 - `note` 是资料备注，既可在资料列表行上的「编辑资料」对话框里改，也可选中一行后在右侧

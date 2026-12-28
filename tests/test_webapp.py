@@ -56,6 +56,8 @@ class FakeStatic:
         )
         (root / "app.css").write_text("body{}", encoding="utf-8")
         (root / "app.js").write_text(";", encoding="utf-8")
+        (root / "assets").mkdir()
+        (root / "assets" / "vibe-terms.json").write_text("{}", encoding="utf-8")
         (root.parent / "neighbor.txt").write_text("secret", encoding="utf-8")
 
 
@@ -144,7 +146,8 @@ class WebAppTestCase(unittest.TestCase):
 
     def test_assets_have_the_right_mime_types(self):
         for path, mime in (("/app.css", "text/css; charset=utf-8"),
-                           ("/app.js", "text/javascript; charset=utf-8")):
+                           ("/app.js", "text/javascript; charset=utf-8"),
+                           ("/assets/vibe-terms.json", "application/json; charset=utf-8")):
             status, headers, _ = call(self.app, path=path)
             self.assertEqual((status, headers["Content-Type"]), ("200 OK", mime), path)
 
@@ -273,6 +276,45 @@ class ShippedFrontendTestCase(unittest.TestCase):
         self.assertIsNone(re.search(r"<script(?![^>]*\bsrc=)[^>]*>\S", self.index))
         self.assertIsNone(re.search(r"\son[a-z]+=\"", self.index))
         self.assertIsNone(re.search(r"<style", self.index))
+
+    def test_vibe_terms_vocabulary_is_complete_and_consistent(self):
+        import json
+        vocab_path = WEB_DIR / "assets" / "vibe-terms.json"
+        self.assertTrue(vocab_path.is_file(), "缺少内置提示词词库 assets/vibe-terms.json")
+        data = json.loads(vocab_path.read_text(encoding="utf-8"))
+        categories = data.get("categories", [])
+        self.assertEqual(len(categories), 11)
+        subcats = [sub for cat in categories for sub in cat.get("children", [])]
+        self.assertEqual(len(subcats), 30)
+        subcat_ids = {sub["id"] for sub in subcats}
+        seen_primary = {}
+        for cat in categories:
+            self.assertTrue(cat.get("name"), cat)
+            for sub in cat.get("children", []):
+                self.assertTrue(sub.get("terms"), sub["id"])
+                for entry in sub["terms"]:
+                    term = (entry.get("term") or "").strip()
+                    self.assertTrue(term, sub["id"])
+                    key = term.lower()
+                    self.assertNotIn(key, seen_primary, f"主词条重复：{term}")
+                    seen_primary[key] = sub["id"]
+        self.assertGreaterEqual(len(seen_primary), 400)
+        # 校验关键锚点词与 6 个跨分类交叉引用都指向真实主定义与合法二级分类
+        cross_refs = data.get("crossRefs", {})
+        for anchor, expected_primary, expected_targets in (
+            ("CLS", "5.1", ["3.3"]),
+            ("empty state", "2.2", ["2.3", "3.2"]),
+            ("optimistic UI", "2.1", ["2.2", "6.1"]),
+            ("contract test", "9.2", ["7.1"]),
+            ("feature flag", "8.1", ["1.1"]),
+            ("prompt injection", "11.1", ["10.1"]),
+        ):
+            self.assertEqual(seen_primary.get(anchor.lower()), expected_primary, anchor)
+            self.assertEqual(cross_refs.get(anchor.lower()), expected_targets, anchor)
+        for term, targets in cross_refs.items():
+            self.assertIn(term.lower(), seen_primary, term)
+            for target in targets:
+                self.assertIn(target, subcat_ids, (term, target))
 
 
 if __name__ == "__main__":

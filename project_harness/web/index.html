@@ -575,6 +575,14 @@
 
                 <div class="closure">
                   <div class="closure__head">
+                    <h4 class="closure__title">参考文档</h4>
+                    <button type="button" class="button button--tiny button--ghost" id="item-files-add">添加文件</button>
+                  </div>
+                  <ul class="chip-list" id="detail-files"></ul>
+                </div>
+
+                <div class="closure">
+                  <div class="closure__head">
                     <h4 class="closure__title">验收命令</h4>
                     <button type="button" class="button button--tiny button--ghost" id="run-verify">执行验收</button>
                   </div>
@@ -1163,6 +1171,15 @@
       <label class="field__label" for="item-outcome" id="item-outcome-label">完成标准</label>
       <textarea class="field__input field__input--area" id="item-outcome" name="outcome" rows="4" maxlength="20000" aria-describedby="item-outcome-hint"></textarea>
       <p class="field__hint" id="item-outcome-hint">每行一条。实现完成后，编码 Agent 会逐条核对。</p>
+    </div>
+
+    <div class="field">
+      <span class="field__label">参考文档<span class="field__optional">选填</span></span>
+      <ul class="chip-list" id="item-files"></ul>
+      <div class="closure__row">
+        <button type="button" class="button button--ghost button--tiny" id="item-files-pick">选择文件…</button>
+        <p class="field__hint">可多选；保存工单时自动登记到项目资料的「参考文档」目录并关联本工单。</p>
+      </div>
     </div>
 
     <div class="field">
@@ -1817,11 +1834,8 @@
     </div>
     <div class="field">
       <label class="field__label" for="vibe-template">提示词模板</label>
-      <div class="vibe-template-row">
-        <select class="field__input" id="vibe-template"></select>
-        <button type="button" class="button button--ghost" id="vibe-template-save">设为该工单默认</button>
-      </div>
-      <p class="field__hint">默认按工单已选 / 类型带出；换一个模板只会重填下面的提示词，保存默认后以后都用它。</p>
+      <select class="field__input" id="vibe-template"></select>
+      <p class="field__hint">默认按工单已选 / 类型带出；换一个模板只重填下面的提示词，供本次启动使用。</p>
     </div>
     <div class="field">
       <label class="field__label" for="vibe-prompt">提示词</label>
