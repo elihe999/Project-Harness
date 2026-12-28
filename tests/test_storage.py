@@ -11,6 +11,7 @@ from pathlib import Path
 from unittest import mock
 
 from project_harness.models import DEFAULT_STATUS_LABELS
+from project_harness.canvas import CanvasCycleError, CanvasError, CanvasLimitError
 from project_harness.storage import (
     DuplicateNameError,
     NotFoundError,
@@ -2192,6 +2193,378 @@ class AutomationMigrationTestCase(unittest.TestCase):
         self.assertIn("voice_notify", columns)
         self.assertEqual(store._conn.execute(
             "SELECT voice_notify FROM automation_tasks WHERE id = 't1'").fetchone()[0], 0)
+
+
+class CanvasBaseCase(unittest.TestCase):
+    """画布测试的公共夹具：一个项目和它的（唯一）文件夹。"""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        root = Path(self._tmp.name)
+        self.db_path = root / "t.db"
+        self.store = Store(self.db_path)
+        self.addCleanup(self.store.close)
+        self.dir = root / "proj"
+        self.dir.mkdir()
+        self.other = root / "other"
+        self.other.mkdir()
+        self.project = self.store.create_project("P", path=str(self.dir))
+        self.store.set_project_paths(self.project.id, [str(self.dir)])
+
+    def _create(self, name="方案梳理", path=""):
+        return self.store.create_canvas(self.project.id, name, path)
+
+    def _file(self, row):
+        return Path(row["storage_path"]) / ".pjm-harness" / "canvas" / row["filename"]
+
+
+class CanvasStoreTestCase(CanvasBaseCase):
+    """画布索引与文件：建 / 列 / 改名 / 重新指定文件夹 / 删除，以及文件状态判定。"""
+
+    def test_canvases_table_is_created(self):
+        self.assertIn("canvases", table_names(self.db_path))
+
+    def test_create_writes_file_and_index(self):
+        row = self._create("方案 梳理")
+        self.assertEqual(row["name"], "方案 梳理")
+        self.assertEqual(row["filename"], "方案_梳理.json")
+        self.assertFalse(row["missing"])
+        self.assertFalse(row["folder_removed"])
+        path = self._file(row)
+        self.assertTrue(path.is_file())
+        self.assertEqual(json.loads(path.read_text(encoding="utf-8")),
+                         {"version": 1, "nodes": [], "edges": [],
+                          "view": {"zoom": 1.0, "pan_x": 0.0, "pan_y": 0.0}})
+        self.assertEqual([item["name"] for item in self.store.list_canvases(self.project.id)], ["方案 梳理"])
+
+    def test_duplicate_name_casefold(self):
+        self._create("方案")
+        with self.assertRaises(DuplicateNameError):
+            self._create("方案")
+        project2 = self.store.create_project("P2", path=str(self.other))
+        self.store.set_project_paths(project2.id, [str(self.other)])
+        self.store.create_canvas(project2.id, "Plan")
+        with self.assertRaises(DuplicateNameError):
+            self.store.create_canvas(project2.id, "plan")
+
+    def test_name_validation(self):
+        with self.assertRaises(ValidationError):
+            self._create("   ")
+        with self.assertRaises(ValidationError):
+            self._create("x" * 31)
+
+    def test_requires_project_folder(self):
+        bare = self.store.create_project("Bare")
+        with self.assertRaises(ValidationError) as ctx:
+            self.store.create_canvas(bare.id, "画布")
+        self.assertEqual(ctx.exception.field, "storage_path")
+
+    def test_storage_path_must_belong_to_project(self):
+        with self.assertRaises(ValidationError) as ctx:
+            self._create("画布", str(self.other))
+        self.assertEqual(ctx.exception.field, "storage_path")
+        row = self._create("命中", str(self.dir))
+        self.assertEqual(row["storage_path"], str(self.dir))
+
+    def test_second_folder_is_used_when_chosen(self):
+        self.store.set_project_paths(self.project.id, [str(self.dir), str(self.other)])
+        row = self._create("副盘画布", str(self.other))
+        self.assertEqual(row["storage_path"], str(self.other))
+        self.assertTrue(self._file(row).is_file())
+
+    def test_canvas_limit(self):
+        for index in range(20):
+            self._create("画布%d" % index)
+        with self.assertRaises(CanvasLimitError):
+            self._create("第21张")
+
+    def test_filename_collision_between_projects_sharing_folder(self):
+        project2 = self.store.create_project("P2", path=str(self.dir))
+        self.store.set_project_paths(project2.id, [str(self.dir)])
+        first = self._create("同名")
+        second = self.store.create_canvas(project2.id, "同名")
+        self.assertNotEqual(first["filename"], second["filename"])
+        self.assertTrue(second["filename"].startswith("同名_"))
+        self.assertEqual(json.loads(self._file(first).read_text(encoding="utf-8"))["version"], 1)
+
+    def test_file_on_disk_blocks_overwrite(self):
+        target = self.dir / ".pjm-harness" / "canvas" / "占用.json"
+        target.parent.mkdir(parents=True)
+        target.write_text("{}", encoding="utf-8")
+        row = self._create("占用")
+        self.assertNotEqual(row["filename"], "占用.json")
+        self.assertEqual(target.read_text(encoding="utf-8"), "{}")
+
+    def test_create_failure_leaves_no_index(self):
+        with mock.patch("builtins.open", side_effect=OSError("denied")):
+            with self.assertRaises(CanvasError) as ctx:
+                self._create("写不出")
+        self.assertEqual(ctx.exception.kind, "io")
+        self.assertEqual(self.store.list_canvases(self.project.id), [])
+
+    def test_rename_updates_name_and_file(self):
+        row = self._create("旧名")
+        old_path = self._file(row)
+        result = self.store.rename_canvas(row["id"], "新名")
+        self.assertEqual(result["canvas"]["name"], "新名")
+        self.assertEqual(result["canvas"]["filename"], "新名.json")
+        self.assertEqual(result["file_error"], "")
+        self.assertFalse(old_path.exists())
+        self.assertTrue((old_path.parent / "新名.json").is_file())
+
+    def test_rename_to_same_name_is_noop(self):
+        row = self._create("同名")
+        result = self.store.rename_canvas(row["id"], "同名")
+        self.assertEqual(result["file_error"], "")
+        self.assertEqual(self.store.list_canvases(self.project.id)[0]["updated_at"], row["updated_at"])
+
+    def test_rename_file_failure_keeps_old_filename(self):
+        row = self._create("旧名")
+        with mock.patch("project_harness.storage.os.replace", side_effect=OSError("busy")):
+            result = self.store.rename_canvas(row["id"], "新名")
+        self.assertEqual(result["canvas"]["name"], "新名")
+        self.assertEqual(result["canvas"]["filename"], "旧名.json")
+        self.assertIn("改名失败", result["file_error"])
+        self.assertTrue(self._file(result["canvas"]).is_file())
+
+    def test_rename_missing_canvas_keeps_filename(self):
+        row = self._create("缺失")
+        self._file(row).rename(self._file(row).with_name("moved.bak"))
+        result = self.store.rename_canvas(row["id"], "改了名")
+        self.assertEqual(result["file_error"], "")
+        self.assertEqual(result["canvas"]["filename"], row["filename"])
+        self.assertTrue(result["canvas"]["missing"])
+
+    def test_delete_removes_file_and_row(self):
+        row = self._create("待删")
+        path = self._file(row)
+        result = self.store.delete_canvas(row["id"])
+        self.assertEqual(result, {"deleted": True, "file_removed": True, "path": str(path)})
+        self.assertFalse(path.exists())
+        self.assertEqual(self.store.list_canvases(self.project.id), [])
+
+    def test_delete_keeps_index_when_file_is_a_directory(self):
+        row = self._create("占用中")
+        path = self._file(row)
+        path.rename(path.with_name("backup.bin"))
+        path.mkdir()  # 同名目录占住路径：文件删除会失败
+        result = self.store.delete_canvas(row["id"])
+        self.assertFalse(result["file_removed"])
+        self.assertEqual(self.store.list_canvases(self.project.id), [])
+
+    def test_delete_project_cascades_index_but_keeps_file(self):
+        row = self._create("随项目")
+        path = self._file(row)
+        self.store.delete_project(self.project.id)
+        self.assertTrue(path.is_file())
+        self.assertEqual(self.store._conn.execute("SELECT COUNT(*) FROM canvases").fetchone()[0], 0)
+
+    def test_read_status_missing_keeps_content(self):
+        row = self._create("缺失")
+        path = self._file(row)
+        original = path.read_text(encoding="utf-8")
+        path.rename(path.with_name("gone.bak"))
+        result = self.store.read_canvas_doc(row["id"])
+        self.assertEqual(result["status"], "missing")
+        self.assertTrue(self.store.list_canvases(self.project.id)[0]["missing"])
+        self.assertEqual(path.with_name("gone.bak").read_text(encoding="utf-8"), original)
+
+    def test_read_status_corrupt(self):
+        row = self._create("损坏")
+        path = self._file(row)
+        path.write_text("{oops", encoding="utf-8")
+        result = self.store.read_canvas_doc(row["id"])
+        self.assertEqual(result["status"], "corrupt")
+        self.assertEqual(path.read_text(encoding="utf-8"), "{oops")
+
+    def test_folder_removed_state_and_relocation(self):
+        row = self._create("搬家")
+        path = self._file(row)
+        self.store.set_project_paths(self.project.id, [str(self.other)])
+        listed = self.store.list_canvases(self.project.id)[0]
+        self.assertTrue(listed["missing"])
+        self.assertTrue(listed["folder_removed"])
+        result = self.store.read_canvas_doc(row["id"])
+        self.assertEqual(result["status"], "missing")
+        self.assertEqual(result["reason"], "folder_removed")
+        target = self.other / ".pjm-harness" / "canvas" / row["filename"]
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(path.read_text(encoding="utf-8"), encoding="utf-8")
+        self.store.set_project_paths(self.project.id, [str(self.other), str(self.dir)])
+        relocated = self.store.relocate_canvas(row["id"], str(self.other))
+        self.assertEqual(relocated["storage_path"], str(self.other))
+        self.assertFalse(relocated["missing"])
+        self.assertFalse(relocated["folder_removed"])
+
+    def test_relocate_validation(self):
+        row = self._create("搬家")
+        self.store.set_project_paths(self.project.id, [str(self.dir), str(self.other)])
+        with self.assertRaises(ValidationError):
+            self.store.relocate_canvas(row["id"], str(self.other))
+        with self.assertRaises(ValidationError) as ctx:
+            self.store.relocate_canvas(row["id"], str(self._tmp.name))
+        self.assertEqual(ctx.exception.field, "storage_path")
+        with self.assertRaises(ValidationError):
+            self.store.relocate_canvas(row["id"], "")
+
+    def test_relocate_rejects_occupied_file(self):
+        first = self._create("第一张")
+        second = self._create("第二张")
+        self.store._conn.execute(
+            "UPDATE canvases SET filename = ? WHERE id = ?", (first["filename"], second["id"])
+        )
+        with self.assertRaises(ValidationError) as ctx:
+            self.store.relocate_canvas(first["id"], str(self.dir))
+        self.assertIn("占用", str(ctx.exception))
+
+    def test_write_skips_unchanged_and_leaves_no_tmp(self):
+        row = self._create("写入")
+        doc = self.store.read_canvas_doc(row["id"])["doc"]
+        self.assertFalse(self.store.write_canvas_doc(row["id"], doc))
+        doc["nodes"].append({
+            "id": "n_x", "kind": "sticky", "ref_id": "", "text": "", "color": "default",
+            "x": 1.0, "y": 2.0, "created_at": "", "updated_at": "",
+        })
+        self.assertTrue(self.store.write_canvas_doc(row["id"], doc))
+        self.assertEqual(list(self._file(row).parent.glob("*.tmp")), [])
+        self.assertEqual(len(json.loads(self._file(row).read_text(encoding="utf-8"))["nodes"]), 1)
+
+    def test_write_failure_raises_io_and_keeps_old_content(self):
+        row = self._create("写入失败")
+        path = self._file(row)
+        original = path.read_text(encoding="utf-8")
+        doc = self.store.read_canvas_doc(row["id"])["doc"]
+        doc["nodes"].append({"id": "n_x", "kind": "sticky", "ref_id": "", "text": "",
+                             "color": "default", "x": 0.0, "y": 0.0,
+                             "created_at": "", "updated_at": ""})
+        with mock.patch("project_harness.storage.os.replace", side_effect=OSError("disk full")):
+            with self.assertRaises(CanvasError) as ctx:
+                self.store.write_canvas_doc(row["id"], doc)
+        self.assertEqual(ctx.exception.kind, "io")
+        self.assertEqual(path.read_text(encoding="utf-8"), original)
+
+
+class CanvasContentTestCase(CanvasBaseCase):
+    """画布内容方法：节点 / 连线 / 视图 / 摘要。"""
+
+    def setUp(self):
+        super().setUp()
+        self.canvas_row = self._create("内容")
+        self.item = self.store.create_work_item(self.project.id, "第一件事")
+        self.case = self.store.create_test_case(self.project.id, "登录用例")
+        (self.dir / "a.png").write_bytes(b"png")
+        self.file_row = self.store.create_project_file(
+            self.project.id, str(self.dir / "a.png"), "设计稿/a.png"
+        )
+
+    def _nodes(self):
+        return self.store.read_canvas_doc(self.canvas_row["id"])["doc"]["nodes"]
+
+    def _edges(self):
+        return self.store.read_canvas_doc(self.canvas_row["id"])["doc"]["edges"]
+
+    def test_add_nodes_of_each_kind(self):
+        item_node = self.store.add_canvas_node(self.canvas_row["id"], "item", ref_id=self.item.id, x=1, y=2)
+        sticky = self.store.add_canvas_node(self.canvas_row["id"], "sticky", text="记一笔")
+        self.assertEqual(item_node["kind"], "item")
+        self.assertEqual(sticky["text"], "记一笔")
+        self.assertEqual(len(self._nodes()), 2)
+
+    def test_reference_must_belong_to_project(self):
+        other_project = self.store.create_project("别的", path=str(self.other))
+        self.store.set_project_paths(other_project.id, [str(self.other)])
+        foreign = self.store.create_work_item(other_project.id, "别人家的工单")
+        with self.assertRaises(ValidationError) as ctx:
+            self.store.add_canvas_node(self.canvas_row["id"], "item", ref_id=foreign.id)
+        self.assertEqual(ctx.exception.field, "ref_id")
+
+    def test_soft_deleted_item_is_rejected(self):
+        self.store.delete_work_item(self.item.id)
+        with self.assertRaises(ValidationError):
+            self.store.add_canvas_node(self.canvas_row["id"], "item", ref_id=self.item.id)
+
+    def test_missing_ref_is_rejected(self):
+        with self.assertRaises(ValidationError):
+            self.store.add_canvas_node(self.canvas_row["id"], "case", ref_id="nope")
+
+    def test_update_and_delete_node_cascade(self):
+        left = self.store.add_canvas_node(self.canvas_row["id"], "sticky", text="左")
+        right = self.store.add_canvas_node(self.canvas_row["id"], "sticky", text="右")
+        self.store.add_canvas_edge(self.canvas_row["id"], left["id"], right["id"])
+        moved = self.store.update_canvas_node(self.canvas_row["id"], left["id"], {"x": 9, "y": 8})
+        self.assertEqual((moved["x"], moved["y"]), (9.0, 8.0))
+        result = self.store.delete_canvas_node(self.canvas_row["id"], right["id"])
+        self.assertEqual(result["edges_removed"], 1)
+        self.assertEqual([node["id"] for node in self._nodes()], [left["id"]])
+        self.assertEqual(self._edges(), [])
+
+    def test_edge_cycle_rejected(self):
+        a = self.store.add_canvas_node(self.canvas_row["id"], "sticky")
+        b = self.store.add_canvas_node(self.canvas_row["id"], "sticky")
+        c = self.store.add_canvas_node(self.canvas_row["id"], "sticky")
+        self.store.add_canvas_edge(self.canvas_row["id"], a["id"], b["id"])
+        self.store.add_canvas_edge(self.canvas_row["id"], b["id"], c["id"])
+        with self.assertRaises(CanvasCycleError):
+            self.store.add_canvas_edge(self.canvas_row["id"], c["id"], a["id"])
+
+    def test_self_and_duplicate_edges_rejected(self):
+        a = self.store.add_canvas_node(self.canvas_row["id"], "sticky")
+        b = self.store.add_canvas_node(self.canvas_row["id"], "sticky")
+        self.store.add_canvas_edge(self.canvas_row["id"], a["id"], b["id"])
+        with self.assertRaises(CanvasError) as ctx:
+            self.store.add_canvas_edge(self.canvas_row["id"], a["id"], b["id"])
+        self.assertEqual(ctx.exception.kind, "validation")
+        with self.assertRaises(CanvasError) as ctx:
+            self.store.add_canvas_edge(self.canvas_row["id"], a["id"], a["id"])
+        self.assertEqual(ctx.exception.kind, "validation")
+
+    def test_delete_edge_keeps_nodes(self):
+        a = self.store.add_canvas_node(self.canvas_row["id"], "sticky")
+        b = self.store.add_canvas_node(self.canvas_row["id"], "sticky")
+        edge = self.store.add_canvas_edge(self.canvas_row["id"], a["id"], b["id"])
+        self.assertEqual(self.store.delete_canvas_edge(self.canvas_row["id"], edge["id"]),
+                         {"deleted": True})
+        self.assertEqual(len(self._nodes()), 2)
+        self.assertEqual(self._edges(), [])
+
+    def test_editing_missing_or_corrupt_canvas_is_rejected(self):
+        path = self._file(self.canvas_row)
+        path.rename(path.with_name("gone.bak"))
+        with self.assertRaises(CanvasError) as ctx:
+            self.store.add_canvas_node(self.canvas_row["id"], "sticky")
+        self.assertEqual(ctx.exception.kind, "missing")
+        path.write_text("{oops", encoding="utf-8")
+        with self.assertRaises(CanvasError) as ctx:
+            self.store.save_canvas_view(self.canvas_row["id"], 1.0, 0.0, 0.0)
+        self.assertEqual(ctx.exception.kind, "corrupt")
+
+    def test_view_is_saved_without_touching_updated_at(self):
+        before = self.store.list_canvases(self.project.id)[0]["updated_at"]
+        self.assertEqual(self.store.save_canvas_view(self.canvas_row["id"], 0.5, -3, 4), {"saved": True})
+        self.assertEqual(self.store.read_canvas_doc(self.canvas_row["id"])["doc"]["view"],
+                         {"zoom": 0.5, "pan_x": -3.0, "pan_y": 4.0})
+        self.assertEqual(self.store.list_canvases(self.project.id)[0]["updated_at"], before)
+
+    def test_summaries_reflect_source_and_deletion(self):
+        result = self.store.canvas_ref_summaries(
+            self.project.id, {"item": [self.item.id], "case": [self.case.id], "file": [self.file_row.id]})
+        self.assertEqual(result["item"][self.item.id]["summary"], "REQ-001 第一件事")
+        self.assertEqual(result["case"][self.case.id]["summary"], "TC-001 登录用例")
+        self.assertEqual(result["file"][self.file_row.id]["summary"], "a.png")
+        self.assertFalse(result["item"][self.item.id]["deleted"])
+        self.store.update_work_item(self.item.id, title="改过的标题")
+        again = self.store.canvas_ref_summaries(self.project.id, {"item": [self.item.id]})
+        self.assertEqual(again["item"][self.item.id]["title"], "改过的标题")
+        self.store.delete_work_item(self.item.id)
+        soft = self.store.canvas_ref_summaries(self.project.id, {"item": [self.item.id]})
+        self.assertTrue(soft["item"][self.item.id]["deleted"])
+        self.assertEqual(soft["item"][self.item.id]["summary"], "REQ-001 改过的标题")
+        self.store.delete_test_case(self.case.id)
+        gone = self.store.canvas_ref_summaries(self.project.id, {"case": [self.case.id]})
+        self.assertEqual(gone["case"], {})
+        self.assertEqual(self.store.canvas_ref_summaries(self.project.id, {}),
+                         {"item": {}, "case": {}, "file": {}})
 
 
 if __name__ == "__main__":

@@ -551,7 +551,7 @@ _SCHEMA = "\n".join(
         _AUTOMATION_RUNS_TABLE,
         *_AUTOMATION_INDEXES,
         _CANVASES_TABLE,
-        _CANVASES_INDEX,
+        *_CANVASES_INDEX,
     )
 )
 
