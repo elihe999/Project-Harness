@@ -1012,6 +1012,21 @@ class ProjectFilesApiTestCase(ApiTestCase):
         self.assertTrue(all(not f["missing"] for f in result["added"]))
         self.assertEqual(len(self.api.list_project_files(self.blog.id)["files"]), 2)
 
+    def test_file_kind_is_derived_from_extension(self):
+        cases = [
+            ("需求.md", "document", "文档"),
+            ("截图.PNG", "image", "图片"),
+            ("演示.mp4", "video", "视频"),
+            ("录音.mp3", "audio", "音频"),
+            ("打包.zip", "file", "文件"),
+            ("README", "file", "文件"),
+        ]
+        for name, kind, label in cases:
+            doc = self.tmp / name
+            doc.write_text("x", encoding="utf-8")
+            file = self.api.save_project_file(self.blog.id, str(doc), name)["file"]
+            self.assertEqual((file["kind"], file["kind_label"]), (kind, label), name)
+
     def test_snapshot_is_one_off_and_missing_is_live(self):
         doc = self.tmp / "需求.md"
         doc.write_text("v1", encoding="utf-8")

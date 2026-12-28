@@ -56,6 +56,37 @@ class StatusDef:
 PRIORITIES = ("high", "medium", "low")
 PRIORITY_LABELS = {"high": "高", "medium": "中", "low": "低"}
 
+# 资料的“类型”：只按扩展名归类，用来在列表里分出图片 / 视频 / 音频 / 文档；
+# 认不出来的（包括没有扩展名的）统一算“文件”。不落库，每次读取时按 path 现算。
+FILE_KIND_EXTENSIONS = {
+    "image": (
+        "png", "jpg", "jpeg", "gif", "bmp", "webp", "svg", "ico", "tif", "tiff", "heic", "avif",
+    ),
+    "video": (
+        "mp4", "mov", "avi", "mkv", "wmv", "flv", "webm", "m4v", "mpg", "mpeg", "ts", "3gp", "rmvb",
+    ),
+    "audio": (
+        "mp3", "wav", "flac", "aac", "ogg", "m4a", "wma", "opus", "aiff", "aif", "amr", "mid", "midi",
+    ),
+    "document": (
+        "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "txt", "md", "markdown", "csv", "tsv",
+        "rtf", "odt", "ods", "odp", "htm", "html", "json", "xml", "yaml", "yml", "log", "epub",
+    ),
+}
+# 键的顺序就是界面上「类型」下拉的顺序（文档 / 图片 / 视频 / 音频 / 文件）
+FILE_KIND_LABELS = {"document": "文档", "image": "图片", "video": "视频", "audio": "音频", "file": "文件"}
+
+
+def file_kind(path) -> str:
+    """按扩展名判定资料类型；没有扩展名或认不出来时返回 "file"（“文件”）。"""
+    name = str(path or "").replace("\\", "/").rsplit("/", 1)[-1]
+    ext = name.rsplit(".", 1)[-1].lower() if "." in name.strip(".") else ""
+    for kind, suffixes in FILE_KIND_EXTENSIONS.items():
+        if ext in suffixes:
+            return kind
+    return "file"
+
+
 # 新建工单时没有指定类型就用它
 DEFAULT_TYPE_KEY = "requirement"
 

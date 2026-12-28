@@ -46,6 +46,7 @@ from . import (
     zentao,
 )
 from .models import (
+    FILE_KIND_LABELS,
     ITERATION_KIND_LABELS,
     LINK_RELATION_LABELS,
     ACTIVITY_FIELD_LABELS,
@@ -65,6 +66,7 @@ from .models import (
     TestPlan,
     TestRun,
     WorkItem,
+    file_kind,
 )
 from .storage import DuplicateNameError, NotFoundError, Store, ValidationError
 
@@ -266,12 +268,15 @@ def _run_json(run: TestRun) -> Dict[str, Any]:
 
 
 def _file_json(file: ProjectFile) -> Dict[str, Any]:
-    """资料记录 + 实时状态：missing 不落库，每次读取时按真实路径判断。"""
+    """资料记录 + 实时状态：missing / kind 都不落库，每次读取时按真实路径算。"""
     data = asdict(file)
     real = Path(file.path)
     data["name"] = real.name or file.vpath.rsplit("/", 1)[-1]
     data["folder"] = file.vpath.rsplit("/", 1)[0] if "/" in file.vpath else ""
     data["missing"] = not real.is_file()
+    kind = file_kind(file.path or file.vpath)
+    data["kind"] = kind
+    data["kind_label"] = FILE_KIND_LABELS[kind]
     return data
 
 

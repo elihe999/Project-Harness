@@ -207,6 +207,7 @@ const state = {
   files: [], // 项目资料（本机路径引用 + 虚拟路径）
   folders: [], // 项目虚拟文件夹（落库，允许空文件夹）
   fileKeyword: '',
+  fileKind: '', // 资料的类型筛选：'' 全部 / document / image / video / audio / file
   fileSelectedId: null, // 资料详情右栏当前选中的资料 id
   fileDetailNote: '', // 右栏备注输入框的内容（可能有未保存的修改）
   fileAddPaths: [], // 刚从系统对话框选中的文件或文件夹
@@ -749,6 +750,7 @@ const el = {
   automationRunsRows: $('automation-runs-rows'),
   automationRunsBlank: $('automation-runs-blank'),
   filesSearch: $('files-search'),
+  filesKind: $('files-kind-filter'),
   filesTable: $('files-table'),
   filesRows: $('files-rows'),
   filesError: $('files-error'),
@@ -763,6 +765,7 @@ const el = {
   filesDetail: $('files-detail'),
   filesDetailPlaceholder: $('files-detail-placeholder'),
   filesDetailBody: $('files-detail-body'),
+  fileDetailKind: $('file-detail-kind'),
   fileDetailStatus: $('file-detail-status'),
   fileDetailSize: $('file-detail-size'),
   fileDetailTitle: $('file-detail-title'),
@@ -5317,6 +5320,14 @@ function renderTests() {
 
 // ── 渲染：资料（本机路径引用 + 软件内虚拟相对路径） ──────────
 
+/** 资料类型的兜底文案：正常取后端给的 kind_label，这里只防旧数据 / 缓存里的记录缺字段。 */
+const FILE_KIND_LABELS = { document: '文档', image: '图片', video: '视频', audio: '音频', file: '文件' };
+
+function fileKindOf(file) {
+  const kind = file.kind || 'file';
+  return { kind, label: file.kind_label || FILE_KIND_LABELS[kind] || '文件' };
+}
+
 function formatFileSize(size) {
   const bytes = Number(size) || 0;
   if (bytes < 1024) return bytes ? `${bytes} B` : '—';
@@ -5325,8 +5336,12 @@ function formatFileSize(size) {
 }
 
 function renderFiles() {
-  const files = state.files;
-  const folders = state.folders;
+  // 类型筛选是前端过滤：后端一次返回这个项目的全部资料，切类型不用再请求
+  const files = state.fileKind
+    ? state.files.filter((entry) => (entry.kind || 'file') === state.fileKind)
+    : state.files;
+  // 文件夹没有类型，选了类型就一起收起来
+  const folders = state.fileKind ? [] : state.folders;
   el.filesError.hidden = !state.filesError;
   el.filesErrorText.textContent = state.filesError
     ? `${state.filesError}${files.length || folders.length ? '；当前显示的是旧数据，可能已过期。' : ''}`
@@ -5335,20 +5350,20 @@ function renderFiles() {
     state.fileSelectedId = null;
     state.fileDetailNote = '';
   }
-  el.filesCount.textContent = String(files.length + folders.length);
+  // 页签角标是全部资料数，不跟着类型筛选缩水
+  el.filesCount.textContent = String(state.files.length + state.folders.length);
   el.filesAddManual.hidden = state.hasDialogs;
   el.filesAdd.hidden = !state.hasDialogs;
   el.filesAddFolder.hidden = !state.hasDialogs;
   const empty = !files.length && !folders.length;
   el.filesTable.hidden = empty;
   el.filesBlank.hidden = !empty || !state.projectId;
-  el.filesBlank.querySelector('.blank__title').textContent = state.fileKeyword
-    ? '没有符合条件的资料'
-    : '还没有关联资料';
-  el.filesBlank.querySelector('.blank__text').textContent = state.fileKeyword
-    ? '换个关键字再试试。'
+  const filtered = Boolean(state.fileKeyword) || Boolean(state.fileKind);
+  el.filesBlank.querySelector('.blank__title').textContent = filtered ? '没有符合条件的资料' : '还没有关联资料';
+  el.filesBlank.querySelector('.blank__text').textContent = filtered
+    ? '换个类型或关键字再试试。'
     : '批量导入电脑本地的文件或文件夹（只记录路径引用，不复制文件内容），或新建只存在于软件内的虚拟文件夹。';
-  el.filesBlankAction.hidden = Boolean(state.fileKeyword);
+  el.filesBlankAction.hidden = filtered;
   el.filesBlankAction.textContent = state.hasDialogs ? '添加文件' : '手工登记';
   el.filesRows.replaceChildren(
     ...folders.map((folder) => {
@@ -5366,6 +5381,7 @@ function renderFiles() {
               </div>
             </div>
           </td>
+          <td class="file-kind">—</td>
           <td class="time">—</td>
           <td><span class="pill" data-file-status="folder">文件夹</span></td>
           <td class="file-note" data-has-note="false">—</td>
@@ -5384,6 +5400,7 @@ function renderFiles() {
       row.tabIndex = file.id === state.fileSelectedId || (!state.fileSelectedId && index === 0) ? 0 : -1;
       if (file.id === state.fileSelectedId) row.setAttribute('aria-current', 'true');
       const folder = file.folder ? `${file.folder}/` : '';
+      const kind = fileKindOf(file);
       row.innerHTML = String(
         html`<td>
             <div class="file-vpath">
@@ -5394,6 +5411,7 @@ function renderFiles() {
               </div>
             </div>
           </td>
+          <td class="file-kind"><span class="pill" data-file-kind="${kind.kind}">${kind.label}</span></td>
           <td class="time">${formatFileSize(file.size)}</td>
           <td><span class="pill" data-file-status="${file.missing ? 'missing' : 'ok'}">${file.missing ? '文件已移动' : '正常'}</span></td>
           <td class="file-note" data-has-note="${file.note ? 'true' : 'false'}" title="${file.note || ''}">${file.note || '—'}</td>
@@ -5418,6 +5436,9 @@ function renderFileDetail() {
   el.filesDetailPlaceholder.hidden = Boolean(file);
   el.filesDetailBody.hidden = !file;
   if (!file) return;
+  const kind = fileKindOf(file);
+  el.fileDetailKind.textContent = kind.label;
+  el.fileDetailKind.dataset.fileKind = kind.kind;
   el.fileDetailStatus.textContent = file.missing ? '文件已移动' : '正常';
   el.fileDetailStatus.dataset.fileStatus = file.missing ? 'missing' : 'ok';
   el.fileDetailSize.textContent = formatFileSize(file.size);
@@ -6861,7 +6882,9 @@ async function selectProject(projectId) {
   el.testSearch.value = '';
   state.files = [];
   state.fileKeyword = '';
+  state.fileKind = '';
   el.filesSearch.value = '';
+  el.filesKind.value = '';
   saveSetting('last_project', projectId);
   await reloadAndRender();
   // 上面的 reloadAndRender 用的是刚清空的列表，这里补当前项目的迭代，迭代下拉才和项目对得上
@@ -8735,6 +8758,11 @@ function bind() {
       state.fileKeyword = el.filesSearch.value;
       refreshFiles().catch(reportError);
     }, 150);
+  });
+  // 类型筛选只重画列表，数据已经在 state.files 里
+  el.filesKind.addEventListener('change', () => {
+    state.fileKind = el.filesKind.value;
+    renderFiles();
   });
 
   // 测试：用例库 / 测试计划
@@ -10888,6 +10916,8 @@ window.harness = {
       folder: entry.folder,
       note: entry.note,
       size: entry.size,
+      kind: entry.kind,
+      kindLabel: entry.kind_label,
       missing: entry.missing,
     })),
     folders: state.folders.map((entry) => ({
@@ -10899,6 +10929,7 @@ window.harness = {
     folderDialog: el.folderDialog.open,
     fileAddDialog: el.fileAddDialog.open,
     fileDialog: el.fileDialog.open,
+    fileKind: state.fileKind,
     fileSelectedId: state.fileSelectedId,
     fileDetail: el.filesDetailBody.hidden
       ? null
@@ -11064,9 +11095,11 @@ window.harness = {
     state.testKeyword = '';
     state.files = [];
     state.fileKeyword = '';
+    state.fileKind = '';
     state.fileSelectedId = null;
     state.fileDetailNote = '';
     el.filesSearch.value = '';
+    el.filesKind.value = '';
     state.section = 'items';
     state.itemView = 'list';
     state.testView = 'cases';

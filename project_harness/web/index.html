@@ -840,6 +840,17 @@
             <svg class="icon" aria-hidden="true"><use href="#i-search"></use></svg>
             <input type="search" class="search__input" id="files-search" placeholder="搜索虚拟路径或备注" aria-label="搜索资料" autocomplete="off">
           </label>
+          <div class="toolbar__select">
+            <label class="segmented__label" for="files-kind-filter">类型</label>
+            <select class="field__input field__input--sm" id="files-kind-filter" aria-label="按类型筛选资料">
+              <option value="">全部类型</option>
+              <option value="document">文档</option>
+              <option value="image">图片</option>
+              <option value="video">视频</option>
+              <option value="audio">音频</option>
+              <option value="file">文件</option>
+            </select>
+          </div>
           <div class="toolbar__end">
             <button type="button" class="button button--ghost" id="files-add-manual" hidden>手工登记</button>
             <button type="button" class="button button--ghost" id="files-new-folder">
@@ -864,6 +875,7 @@
               <thead>
                 <tr>
                   <th scope="col" id="files-column-name">虚拟路径</th>
+                  <th scope="col" class="col-files-kind">类型</th>
                   <th scope="col" class="col-date">大小</th>
                   <th scope="col" class="col-status">状态</th>
                   <th scope="col">备注</th>
@@ -895,6 +907,7 @@
             <article class="detail__body" id="files-detail-body" hidden>
               <header class="detail__head">
                 <div class="detail__ref-row">
+                  <span class="pill" id="file-detail-kind"></span>
                   <span class="pill" id="file-detail-status"></span>
                   <span class="detail__hint" id="file-detail-size"></span>
                 </div>

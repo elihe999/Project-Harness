@@ -3925,6 +3925,11 @@ tr[data-tested='false'] .time {
   text-align: right;
 }
 
+/* 资料的类型列（图片 / 视频 / 音频 / 文档 / 文件）：按扩展名现算，只放一个胶囊 */
+.col-files-kind {
+  width: 88px;
+}
+
 .file-vpath {
   display: flex;
   align-items: center;
