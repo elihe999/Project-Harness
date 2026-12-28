@@ -2231,9 +2231,11 @@ async function setShowArchived(value) {
   if (!exists) {
     state.projectId = state.projects.length ? state.projects[0].id : null;
     state.selectedId = null;
+    resetIterationState();
     saveSetting('last_project', state.projectId || '');
   }
   await reloadAndRender();
+  await refreshIterations().catch(() => {});
 }
 
 /** 归档列表：设置页「归档」分类里展示名称、创建时间、归档时间和恢复按钮。 */
@@ -2869,7 +2871,7 @@ function renderIterationFilter() {
   none.value = 'none';
   none.textContent = '无归属';
   select.append(none);
-  state.iterations.forEach((it) => {
+  iterationList().forEach((it) => {
     const option = document.createElement('option');
     option.value = it.id;
     option.textContent = `${it.kind_label}｜${it.name}`;
@@ -3375,6 +3377,18 @@ function renderDetail() {
 
 // ── 渲染：规划与关系 / 活动流（P1） ─────────────────────────
 
+/** 当前项目名下的迭代。state.iterations 里可能还留着上一个项目的那份，项目对不上就当空。 */
+function iterationList() {
+  return state.iterationsProjectId === state.projectId ? state.iterations : [];
+}
+
+/** 项目变了：迭代列表、迭代归属标记与迭代筛选一起作废（重新加载交给 refreshIterations）。 */
+function resetIterationState() {
+  state.iterations = [];
+  state.iterationsProjectId = '';
+  state.iterationFilter = '';
+}
+
 /** 迭代（时间盒）列表按项目隔离：切项目、进出详情、打开管理对话框都走这里。
  *  用 projectId 认领结果，慢请求回来时项目已经切走就丢弃，
  *  免得把上一个项目的迭代写回 state（下拉里就会出现别的项目的迭代）。 */
@@ -3383,6 +3397,7 @@ async function refreshIterations() {
   const result = await call('list_iterations', projectId);
   if (state.projectId !== projectId) return false;
   state.iterations = result.ok ? result.iterations : [];
+  state.iterationsProjectId = projectId;
   if (
     state.iterationFilter &&
     state.iterationFilter !== 'none' &&
@@ -3404,7 +3419,7 @@ async function refreshPlanning() {
 function renderPlanning() {
   const item = currentItem();
   if (!item) return;
-  const iteration = state.iterations.find((it) => it.id === item.iteration_id) || null;
+  const iteration = iterationList().find((it) => it.id === item.iteration_id) || null;
   const parent = item.parent_id ? findItem(item.parent_id) : null;
   const parts = [];
   parts.push(`时间盒：${iteration ? `${iteration.kind_label}｜${iteration.name}` : '无'}`);
@@ -3512,7 +3527,7 @@ async function openIterationDialog() {
 }
 
 function startEditIteration(iterationId) {
-  const it = state.iterations.find((entry) => entry.id === iterationId);
+  const it = iterationList().find((entry) => entry.id === iterationId);
   if (!it) return;
   state.iterationEditingId = iterationId;
   el.iterationName.value = it.name;
@@ -3533,7 +3548,7 @@ function cancelIterationEdit() {
 }
 
 function renderIterationRows() {
-  if (!state.iterations.length) {
+  if (!iterationList().length) {
     const li = document.createElement('li');
     li.className = 'pick-empty';
     li.textContent = '还没有时间盒，下面新建一个。';
@@ -3541,7 +3556,7 @@ function renderIterationRows() {
     return;
   }
   el.iterationRows.replaceChildren(
-    ...state.iterations.map((it) => {
+    ...iterationList().map((it) => {
       const li = document.createElement('li');
       const text = document.createElement('span');
       const head = `${it.kind_label}｜${it.name}` + (it.start_at ? `（${it.start_at} → ${it.end_at || '未定'}）` : '');
@@ -3899,11 +3914,10 @@ async function submitTerminalBug() {
 async function openPlanningDialog() {
   const item = currentItem();
   if (!item) return;
-  const [iterations, items] = await Promise.all([
-    call('list_iterations', state.projectId),
+  const [, items] = await Promise.all([
+    refreshIterations(),
     call('list_work_items', state.projectId, 'all', 'all', '', state.type),
   ]);
-  state.iterations = iterations.ok ? iterations.iterations : [];
 
   el.planningIteration.replaceChildren();
   const none = document.createElement('option');
@@ -6821,9 +6835,7 @@ async function selectProject(projectId) {
   state.keyword = '';
   state.status = 'all';
   state.priority = 'all';
-  state.iterationFilter = ''; // 迭代 id 是项目内的，切项目后旧筛选必须作废
-  state.iterations = [];
-  el.search.value = '';
+  resetIterationState(); // 迭代与迭代筛选都是项目内的，切项目后旧值必须作废  el.search.value = '';
   state.testSelectedId = null;
   state.testSelectedPlanId = null;
   state.cases = [];
@@ -6887,11 +6899,12 @@ async function toggleArchive() {
     state.items = [];
     state.stats = {};
     state.overallStats = {};
-  state.overallStats = {};
     state.counts = {};
+    resetIterationState();
     saveSetting('last_project', state.projectId || '');
   }
   await reloadAndRender();
+  await refreshIterations().catch(() => {});
   toast(next === 'archived' ? `「${project.name}」已归档` : `「${project.name}」已恢复`);
 }
 
@@ -6906,9 +6919,11 @@ async function restoreArchivedProject(projectId, projectName) {
   if (project) {
     state.projectId = project.id;
     state.project = project;
+    resetIterationState();
     saveSetting('last_project', project.id);
   }
   await reloadAndRender();
+  await refreshIterations().catch(() => {});
   toast(`「${projectName || '项目'}」已恢复`);
   await renderArchivedProjects();
 }
@@ -9303,10 +9318,12 @@ function bind() {
         state.selectedId = null;
         state.selectedByType = {};
         state.type = state.types.length ? state.types[0].key : 'requirement';
+        resetIterationState();
         saveSetting('last_project', result.project.id);
       }
       await loadProjects();
       await reloadAndRender();
+      await refreshIterations().catch(() => {});
       toast(created ? `已创建项目「${result.project.name}」` : `已保存项目「${result.project.name}」`);
     }),
   );
@@ -10647,6 +10664,7 @@ function bindCanvasEvents() {
 
 async function bootstrap() {
   await loadProjects();
+  resetIterationState();
   if (!state.projects.length) {
     state.projectId = null;
     state.project = null;
@@ -10661,6 +10679,7 @@ async function bootstrap() {
   state.project = state.projects.find((project) => project.id === state.projectId) || null;
   if (!exists) state.selectedId = null;
   await reloadAndRender();
+  await refreshIterations().catch(() => {});
   // 首屏就把资料和测试的数量拉回来，三个分区页签的角标一开始就是准的；失败不挡启动
   await refreshFiles().catch(() => {});
   await refreshTests().catch(() => {});
@@ -10722,6 +10741,8 @@ window.harness = {
     mode: state.mode,
     hasDialogs: state.hasDialogs,
     loading: !el.loading.hidden,
+    itemsLoading: state.itemsLoading,
+
     fatal: !el.fatal.hidden,
     fatalText: el.fatalText.textContent,
     theme: currentTheme(),
@@ -10908,7 +10929,7 @@ window.harness = {
     verifyOutput: el.verifyOutput.hidden ? null : el.verifyOutput.textContent,
     itemView: state.itemView,
     iterationFilter: state.iterationFilter,
-    iterations: state.iterations.map((it) => ({ id: it.id, name: it.name, kind: it.kind, description: it.description })),
+    iterations: iterationList().map((it) => ({ id: it.id, name: it.name, kind: it.kind, description: it.description })),
     itemLinks: {
       outgoing: state.itemLinks.outgoing.map((link) => link.to_ref),
       incoming: state.itemLinks.incoming.map((link) => link.from_ref),

@@ -495,7 +495,7 @@ window.runScenarios = async function () {
     submit('prompt-form');
     await expectToast('已创建提示词「自定义审查提示词」');
     expect(text('#prompt-list').includes('自定义审查提示词'), '新提示词应进入项目提示词池');
-    expect(!$('#prompt-list .is-draft'), '保存后草稿标记应消失');
+    await until(() => !$('#prompt-list .is-draft'), '保存后草稿标记应消失');
     cancelDialog('prompt-dialog');
     await until(() => !dialogOpen('prompt-dialog'), '关闭管理 AI 提示词对话框');
   });
@@ -2013,21 +2013,18 @@ window.runScenarios = async function () {
       `新项目的迭代筛选不该出现 Sprint 1：${fresh}`,
     );
 
-    clickNode($(`#project-list .project[data-id="${ownerId}"]`), '回到原项目');
-    await until(() => state().project === owner, '切回原项目');
-    await until(() => state().iterations.some((it) => it.name === 'Sprint 1'), '原项目的 Sprint 1 还在');
-    const back = Array.from($('#iteration-filter').options).map((o) => o.textContent);
-    expect(back.some((label) => label.includes('Sprint 1')), `回到原项目后筛选里应有 Sprint 1：${back}`);
-
-    // 收拾现场：删掉临时项目，别影响后面按项目数量断言的场景
-    const temp = project('迭代隔离演示');
-    clickNode($(`#project-list .project[data-id="${temp[0]}"]`), '临时项目');
-    await until(() => state().project === '迭代隔离演示', '切到临时项目准备删除');
+    // 收拾现场：此刻临时项目正是当前项目，直接删掉，免得影响后面按项目数量断言的场景
     await until(() => !$('#delete-project').dataset.pending, '删除项目按钮可用');
     click('#delete-project');
     await until(() => dialogOpen('confirm-dialog'), '删除确认框打开');
     click('#confirm-ok');
     await until(() => !state().projects.some((entry) => entry[1] === '迭代隔离演示'), '临时项目已删除');
+
+    // 删完自动落到剩下的项目：切走只是清掉显示，原项目的数据还在
+    await until(() => state().project === owner && state().projectId === ownerId, '删完回到原项目');
+    await until(() => state().iterations.some((it) => it.name === 'Sprint 1'), '原项目的 Sprint 1 还在');
+    const back = Array.from($('#iteration-filter').options).map((o) => o.textContent);
+    expect(back.some((label) => label.includes('Sprint 1')), `回到原项目后筛选里应有 Sprint 1：${back}`);
   });
 
   await scenario('看板拖拽：卡片拖到别的列，状态跟着切换', async () => {
@@ -2276,7 +2273,7 @@ window.runScenarios = async function () {
     click('#confirm-ok');
     await until(() => !project('代码测试演示'), '演示项目被删除');
     // 删完的一瞬间 state.project 还是空的，等界面落回剩下的项目，别把这个空窗留给下一个场景
-    await until(() => state().project === '测试工程', '界面切到剩下的项目');
+    await until(() => state().project === '测试工程' && !state().itemsLoading, '界面切到剩下的项目');
     click('#section-tab-items');
     await until(() => state().section === 'items', '回到工单区');
   });
@@ -2286,7 +2283,9 @@ window.runScenarios = async function () {
     click('#tab-requirement');
     await until(() => state().type === 'requirement', '回到需求标签');
     // 键序稳定化：只比内容，不比对象键的排列顺序
+    await until(() => !state().itemsLoading, '工单列表加载完成');
     const snapshot = () => JSON.stringify(
+
       Object.entries(state().overallStats).sort(([a], [b]) => (a < b ? -1 : 1)),
     );
     const before = snapshot();
@@ -2296,8 +2295,7 @@ window.runScenarios = async function () {
     click('#tab-bug');
     // state.type 同步就变了，overallStats 要等 fetch 回来才恢复，两个一起等。
     // 前一场景删除项目的 bootstrap 可能还压在串行队列里，给足排队的时间
-    await until(() => state().type === 'bug' && snapshot() === before, '切到缺陷标签且总览未变', 20000);
-    expect(text('.legend[data-status="todo"]') === beforeLegend, '图例文字和数量不该随类型标签变化');
+    await until(() => state().type === 'bug' && snapshot() === before, '切到缺陷标签且总览未变', 20000);    expect(text('.legend[data-status="todo"]') === beforeLegend, '图例文字和数量不该随类型标签变化');
 
     click('.legend[data-status="done"]');
     await until(() => state().status === 'done', '点图例按状态筛选');
@@ -2458,10 +2456,10 @@ window.runScenarios = async function () {
       '「自动 vibe coding」菜单项',
     );
     await until(() => dialogOpen('vibe-dialog'), 'vibe 对话框再次打开');
-    await until(() => $('#vibe-template') && $('#vibe-template').value, '模板下拉再次加载');
-    expect(
-      $('#vibe-template').value === defaultId,
-      `重新打开应仍默认带出原模板：${$('#vibe-template').value} != ${defaultId}`,
+    // 下拉先是灌选项、之后才把工单的生效模板选上，直接等它变成原模板（等"有值"会撞上中间态）
+    await until(
+      () => $('#vibe-template') && $('#vibe-template').value === defaultId,
+      `重新打开应仍默认带出原模板：${$('#vibe-template') ? $('#vibe-template').value : '→ 没有下拉'} != ${defaultId}`,
     );
     click('#vibe-form .dialog__actions [data-close]');
     await until(() => !dialogOpen('vibe-dialog'), 'vibe 对话框关闭');
