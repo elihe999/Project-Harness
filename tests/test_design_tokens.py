@@ -81,7 +81,6 @@ def contrast(first, second) -> float:
 
 # 下面每个条目是 (说明, 前景, 背景)，前景 / 背景都是“从一套令牌算出颜色”的函数
 solid = lambda name: lambda tokens: parse_color(tokens[name])  # noqa: E731
-fixed = lambda value: lambda tokens: parse_color(value)  # noqa: E731
 tint = lambda name, share, base: (  # noqa: E731  color-mix(in srgb, var(--name) share%, transparent) 叠在 base 上
     lambda tokens: over(parse_color(tokens[name])[:3] + (share,), parse_color(tokens[base])))
 soft = lambda name, base: (  # noqa: E731  rgba() 形式的柔和底色叠在 base 上
@@ -99,7 +98,7 @@ TEXT_PAIRS = [
     ("次要文字 / 选中的行", solid("fg-2"), solid("surface-active")),
     ("次要文字 / 悬停的行", solid("fg-2"), solid("surface-hover")),
     ("提示条文字", solid("on-inverse"), solid("surface-inverse")),
-    ("主按钮文字", fixed("#ffffff"), solid("accent-fill")),
+    ("主按钮文字", solid("on-accent"), solid("accent-fill")),
     ("危险按钮文字", solid("on-danger"), solid("danger-fill")),
     ("错误文字 / 面板", DANGER_TEXT, solid("surface")),
     ("错误文字 / 错误摘要的浅色底", DANGER_TEXT, soft("danger-soft", "surface")),

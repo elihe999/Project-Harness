@@ -52,6 +52,7 @@
   --accent-fill: #5e6ad2;
   --accent-hover: #4d59c2;
   --accent-soft: rgba(94, 106, 210, 0.12);
+  --on-accent: #ffffff;
   --danger: #c9372c;
   --danger-fill: #c9372c;
   --danger-hover: #b32e24;
@@ -73,12 +74,12 @@
   /* 字体：固定字族，避免 Windows WebView2 下可变字体的光学尺寸导致中文发虚。
    * 正文和标题的中文都用微软雅黑：混用雅黑与 Noto Sans SC 会让同一屏出现两种汉字骨架，
    * 笔画粗细对不上，看上去更糊。等宽的拉丁字形来自打包的 JetBrains Mono，汉字交给雅黑。 */
-  --font-sans: "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", "Noto Sans SC", "PingFang SC", system-ui, sans-serif;
-  --font-display: "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", "Noto Sans SC", "PingFang SC", sans-serif;
+  --font-sans: "Inter", "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", "Noto Sans SC", "PingFang SC", system-ui, sans-serif;
+  --font-display: "Inter", "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", "Noto Sans SC", "PingFang SC", sans-serif;
   --font-mono: "JetBrains Mono", "Cascadia Mono", "Microsoft YaHei UI", ui-monospace, Consolas, monospace;
   --text-xs: 12px;
   --text-base: 14px;
-  --text-xl: 20px;
+  --text-xl: 24px;
   --w-regular: 400;
   --w-medium: 500;
   --w-semibold: 600;
@@ -98,7 +99,7 @@
   --radius-sm: 4px;
   --radius-md: 6px;
   --radius-lg: 8px;
-  --radius-xl: 12px;
+  --radius-xl: 16px;
   --radius-pill: 999px;
   /* 旧规则里的别名：全部映射到既有令牌，不引入新的颜色 / 尺寸 */
   --bg-1: var(--bg);
@@ -125,35 +126,39 @@
 :root[data-theme="dark"] {
   color-scheme: dark;
 
-  --bg: #0f1011;
-  --surface: #161719;
-  --surface-hover: #1d1e21;
-  --surface-active: #26272c;
-  --surface-inverse: #f2f3f5;
+  /* WattVision 式深色数据面板：#121212 底、#1E1E1E 卡片、#00E5FF 青色强调、
+   * #FF453A 告警红、#32D74B 正常绿；所有组合仍要过对比度门槛 */
+  --bg: #121212;
+  --surface: #1e1e1e;
+  --surface-hover: #252525;
+  --surface-active: #2c2c2e;
+  --surface-inverse: #f2f2f7;
   --surface-inverse-hover: #ffffff;
-  --on-inverse: #16181c;
-  --fg: #f2f3f5;
-  --fg-2: #a0a5ae;
-  --fg-3: #7b808a;
-  --border: rgba(255, 255, 255, 0.08);
-  --border-strong: rgba(255, 255, 255, 0.38);
-  --accent: #9497f7;
-  --accent-hover: #6f7ae0;
-  --accent-soft: rgba(148, 151, 247, 0.2);
-  --danger: #ff8a80;
-  --danger-fill: #d13d30;
-  --danger-hover: #c9372c;
-  --on-danger: #ffffff;
-  --danger-soft: rgba(255, 138, 128, 0.14);
-  --danger-text: #ff8a80;
+  --on-inverse: #121212;
+  --fg: #ffffff;
+  --fg-2: #98989d;
+  --fg-3: #6e6e73;
+  --border: #2c2c2e;
+  --border-strong: #7c7c82;
+  --accent: #00e5ff;
+  --accent-fill: #00e5ff;
+  --accent-hover: #33ebff;
+  --accent-soft: rgba(0, 229, 255, 0.14);
+  --on-accent: #121212;
+  --danger: #ff453a;
+  --danger-fill: #ff453a;
+  --danger-hover: #ff6259;
+  --on-danger: #121212;
+  --danger-soft: #3a1c1c;
+  --danger-text: #ff453a;
   --danger-inverse: #c9372c;
-  --ok: #62cf98;
-  --busy: #e8c04a;
-  --busy-text: #e6c766;
-  --idle: #9298a1;
-  --urgent: #ffa276;
-  --focus: #c9ced6;
-  --backdrop: rgba(0, 0, 0, 0.6);
+  --ok: #32d74b;
+  --busy: #ffd60a;
+  --busy-text: #ffd60a;
+  --idle: #98989d;
+  --urgent: #ff9f0a;
+  --focus: #00e5ff;
+  --backdrop: rgba(0, 0, 0, 0.7);
 
   --shadow-dialog: 0 0 0 1px rgba(0, 0, 0, 0.6), 0 8px 24px rgba(0, 0, 0, 0.5),
     0 24px 56px rgba(0, 0, 0, 0.6);
@@ -382,7 +387,7 @@ button {
 .button--primary {
   background: var(--accent-fill);
   border-color: transparent;
-  color: #fff;
+  color: var(--on-accent);
 }
 
 .button--primary:hover {
@@ -471,9 +476,9 @@ button {
 }
 
 .kbd--on-accent {
-  background: transparent; /* 不再叠一层半透明白：白字直接压在强调色上才有 4.5:1 以上 */
+  background: transparent; /* 不再叠一层半透明白：文字直接压在强调色上才有 4.5:1 以上 */
   box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.38);
-  color: #fff;
+  color: var(--on-accent);
 }
 
 .kbd--static {
@@ -1307,6 +1312,7 @@ button {
   height: 40px;
   padding: 0 var(--space-12);
   overflow: hidden;
+  border-bottom: 1px solid var(--border);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -1736,8 +1742,9 @@ tr[data-role="cancelled"] .item__text {
   flex-wrap: wrap;
   align-items: center;
   gap: var(--space-8);
-  padding: var(--space-8) var(--space-10);
-  border: 1px solid var(--danger);
+  padding: var(--space-8) var(--space-12);
+  border: 0;
+  border-left: 4px solid var(--danger);
   border-radius: var(--radius-md);
   background: var(--danger-soft);
   color: var(--danger-text);
@@ -4949,7 +4956,7 @@ tr[data-tested='false'] .time {
   flex-direction: column;
   overflow: hidden;
   border: 1px solid var(--border);
-  border-radius: var(--radius-lg);
+  border-radius: var(--radius-xl);
   background: var(--surface);
 }
 
@@ -5079,7 +5086,7 @@ tr[data-tested='false'] .time {
 .ov-card {
   background: var(--surface);
   border: 1px solid var(--border);
-  border-radius: var(--radius-lg);
+  border-radius: var(--radius-xl);
   color: var(--fg);
   font-family: var(--font-sans);
 }
@@ -5087,8 +5094,8 @@ tr[data-tested='false'] .time {
 .ov-card {
   display: flex;
   flex-direction: column;
-  gap: var(--space-6);
-  padding: var(--space-12) var(--space-16);
+  gap: var(--space-8);
+  padding: var(--space-20);
 }
 
 .ov-card__head,
@@ -5152,7 +5159,7 @@ tr[data-tested='false'] .time {
 .ov-row__percent {
   flex: none;
   color: var(--fg);
-  font: var(--w-semibold) var(--text-xs) / 18px var(--font-sans);
+  font: var(--w-semibold) var(--text-xs) / 18px var(--font-mono);
   font-variant-numeric: tabular-nums;
   letter-spacing: 0;
 }
