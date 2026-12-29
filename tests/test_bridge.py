@@ -46,6 +46,9 @@ PUBLIC_METHODS = {
     "list_item_links", "save_item_link", "delete_item_link", "list_activities",
     "scan_code_tests", "run_code_tests", "detect_runners", "check_environment",
     "list_coding_tools", "coding_prompt", "start_vibe_coding",
+    "start_coding_task", "list_coding_tasks", "get_coding_task_log",
+    "write_coding_task", "resize_coding_task", "minimize_coding_task",
+    "attach_coding_task", "cancel_coding_task", "delete_coding_task",
     "start_terminal", "read_terminal", "write_terminal", "resize_terminal", "close_terminal",
     "todoist_status", "todoist_projects", "push_to_todoist",
     "zentao_status", "zentao_save_config", "zentao_clear_config", "zentao_projects",
@@ -57,6 +60,7 @@ PUBLIC_METHODS = {
     "list_canvases", "create_canvas", "rename_canvas", "relocate_canvas", "delete_canvas",
     "open_canvas", "add_canvas_node", "update_canvas_node", "delete_canvas_node",
     "add_canvas_edge", "delete_canvas_edge", "set_canvas_edge_label", "save_canvas_view",
+    "autodraw_canvas",
     "export_canvas", "save_bytes",
 }
 
@@ -1767,6 +1771,28 @@ class CanvasApiTestCase(unittest.TestCase):
         sticky = self._add("sticky", text="便利贴", color="yellow")
         self.assertEqual(sticky["color"], "yellow")
 
+    def test_autodraw_fills_canvas_from_items(self):
+        """自动画图：补上没上画布的工单与关联用例，把关系画成带标签的连线，重复调用不再加东西。"""
+        bug = self.store.create_work_item(self.project.id, "缺陷一件", type="bug")
+        self.store.create_item_link(self.project.id, self.item.id, bug.id, "blocks")
+        case = self.store.create_test_case(self.project.id, "登录能过")
+        self.store.link_work_item_case(self.item.id, case.id)
+        # 没挂在任何工单上的用例不该跟着上画布
+        self.store.create_test_case(self.project.id, "没人用的用例")
+        result = self.api.autodraw_canvas(self.canvas_id)
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(result["added_nodes"], 3)
+        self.assertEqual(result["added_edges"], 2)
+        self.assertEqual(result["skipped_edges"], 0)
+        nodes = result["doc"]["nodes"]
+        self.assertEqual([node["summary"] for node in nodes],
+                         ["REQ-001 第一件事", "BUG-001 缺陷一件",
+                          "TC-001 登录能过"])
+        labels = sorted(edge["label"] for edge in result["doc"]["edges"])
+        self.assertEqual(labels, ["用例", "阻塞"])
+        again = self.api.autodraw_canvas(self.canvas_id)
+        self.assertEqual((again["added_nodes"], again["added_edges"]), (0, 0))
+
     def test_open_missing_and_corrupt(self):
         path = self._canvas_file()
         path.rename(path.with_name("gone.bak"))
@@ -1875,6 +1901,195 @@ class CanvasApiTestCase(unittest.TestCase):
     def test_save_bytes_unsupported_without_dialogs(self):
         api = Api(self.store, mode="serve")
         self.assertEqual(api.save_bytes("x", ""), {"ok": False, "unsupported": True})
+
+class FakeCodingSession:
+    """脚本化 PTY 会话，供 bridge 的任务端点测试注入。"""
+
+    def __init__(self, pid=5000):
+        self.pid = pid
+        self.exit_code = None
+        self.writes = []
+        self.resized = []
+        self.closed = False
+        self.interrupts = 0
+        self._pending = []
+        self._alive = True
+        self._final_code = 0
+
+    def feed(self, text):
+        self._pending.append(text)
+
+    def finish(self, code=0):
+        self._final_code = code
+        self._alive = False
+
+    def drain(self):
+        data = "".join(self._pending)
+        self._pending.clear()
+        if not self._alive:
+            self.exit_code = self._final_code
+        return data, self._alive
+
+    def write(self, data):
+        self.writes.append(data)
+
+    def interrupt(self):
+        self.interrupts += 1
+        self.writes.append("\x03")
+
+    def resize(self, cols, rows):
+        self.resized.append((cols, rows))
+
+    def close(self):
+        self.closed = True
+        self._alive = False
+
+
+class CodingTaskApiTestCase(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name)
+        self.store = Store(self.tmp / "api.db")
+        self.addCleanup(self.store.close)
+        self.ws = self.tmp / "work"
+        self.ws.mkdir()
+        self.project = self.store.create_project("编码项目", path=str(self.ws))
+        self.item = self.store.create_work_item(self.project.id, "实现搜索")
+        self.api = Api(self.store, mode="window", start_scheduler=False)
+        self.sessions = []
+        self.manager = bridge.coding_tasks.CodingTaskManager(
+            self.store, spawn=self.fake_spawn, resolve=self.fake_resolve, autostart=False,
+        )
+        self.api._coding = self.manager
+
+    def fake_spawn(self, argv, cwd):
+        session = FakeCodingSession(pid=6000 + len(self.sessions))
+        self.sessions.append(session)
+        return session
+
+    def fake_resolve(self, tool_key, prompt):
+        if tool_key != "opencode":
+            return {"ok": False, "error": "未知的 AI 开发工具", "kind": "validation"}
+        if not str(prompt or "").strip():
+            return {"ok": False, "error": "提示词是空的，没法启动", "kind": "validation"}
+        return {"ok": True, "exe": "opencode", "argv": ["opencode", "--prompt", prompt]}
+
+    def test_start_log_minimize_attach_cancel_delete(self):
+        started = self.api.start_coding_task(self.item.id, "opencode", "写搜索")
+        self.assertTrue(started["ok"], started)
+        task = started["task"]
+        self.assertEqual(task["status"], "running")
+        self.assertEqual(task["view_mode"], "window")
+        self.assertEqual(task["prompt"], "写搜索")
+        self.assertEqual(task["attempt"], 1)
+        self.assertEqual(task["status_label"], "执行中")
+        self.assertTrue(task["active"])
+
+        duplicate = self.api.start_coding_task(self.item.id, "opencode", "再来一次")
+        self.assertFalse(duplicate["ok"])
+        self.assertEqual(duplicate["kind"], "active")
+        self.assertEqual(duplicate["task_id"], task["id"])
+
+        session = self.sessions[0]
+        session.feed("hello ")
+        self.manager.tick()
+        log = self.api.get_coding_task_log(task["id"], 0)
+        self.assertTrue(log["ok"])
+        self.assertEqual(log["data"], "hello ")
+        self.assertEqual(log["cursor"], 6)
+        self.assertEqual(log["task"]["id"], task["id"])
+        self.assertTrue(log["alive"])
+        session.feed("world")
+        self.manager.tick()
+        more = self.api.get_coding_task_log(task["id"], log["cursor"])
+        self.assertEqual(more["data"], "world")
+
+        minimized = self.api.minimize_coding_task(task["id"])
+        self.assertEqual(minimized["task"]["view_mode"], "minimized")
+        self.assertEqual(minimized["task"]["status"], "running")
+        attached = self.api.attach_coding_task(task["id"])
+        self.assertEqual(attached["task"]["view_mode"], "window")
+        self.assertEqual(self.api.attach_coding_task("nope")["kind"], "not_found")
+
+        self.assertTrue(self.api.write_coding_task(task["id"], "y\r")["ok"])
+        self.assertTrue(self.api.resize_coding_task(task["id"], 100, 30)["ok"])
+        self.assertEqual(session.writes[-1], "y\r")
+        self.assertEqual(session.resized[-1], (100, 30))
+
+        cancel = self.api.cancel_coding_task(task["id"])
+        self.assertTrue(cancel["ok"])
+        self.assertTrue(cancel["cancelling"])
+        self.assertEqual(session.interrupts, 1)
+        self.assertEqual(self.api.delete_coding_task(task["id"])["kind"], "validation")
+
+        session.finish(0)
+        self.manager.tick()
+        listed = self.api.list_coding_tasks(item_id=self.item.id)
+        self.assertEqual(listed["tasks"][0]["status"], "cancelled")
+        self.assertEqual(listed["tasks"][0]["exit_code"], 0)
+        self.assertTrue(self.api.delete_coding_task(task["id"])["ok"])
+        self.assertEqual(self.api.list_coding_tasks(item_id=self.item.id)["tasks"], [])
+        self.assertEqual(self.api.delete_coding_task(task["id"])["kind"], "not_found")
+
+        # 终态后可以重跑（历史已删，attempt 从 1 重新计）；正常退出记 succeeded
+        again = self.api.start_coding_task(self.item.id, "opencode", "再跑一次")
+        self.assertTrue(again["ok"], again)
+        self.assertEqual(again["task"]["attempt"], 1)
+        self.sessions[1].finish(0)
+        self.manager.tick()
+        listed = self.api.list_coding_tasks(item_id=self.item.id)
+        self.assertEqual(listed["tasks"][0]["status"], "succeeded")
+        self.assertEqual(listed["tasks"][0]["exit_code"], 0)
+
+    def test_same_folder_queues_and_list_shows_position(self):
+        other = self.store.create_work_item(self.project.id, "另一个")
+        first = self.api.start_coding_task(self.item.id, "opencode", "先跑")
+        self.assertEqual(first["task"]["status"], "running")
+        second = self.api.start_coding_task(other.id, "opencode", "排队", str(self.ws))
+        self.assertTrue(second["ok"], second)
+        self.assertTrue(second["queued"])
+        self.assertEqual(second["task"]["status"], "queued")
+        self.assertEqual(second["task"]["queue_position"], 1)
+        queued = self.api.list_coding_tasks(active_only=True)
+        self.assertEqual(
+            [(row["id"], row.get("queue_position")) for row in queued["tasks"]],
+            [(second["task"]["id"], 1), (first["task"]["id"], None)],
+        )
+        log = self.api.get_coding_task_log(second["task"]["id"], 0)
+        self.assertEqual(log["task"]["queue_position"], 1)
+        self.assertEqual(log["data"], "")
+        cancelled = self.api.cancel_coding_task(second["task"]["id"])
+        self.assertEqual(cancelled["task"]["status"], "cancelled")
+        self.assertEqual(
+            self.api.list_coding_tasks(active_only=True)["tasks"][0]["id"], first["task"]["id"]
+        )
+
+    def test_start_validates_project_path_and_unknown_tool(self):
+        project = self.store.create_project("无目录")
+        item = self.store.create_work_item(project.id, "x")
+        missing = self.api.start_coding_task(item.id, "opencode", "hi")
+        self.assertFalse(missing["ok"])
+        self.assertEqual(missing["kind"], "info")
+        bad = self.api.start_coding_task(self.item.id, "not-a-tool", "hi")
+        self.assertFalse(bad["ok"])
+        self.assertEqual(bad["kind"], "validation")
+        self.assertEqual(self.store.list_coding_tasks(), [])
+
+    def test_startup_reconciles_leftover_active_tasks(self):
+        leftover = self.store.create_coding_task(
+            self.item.id, self.project.id, "opencode", "上次的",
+            workspace_path=str(self.ws), status="running",
+        )
+        fresh = Api(self.store, mode="window", start_scheduler=False)
+        try:
+            reconciled = self.store.get_coding_task(leftover.id)
+            self.assertEqual(reconciled.status, "lost")
+            self.assertIn("应用退出", reconciled.error)
+            self.assertTrue(reconciled.finished_at)
+        finally:
+            fresh._shutdown()
+
 
 if __name__ == "__main__":
     unittest.main()

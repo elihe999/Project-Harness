@@ -23,7 +23,9 @@
   通过 pywebview 装进原生窗口；除 pywebview（以及内嵌终端可选的 pywinpty）外没有其它第三方依赖
 - 界面不直接碰数据：所有读写经由 `bridge.Api` → `storage.Store`
 - **所有要落盘的东西都在同一个 SQLite 文件里**（项目、工单、工单类型、项目状态配置、界面偏好）。前端不用 `localStorage` /
-  `sessionStorage` / cookie；窗口用 pywebview 的隐私模式打开，WebView2 的数据目录只在运行期间存在
+  `sessionStorage` / cookie；窗口用 pywebview 的隐私模式打开，WebView2 的数据目录只在运行期间存在。
+  唯一例外是自动 vibe coding 的任务输出日志：追加文本体积大，写在数据库旁的 `logs/<库名>/coding_tasks/<task_id>.log`，
+  库里只存 `log_path`、`log_size`、`log_dropped`（超出上限裁掉的字节数）与字节游标；日志不进业务项目目录
 - 可预期的错误（输入不合法、名称重复、对象不存在、类型名下还有工单、状态名下还有工单）用返回值 `{ok: False, …}` 表达，不靠异常
 
 ---
@@ -69,6 +71,8 @@ project_harness/
   codetests.py              扫项目目录里已有的单元测试（pytest / PHPUnit）、映射回源文件、真跑一遍
   environment.py            本机开发工具监测：Git / npm / openspec / LeanSpec / Go / PHP / Java 是否安装（PATH 查找 + 版本命令），设置页「环境」用
   aicoder.py                自动 vibe coding：检测本机 AI 开发命令行工具、拼提示词、在项目目录代开终端启动
+  coding_tasks.py           自动 vibe coding 的执行层：CodingTaskManager（PTY 会话监督、日志追加、
+                            排队唤起、协作取消 / 超时、启动恢复）；不 import storage，Store 由调用方注入
   terminal.py               内嵌终端：用 pywinpty 的 Windows ConPTY 起伪终端，后台线程读、bridge 轮询转发
   todoist.py                Todoist REST v2 客户端（标准库 urllib）：projects / create / update /
                             close / reopen，以及 task_payload 这份工单→任务的字段映射
@@ -432,6 +436,20 @@ node <design 插件>/scripts/audit.mjs http://127.0.0.1:8765/ 1440,1180,900 --su
   `bridge._canvas_nodes_meta` 塞进 `node["color"]`；前端 `nodeElement` 只设 `--canvas-node-color`
   自定义属性（CSP 不允许内联 style 属性），CSS 用左侧 3px 色条 + 8% 同色底，失效节点退回中性灰。
   改了类型颜色重开画布即生效。
+- **画布自动画图**（`bridge.autodraw_canvas` → `Store.autodraw_canvas` → `canvas.plan_autodraw`）：
+  把项目里未删除的工单全部铺到画布上（按类型分列、一列 8 个后换列，新节点排在已有内容右侧），
+  并把 `item_links`（阻塞 / 关联 / 重复，标签取 `models.LINK_RELATION_LABELS`）与 `work_items.parent_id`
+  （标签「父级」）画成连线；`work_item_cases` 里挂在未删工单上的用例也一起上画布（单独成块排在工单列右侧），
+  `工单 → 用例` 画成标签「用例」的连线——**只取有工单挂着的用例**，否则整个用例库都会堆上去。
+  **只补不改**：已经在画布上的工单 / 用例不重复添加、不挪位置，已有同向连线跳过；
+  会成环的连线（`canvas.would_cycle`）计入 `skipped_edges` 跳过，不报错。
+  前端入口是工具栏「自动画图」和画布空白处右键菜单；画布已有内容时先 `confirmDialog()` 确认。
+- **画布右键菜单**（`openCanvasMenu` / `closeCanvasMenu`，元素是 `#canvas-menu`，样式复用 `.menu`）：
+  节点上是「打开详情 / 编辑文字」「删除节点」，连线上是「重命名连线 / 删除连线」，空白处是
+  「添加便利贴（落在光标位置）/ 添加元素… / 自动画图 / 适应画布」。右键不吃 `pointerdown` 的拖动与平移
+  （`beginCanvasDrag` / `beginCanvasPan` 里 `event.button` 直接返回），捕获阶段 `pointerdown` 关菜单，
+  Esc 也关。连线标签 `text` 带 `data-edge-id` 且可点：点标签等于点线（选中），双击标签或线都能改名。
+- 连线（`.canvas-edge` / `.canvas-edge-hit`）带 `vector-effect: non-scaling-stroke`：缩到 60% 时线仍 1.5px、命中区仍按屏幕像素 14px，否则自动画图排出来的关系在缩小后几乎看不见也不好点。
 - 界面偏好一律用 `saveSetting(key, value)`（`app.js`）经 `save_setting` 写进数据库，启动时从 `app_info`
   返回的 `settings` 里读。**前端不要用 `localStorage` / `sessionStorage` / cookie**（有测试盯着）。
   `saveSetting` 不阻塞当前操作（返回回执的 promise，可以 `await`），而且**不做乐观更新**：

@@ -37,6 +37,7 @@ from . import (
     aicoder,
     automation,
     canvas,
+    coding_tasks,
     codetests,
     environment,
     export,
@@ -311,6 +312,17 @@ def _activity_json(activity: Activity) -> Dict[str, Any]:
     return data
 
 
+def _coding_task_json(task, position: Optional[int] = None) -> Dict[str, Any]:
+    """执行任务的展示形态：dataclass 字段 + 前端要用的状态文案 / 活跃标记 / 排队位次。"""
+    data = asdict(task)
+    data["status_label"] = task.status_label
+    data["view_mode_label"] = task.view_mode_label
+    data["active"] = task.active
+    if task.status == "queued":
+        data["queue_position"] = position
+    return data
+
+
 def _folder_json(folder) -> Dict[str, Any]:
     """虚拟文件夹 + 展示用拆段：name 是最后一段，folder 是父目录路径。"""
     data = asdict(folder)
@@ -342,6 +354,12 @@ class Api:
         if start_scheduler:
             self._scheduler = automation.Scheduler(store, self._automation_client_factory)
             self._scheduler.start()
+        # 自动 vibe coding 任务管理器：启动时先把上次遗留的活跃任务标成 lost；
+        # 监督线程在第一次启动任务时才起（没有任务时不占后台线程；测试传
+        # start_scheduler=False 时不起线程，可手动 tick 保证确定性）
+        self._background = bool(start_scheduler)
+        self._coding = coding_tasks.CodingTaskManager(store, autostart=False)
+        self._coding.reconcile()
 
     def _automation_client_factory(self) -> "automation.ZentaoClient":
         """每次执行现读配置构造禅道客户端（配置在执行之间可能被改过）。"""
@@ -353,6 +371,17 @@ class Api:
         if self._scheduler is not None:
             self._scheduler.stop()
             self._scheduler = None
+
+    def _shutdown_coding(self) -> None:
+        """应用退出时关掉编码任务会话，把遗留的活跃任务标成 lost。"""
+        if self._coding is not None:
+            self._coding.shutdown()
+            self._coding = None
+
+    def _shutdown(self) -> None:
+        """应用退出清理：停自动化调度与编码任务管理器。"""
+        self._shutdown_automation()
+        self._shutdown_coding()
 
     def _attach_dialogs(self, dialogs) -> None:
         self._dialogs = dialogs
@@ -1556,8 +1585,120 @@ class Api:
         _project, item = self._pair(item_id)
         return {"prompt": aicoder.build_prompt(item), "ref": item.ref, "title": item.title}
 
+    # ── 自动 vibe coding 任务（后台执行，按工单记录） ─────────
+
+    def _coding_payload(self, result: Dict[str, Any]) -> Dict[str, Any]:
+        """把 manager 返回值里的 CodingTask 换成前端可序列化的字典。"""
+        data = dict(result)
+        task = data.get("task")
+        if task is not None and not isinstance(task, dict):
+            task = _coding_task_json(task)
+            data["task"] = task
+        if (
+            isinstance(task, dict)
+            and task.get("status") == "queued"
+            and task.get("queue_position") is None
+            and data.get("position")
+        ):
+            task["queue_position"] = data["position"]
+        return data
+
+    def _queued_positions(self) -> Dict[str, int]:
+        """排队中任务 id → 位次（1 开始），按 FIFO 顺序。"""
+        return {
+            row.id: index + 1 for index, row in enumerate(self._store.queued_coding_tasks())
+        }
+
+    @_endpoint()
+    def start_coding_task(
+        self, item_id: str, tool_key: str, prompt: str = "", path: str = "",
+        view_mode: str = "window",
+    ) -> Dict[str, Any]:
+        """在项目目录里后台启动一条编码任务，立即返回 task（含 id / status / queue_position）。
+
+        同一工单已有排队或执行中的任务会被拒绝（kind=active，附已有 task_id）；
+        同一工作区文件夹被占用时进 queued。path 为空用默认工作区。
+        """
+        project, item = self._pair(item_id)
+        target = self._choose_path(project, path)
+        text = (prompt or "").strip() or aicoder.build_prompt(item)
+        if self._background:
+            self._coding.start()
+        result = self._coding.start_task(
+            item.id, tool_key, text, workspace_path=target, view_mode=view_mode
+        )
+        return self._coding_payload(result)
+
+    @_endpoint()
+    def list_coding_tasks(
+        self, item_id: str = "", project_id: str = "", active_only: bool = False, limit: int = 50,
+    ) -> Dict[str, Any]:
+        """执行任务列表（新的在前）：工单详情看历史 / 总览页看排队与执行中任务。"""
+        try:
+            limit_value = int(limit)
+        except (TypeError, ValueError):
+            limit_value = 50
+        rows = self._store.list_coding_tasks(
+            item_id=item_id or None, project_id=project_id or None,
+            active_only=bool(active_only), limit=limit_value,
+        )
+        positions = self._queued_positions() if any(row.status == "queued" for row in rows) else {}
+        return {
+            "tasks": [
+                _coding_task_json(row, positions.get(row.id) if row.status == "queued" else None)
+                for row in rows
+            ]
+        }
+
+    @_endpoint()
+    def get_coding_task_log(self, task_id: str, cursor: int = 0) -> Dict[str, Any]:
+        """按字节游标增量读取任务输出；cursor 传上次返回值，0 表示从头回放。"""
+        try:
+            cursor_value = int(cursor or 0)
+        except (TypeError, ValueError):
+            cursor_value = 0
+        result = self._coding.read_log(task_id, cursor_value)
+        if not result.get("ok"):
+            return result
+        payload = self._coding_payload(result)
+        task = payload.get("task")
+        if isinstance(task, dict) and task.get("status") == "queued":
+            task["queue_position"] = self._queued_positions().get(task["id"])
+        return payload
+
+    @_endpoint()
+    def write_coding_task(self, task_id: str, data: str = "") -> Dict[str, Any]:
+        """把输入（确认 / 追问 / Ctrl-C）写进任务的伪终端。"""
+        return self._coding.write_input(task_id, data)
+
+    @_endpoint()
+    def resize_coding_task(self, task_id: str, cols: int = 120, rows: int = 30) -> Dict[str, Any]:
+        """调整任务伪终端的窗口尺寸。"""
+        return self._coding.resize_task(task_id, cols, rows)
+
+    @_endpoint()
+    def minimize_coding_task(self, task_id: str) -> Dict[str, Any]:
+        """最小化到后台列表：只改展示态，任务照常执行。"""
+        return self._coding_payload(self._coding.minimize_task(task_id))
+
+    @_endpoint()
+    def attach_coding_task(self, task_id: str, view_mode: str = "window") -> Dict[str, Any]:
+        """从后台列表点开查看：切回弹窗并接着看同一个会话的输出。"""
+        return self._coding_payload(self._coding.attach_task(task_id, view_mode))
+
+    @_endpoint()
+    def cancel_coding_task(self, task_id: str) -> Dict[str, Any]:
+        """取消任务：排队中直接取消；执行中先发 Ctrl-C，超时再强杀。"""
+        return self._coding_payload(self._coding.cancel_task(task_id))
+
+    @_endpoint()
+    def delete_coding_task(self, task_id: str) -> Dict[str, Any]:
+        """删除一条已结束的任务记录（连同日志文件）；执行中的任务不能删。"""
+        return self._coding.delete_task(task_id)
+
     @_endpoint()
     def start_vibe_coding(self, item_id: str, tool_key: str, prompt: str = "", path: str = "") -> Dict[str, Any]:
+        """旧版「外部终端窗口」启动（保留兼容）；新界面请用 start_coding_task。"""
         """在项目目录里用选中的工具、带着提示词启动开发。
 
         提示词为空时用默认拼好的那份；工具只能从白名单里选，命令与参数都由后端决定。
@@ -2339,6 +2480,19 @@ class Api:
         node = self._store.update_canvas_node(canvas_id, node_id, payload)
         project_id = self._store.get_canvas(canvas_id)["project_id"]
         return {"node": self._canvas_nodes_meta(project_id, [node])[0]}
+
+    @_endpoint()
+    def autodraw_canvas(self, canvas_id: str) -> Dict[str, Any]:
+        """自动画图：把所有工单摆上画布，并把工单关系（阻塞 / 关联 / 重复 / 父子）画成连线。"""
+        result = self._store.autodraw_canvas(canvas_id)
+        row = self._store.get_canvas(canvas_id)
+        return {
+            "canvas": row,
+            "doc": self._canvas_doc_with_meta(row["project_id"], result["doc"]),
+            "added_nodes": result["added_nodes"],
+            "added_edges": result["added_edges"],
+            "skipped_edges": result["skipped_edges"],
+        }
 
     @_endpoint()
     def delete_canvas_node(self, canvas_id: str, node_id: str) -> Dict[str, Any]:

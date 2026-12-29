@@ -943,6 +943,7 @@
         <div class="toolbar canvas-toolbar" id="canvas-toolbar">
           <button type="button" class="button button--primary" id="canvas-add-element">添加元素</button>
           <button type="button" class="button button--ghost" id="canvas-add-sticky">添加便利贴</button>
+          <button type="button" class="button button--ghost" id="canvas-autodraw">自动画图</button>
           <button type="button" class="button button--ghost" id="canvas-delete-node" disabled>删除节点</button>
           <span class="toolbar__spacer"></span>
           <button type="button" class="button button--ghost" id="canvas-zoom-out" aria-label="缩小画布">−</button>
@@ -1132,6 +1133,7 @@
 </div>
 
 <div class="menu" id="menu" role="menu" hidden></div>
+<div class="menu" id="canvas-menu" role="menu" aria-label="画布操作" hidden></div>
 
 <dialog class="dialog" id="canvas-folder-dialog" aria-labelledby="canvas-folder-title">
   <div class="form">

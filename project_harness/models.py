@@ -670,3 +670,78 @@ class Activity:
     @property
     def field_label(self) -> str:
         return ACTIVITY_FIELD_LABELS.get(self.field, self.field)
+
+
+# ── 自动 vibe coding 的执行任务 ────────────────────────────
+# 一条 coding_tasks 行是「把某条工单交给编码 Agent 跑一次」的记录：工单是需求本身，
+# 任务是这一次执行，所以一个工单可以有多条历史任务，但同时最多只有一条活跃任务。
+
+# 执行态：两个活跃态 + 五种终态。lost 是应用退出时的中断态（启动恢复时回填）。
+CODING_TASK_STATUSES = (
+    "queued", "running", "succeeded", "failed", "cancelled", "timeout", "lost",
+)
+CODING_TASK_STATUS_LABELS = {
+    "queued": "排队中",
+    "running": "执行中",
+    "succeeded": "已完成",
+    "failed": "失败",
+    "cancelled": "已取消",
+    "timeout": "已超时",
+    "lost": "已中断",
+}
+CODING_TASK_ACTIVE_STATUSES = ("queued", "running")
+CODING_TASK_TERMINAL_STATUSES = tuple(
+    status for status in CODING_TASK_STATUSES if status not in CODING_TASK_ACTIVE_STATUSES
+)
+
+# 展示态与执行态正交：最小化只是换一种展示方式，任务仍在 running。
+# 列名用 view_mode，避开 SQLite 的 VIEW 关键字。
+CODING_TASK_VIEW_MODES = ("embedded", "window", "minimized")
+CODING_TASK_VIEW_LABELS = {
+    "embedded": "内嵌面板",
+    "window": "独立弹窗",
+    "minimized": "后台列表",
+}
+
+
+@dataclass
+class CodingTask:
+    """一次 vibe coding 执行任务，挂在单条工单下。
+
+    item_id / project_id 都带外键级联；norm_path 是启动目录规范化后的绝对路径，
+    用来保证「同一个工作区文件夹不允许同时执行」。session_id 指向内存里的 PTY
+    会话，log_path 是输出日志文件的路径（库里不存日志正文，只存路径与摘要）。
+    exit_code 为 None 表示进程还没结束。
+    """
+    id: str
+    item_id: str
+    project_id: str
+    tool_key: str
+    prompt: str = ""
+    norm_path: str = ""
+    status: str = "queued"
+    view_mode: str = "embedded"
+    session_id: str = ""
+    pid: int = 0
+    attempt: int = 1
+    exit_code: Optional[int] = None
+    log_path: str = ""
+    log_size: int = 0
+    log_dropped: int = 0
+    error: str = ""
+    started_at: str = ""
+    finished_at: str = ""
+    created_at: str = ""
+    updated_at: str = ""
+
+    @property
+    def status_label(self) -> str:
+        return CODING_TASK_STATUS_LABELS.get(self.status, self.status)
+
+    @property
+    def view_mode_label(self) -> str:
+        return CODING_TASK_VIEW_LABELS.get(self.view_mode, self.view_mode)
+
+    @property
+    def active(self) -> bool:
+        return self.status in CODING_TASK_ACTIVE_STATUSES

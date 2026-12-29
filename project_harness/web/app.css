@@ -5642,6 +5642,8 @@ tr[data-tested='false'] .time {
   fill: none;
   stroke: var(--border-strong);
   stroke-width: 1.5;
+  /* 缩小画布时线条不跟着变细，否则自动画图排出来的关系在 60% 缩放下几乎看不见 */
+  vector-effect: non-scaling-stroke;
   marker-end: url(#canvas-arrow);
 }
 
@@ -5649,6 +5651,8 @@ tr[data-tested='false'] .time {
   fill: none;
   stroke: transparent;
   stroke-width: 14;
+  /* 命中区同样按屏幕像素算，缩放后仍是 14px 宽，细线也好点 */
+  vector-effect: non-scaling-stroke;
   pointer-events: stroke;
   cursor: pointer;
 }
@@ -5895,7 +5899,7 @@ tr[data-tested='false'] .time {
   stroke: var(--surface);
   stroke-width: 3px;
   paint-order: stroke;
-  pointer-events: none;
+  cursor: pointer;
   user-select: none;
 }
 

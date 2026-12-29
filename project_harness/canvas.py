@@ -497,6 +497,158 @@ def add_edge(
     return result
 
 
+# 自动画图的排版：工单按类型分列，一列放满 AUTODRAW_ROWS_PER_COLUMN 个后换下一列
+AUTODRAW_MARGIN = 60.0
+AUTODRAW_COLUMN_GAP = 250.0
+AUTODRAW_ROW_GAP = 96.0
+AUTODRAW_ROWS_PER_COLUMN = 8
+AUTODRAW_PARENT_LABEL = "父级"
+AUTODRAW_CASE_LABEL = "用例"
+
+
+def plan_autodraw(
+    doc: Doc,
+    items: List[Dict[str, Any]],
+    links: List[Dict[str, Any]],
+    now: Optional[str] = None,
+    cases: Optional[List[Dict[str, Any]]] = None,
+    case_links: Optional[List[Dict[str, Any]]] = None,
+) -> Dict[str, Any]:
+    """把所有工单（以及它们关联的测试用例）铺到画布上，并把关系画成连线。
+
+    items: [{"id", "type"}]，调用方按类型、编号排好序；
+    links: [{"from_item_id", "to_item_id", "relation_label"}]（父子关系也整理在这里）；
+    cases: [{"id", "number"}] 要上画布的用例，单独成块排在工单列的右侧；
+    case_links: [{"item_id", "case_id"}]，画成 工单 → 用例、标签「用例」的连线。
+    已经在画布上的工单 / 用例不重复添加、不挪位置；已有同向连线、成环的连线跳过。
+    返回 {"doc": 新文档, "added_nodes": n, "added_edges": n, "skipped_edges": n}。
+    """
+    result = copy.deepcopy(doc)
+    result.setdefault("nodes", [])
+    result.setdefault("edges", [])
+    cases = cases or []
+    case_links = case_links or []
+    placed = {node["ref_id"]: node["id"] for node in result["nodes"]
+              if node.get("kind") == "item" and node.get("ref_id")}
+    placed_cases = {node["ref_id"]: node["id"] for node in result["nodes"]
+                    if node.get("kind") == "case" and node.get("ref_id")}
+    missing = [item for item in items if item.get("id") and item["id"] not in placed]
+    missing_cases = [case for case in cases
+                     if case.get("id") and case["id"] not in placed_cases]
+    if len(result["nodes"]) + len(missing) + len(missing_cases) > MAX_NODES:
+        raise CanvasLimitError(
+            "画布元素上限（%d）：项目里有 %d 条工单、%d 条关联用例，先删掉一些节点再自动画图"
+            % (MAX_NODES, len(items), len(cases)))
+    # 新节点排到现有内容的右侧，不跟已经摆好的节点叠在一起
+    start_x = AUTODRAW_MARGIN
+    if result["nodes"]:
+        start_x = max(node["x"] for node in result["nodes"]) + AUTODRAW_COLUMN_GAP
+    stamp = _stamp(now)
+    column, row, current_type = 0, 0, None
+    for item in missing:
+        if item.get("type") != current_type:
+            column = 0 if current_type is None else column + 1
+            row = 0
+            current_type = item.get("type")
+        elif row >= AUTODRAW_ROWS_PER_COLUMN:
+            column += 1
+            row = 0
+        node_id = "n_%s" % uuid.uuid4().hex
+        result["nodes"].append({
+            "id": node_id,
+            "kind": "item",
+            "ref_id": item["id"],
+            "text": "",
+            "color": "",
+            "x": start_x + column * AUTODRAW_COLUMN_GAP,
+            "y": AUTODRAW_MARGIN + row * AUTODRAW_ROW_GAP,
+            "created_at": stamp,
+            "updated_at": stamp,
+        })
+        placed[item["id"]] = node_id
+        row += 1
+
+    if missing_cases:
+        # 用例排在工单列的右边，按「来源工单的高度」排序：连线尽量横着走，少穿过别的节点
+        heights = {node["id"]: node["y"] for node in result["nodes"]
+                   if node.get("kind") == "item"}
+        order: Dict[str, float] = {}
+        for link in case_links:
+            case_ref = link.get("case_id")
+            top = heights.get(placed.get(link.get("item_id") or ""))
+            if case_ref and top is not None:
+                order[case_ref] = min(order.get(case_ref, top), top)
+        missing_cases.sort(key=lambda case: (
+            order.get(case["id"], AUTODRAW_MARGIN + AUTODRAW_ROWS_PER_COLUMN * AUTODRAW_ROW_GAP),
+            case["id"]))
+        column = 0 if current_type is None else column + 1
+        row = 0
+        for case in missing_cases:
+            if row >= AUTODRAW_ROWS_PER_COLUMN:
+                column += 1
+                row = 0
+            node_id = "n_%s" % uuid.uuid4().hex
+            result["nodes"].append({
+                "id": node_id,
+                "kind": "case",
+                "ref_id": case["id"],
+                "text": "",
+                "color": "",
+                "x": start_x + column * AUTODRAW_COLUMN_GAP,
+                "y": AUTODRAW_MARGIN + row * AUTODRAW_ROW_GAP,
+                "created_at": stamp,
+                "updated_at": stamp,
+            })
+            placed_cases[case["id"]] = node_id
+            row += 1
+
+    pairs = {(edge["from_id"], edge["to_id"]) for edge in result["edges"]}
+    added_edges, skipped_edges = 0, 0
+    for link in links:
+        from_id = placed.get(link.get("from_item_id") or "")
+        to_id = placed.get(link.get("to_item_id") or "")
+        if not from_id or not to_id or from_id == to_id or (from_id, to_id) in pairs:
+            continue
+        if len(result["edges"]) >= MAX_EDGES:
+            raise CanvasLimitError("连线已达上限（%d）" % MAX_EDGES)
+        if would_cycle(result, from_id, to_id):
+            skipped_edges += 1
+            continue
+        label = (link.get("relation_label") or "").strip()
+        result["edges"].append({
+            "id": "e_%s" % uuid.uuid4().hex,
+            "from_id": from_id,
+            "to_id": to_id,
+            "label": label[:EDGE_LABEL_MAX],
+            "created_at": stamp,
+        })
+        pairs.add((from_id, to_id))
+        added_edges += 1
+    for link in case_links:
+        from_id = placed.get(link.get("item_id") or "")
+        to_id = placed_cases.get(link.get("case_id") or "")
+        if not from_id or not to_id or (from_id, to_id) in pairs:
+            continue
+        if len(result["edges"]) >= MAX_EDGES:
+            raise CanvasLimitError("连线已达上限（%d）" % MAX_EDGES)
+        if would_cycle(result, from_id, to_id):
+            skipped_edges += 1
+            continue
+        result["edges"].append({
+            "id": "e_%s" % uuid.uuid4().hex,
+            "from_id": from_id,
+            "to_id": to_id,
+            "label": AUTODRAW_CASE_LABEL,
+            "created_at": stamp,
+        })
+        pairs.add((from_id, to_id))
+        added_edges += 1
+    return {"doc": result,
+            "added_nodes": len(missing) + len(missing_cases),
+            "added_edges": added_edges,
+            "skipped_edges": skipped_edges}
+
+
 def remove_edge(doc: Doc, edge_id: str) -> Doc:
     for edge in doc.get("edges") or []:
         if edge.get("id") == edge_id:

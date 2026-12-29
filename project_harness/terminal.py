@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import os
 import threading
-from typing import List, Sequence, Tuple
+from typing import List, Optional, Sequence, Tuple
 
 try:  # 只有 Windows + 装了 pywinpty 才可用；缺了也不该让整个应用起不来
     import winpty  # type: ignore
@@ -68,6 +68,35 @@ class TermSession:
             self._buffer.clear()
             alive = self._alive
         return data, alive
+
+    @property
+    def alive(self) -> bool:
+        """会话是否还活着（读线程未因 EOF / 异常退出）。"""
+        with self._lock:
+            return self._alive
+
+    @property
+    def pid(self) -> int:
+        """子进程 pid；拿不到时返回 0。"""
+        try:
+            return int(getattr(self._proc, "pid", 0) or 0)
+        except Exception:
+            return 0
+
+    @property
+    def exit_code(self) -> Optional[int]:
+        """进程退出码；进程还在跑或底层不支持时返回 None。"""
+        try:
+            return int(self._proc.exitstatus)
+        except Exception:
+            return None
+
+    def interrupt(self) -> None:
+        """发一个 Ctrl-C，礼貌地请前台进程退出（取消任务时先走这一步）。"""
+        try:
+            self._proc.sendintr()
+        except Exception:
+            self.write("\x03")
 
     def write(self, data: str) -> None:
         if not data:

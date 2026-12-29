@@ -126,6 +126,6 @@ def run_window(store: Store, data_dir: Path, debug: bool = False) -> int:
             debug=debug,
         )
     finally:
-        api._shutdown_automation()  # 停止调度分发；进行中的执行由启动恢复兜底
+        api._shutdown()  # 停调度、关编码任务会话；进行中的执行由启动恢复兜底
         store.close()
     return 0

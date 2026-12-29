@@ -85,7 +85,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         try:
             return serve(api, port=args.port)
         finally:
-            api._shutdown_automation()  # 停止调度分发；遗留 running 由下次启动修复
+            api._shutdown()  # 停调度、关编码任务会话；遗留活跃任务由下次启动修复
             store.close()
 
     # 界面模块延迟导入：--help、--version 和 --serve 都不依赖 pywebview。

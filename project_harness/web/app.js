@@ -577,6 +577,8 @@ const el = {
   canvasToolbar: $('canvas-toolbar'),
   canvasAddElement: $('canvas-add-element'),
   canvasAddSticky: $('canvas-add-sticky'),
+  canvasAutodraw: $('canvas-autodraw'),
+  canvasMenu: $('canvas-menu'),
   canvasDeleteNode: $('canvas-delete-node'),
   canvasZoomOut: $('canvas-zoom-out'),
   canvasZoomIn: $('canvas-zoom-in'),
@@ -2446,6 +2448,47 @@ function openMenu(anchor, items) {
   el.menu.hidden = false;
   anchor.setAttribute('aria-expanded', 'true');
   const first = el.menu.querySelector('[role="menuitem"]:not(:disabled)');
+  if (first) first.focus();
+}
+
+// 画布右键菜单：和工具栏菜单同款，按光标位置弹出
+
+function closeCanvasMenu() {
+  if (!el.canvasMenu || el.canvasMenu.hidden) return;
+  el.canvasMenu.hidden = true;
+  el.canvasMenu.replaceChildren();
+}
+
+function openCanvasMenu(x, y, items) {
+  closeMenu();
+  closeCanvasMenu();
+  el.canvasMenu.replaceChildren(
+    ...items.map((entry) => {
+      if (entry.separator) {
+        const line = document.createElement('div');
+        line.setAttribute('role', 'separator');
+        return line;
+      }
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.setAttribute('role', 'menuitem');
+      button.disabled = Boolean(entry.disabled);
+      button.innerHTML = String(
+        html`${icon(entry.icon || 'i-more')}<span>${entry.label}</span>`,
+      );
+      button.addEventListener('click', () => {
+        closeCanvasMenu();
+        entry.onSelect();
+      });
+      return button;
+    }),
+  );
+  el.canvasMenu.hidden = false;
+  const width = el.canvasMenu.offsetWidth || 192;
+  const height = el.canvasMenu.offsetHeight || 40;
+  el.canvasMenu.style.left = Math.max(8, Math.min(x, window.innerWidth - width - 12)) + 'px';
+  el.canvasMenu.style.top = Math.max(8, Math.min(y, window.innerHeight - height - 12)) + 'px';
+  const first = el.canvasMenu.querySelector('[role="menuitem"]:not(:disabled)');
   if (first) first.focus();
 }
 
@@ -9495,6 +9538,20 @@ function bind() {
     items[next].focus();
   });
 
+  el.canvasMenu.addEventListener('keydown', (event) => {
+    const items = Array.from(el.canvasMenu.querySelectorAll('[role="menuitem"]:not(:disabled)'));
+    if (!items.length) return;
+    const current = items.indexOf(document.activeElement);
+    let next = -1;
+    if (event.key === 'ArrowDown') next = (current + 1) % items.length;
+    else if (event.key === 'ArrowUp') next = (current - 1 + items.length) % items.length;
+    else if (event.key === 'Home') next = 0;
+    else if (event.key === 'End') next = items.length - 1;
+    else return;
+    event.preventDefault();
+    items[next].focus();
+  });
+
   // 快捷键
   document.addEventListener('keydown', (event) => {
     if (event.key === 'Escape' && !el.menu.hidden) {
@@ -9679,8 +9736,8 @@ function renderCanvasView() {
       ? '点页签栏最后的「+」新建一张画布，把工单、用例、资料摆上去，用连线理清关系；也可以先写一张便利贴。'
       : '画布文件保存在项目文件夹里，请先到「配置」页签设置至少一个文件夹。';
   }
-  const controls = [el.canvasAddElement, el.canvasAddSticky, el.canvasZoomIn, el.canvasZoomOut,
-    el.canvasFit, el.canvasDelete, el.canvasExport];
+  const controls = [el.canvasAddElement, el.canvasAddSticky, el.canvasAutodraw,
+    el.canvasZoomIn, el.canvasZoomOut, el.canvasFit, el.canvasDelete, el.canvasExport];
   controls.forEach((button) => { if (button) button.disabled = !ready; });
   el.canvasDeleteNode.disabled = !(ready && state.canvas.selectedKind === 'node');
   if (state.canvas.status === 'missing' || state.canvas.status === 'corrupt') renderCanvasPlaceholder(row);
@@ -9847,6 +9904,7 @@ function renderCanvasEdges() {
       text.setAttribute('y', (y1 + y2) / 2 - 4);
       text.setAttribute('class', 'canvas-edge-label');
       text.setAttribute('text-anchor', 'middle');
+      text.dataset.edgeId = edge.id;
       text.textContent = label.length > 14 ? label.slice(0, 14) + '…' : label;
       const title = document.createElementNS(SVG_NS, 'title');
       title.textContent = label;
@@ -10153,10 +10211,80 @@ async function addCanvasEntries(kind, entries, offset) {
   await openCanvas(state.canvas.id);
 }
 
-async function addCanvasSticky() {
-  await addCanvasEntries('sticky', [{ text: '', color: 'default' }], 0);
-  const last = (state.canvas.doc.nodes || [])[(state.canvas.doc.nodes || []).length - 1];
-  if (last && last.kind === 'sticky') beginStickyEdit(last.id);
+async function addCanvasSticky(point) {
+  if (!canvasReady()) return;
+  const center = canvasCenter();
+  const x = Math.round(point ? point.x : center.x);
+  const y = Math.round(point ? point.y : center.y);
+  const result = await call('add_canvas_node', state.canvas.id, 'sticky', '', x, y, '', 'default');
+  if (!result.ok) {
+    toast(result.error || '添加失败', 'error');
+    return;
+  }
+  await openCanvas(state.canvas.id);
+  beginStickyEdit(result.node.id);
+}
+
+/** 光标位置换回画布坐标（右键菜单里“在这里加便利贴”用）。 */
+function canvasPointAt(event) {
+  const rect = el.canvasViewport.getBoundingClientRect();
+  const view = (state.canvas.doc && state.canvas.doc.view) || { zoom: 1, pan_x: 0, pan_y: 0 };
+  return {
+    x: (event.clientX - rect.left - view.pan_x) / view.zoom,
+    y: (event.clientY - rect.top - view.pan_y) / view.zoom,
+  };
+}
+
+async function autodrawCanvas() {
+  if (!canvasReady()) return;
+  if ((state.canvas.doc.nodes || []).length) {
+    const confirmed = await confirmDialog({
+      title: '按工单关系自动画图？',
+      message: '把还没上画布的工单和它们关联的用例补上，并把工单之间、工单与用例之间的关联画成连线。'
+        + '已经摆好的节点和连线保留不动。',
+      okLabel: '自动画图',
+    });
+    if (!confirmed) return;
+  }
+  const result = await call('autodraw_canvas', state.canvas.id);
+  if (!result.ok) {
+    toast(result.error || '自动画图失败', 'error');
+    return;
+  }
+  await openCanvas(state.canvas.id);
+  await fitCanvas();
+  const skipped = result.skipped_edges
+    ? '，' + result.skipped_edges + ' 条连线会成环已跳过' : '';
+  toast(result.added_nodes || result.added_edges
+    ? '新增 ' + result.added_nodes + ' 个节点、' + result.added_edges + ' 条连线' + skipped
+    : '所有工单都已在画布上' + skipped);
+}
+
+function canvasNodeMenuItems(node) {
+  const items = node.kind === 'sticky'
+    ? [{ label: '编辑文字', icon: 'i-edit', onSelect: () => beginStickyEdit(node.id) }]
+    : [{ label: '打开详情', icon: 'i-arrow-up-right', onSelect: () => openCanvasReference(node) }];
+  items.push({ separator: true });
+  items.push({ label: '删除节点', icon: 'i-trash', onSelect: () => deleteCanvasNode(node.id) });
+  return items;
+}
+
+function canvasEdgeMenuItems(edge) {
+  return [
+    { label: '重命名连线', icon: 'i-edit', onSelect: () => startEdgeLabelEdit(edge) },
+    { label: '删除连线', icon: 'i-trash', onSelect: () => deleteCanvasEdge(edge.id) },
+  ];
+}
+
+function canvasBlankMenuItems(event) {
+  const point = canvasPointAt(event);
+  return [
+    { label: '添加便利贴', icon: 'i-plus', onSelect: () => addCanvasSticky(point) },
+    { label: '添加元素…', icon: 'i-layers', onSelect: () => openCanvasPicker() },
+    { separator: true },
+    { label: '自动画图', icon: 'i-spark', onSelect: () => autodrawCanvas() },
+    { label: '适应画布', icon: 'i-grid', onSelect: () => fitCanvas() },
+  ];
 }
 
 async function updateStickyColor(nodeId, color) {
@@ -10475,6 +10603,7 @@ async function runCanvasExport() {
 
 // 视口手势
 function beginCanvasDrag(event) {
+  if (event.button) return; // 右键留给右键菜单，不拖动节点
   const nodeDiv = event.target.closest ? event.target.closest('.canvas-node') : null;
   if (!nodeDiv || state.canvas.editing) return;
   if (event.target.closest('.canvas-handle') || event.target.closest('.canvas-palette')) return;
@@ -10563,7 +10692,7 @@ function beginCanvasConnect(event, handle) {
 }
 
 function beginCanvasPan(event) {
-  if (!canvasReady()) return;
+  if (!canvasReady() || event.button) return;
   if (event.target.closest('.canvas-node') || event.target.closest('.canvas-edge-hit')) return;
   const startX = event.clientX;
   const startY = event.clientY;
@@ -10596,6 +10725,29 @@ function bindCanvasEvents() {
   el.canvasDelete.addEventListener('click', () => deleteCurrentCanvas());
   el.canvasAddElement.addEventListener('click', () => openCanvasPicker());
   el.canvasAddSticky.addEventListener('click', () => addCanvasSticky());
+  el.canvasAutodraw.addEventListener('click', () => autodrawCanvas());
+  el.canvasViewport.addEventListener('contextmenu', (event) => {
+    if (!canvasReady()) return;
+    event.preventDefault();
+    const nodeDiv = event.target.closest ? event.target.closest('.canvas-node') : null;
+    if (nodeDiv) {
+      const node = (state.canvas.doc.nodes || []).find((entry) => entry.id === nodeDiv.dataset.nodeId);
+      if (node) openCanvasMenu(event.clientX, event.clientY, canvasNodeMenuItems(node));
+      return;
+    }
+    const edgeHit = event.target.closest
+      ? event.target.closest('.canvas-edge-hit, .canvas-edge-label') : null;
+    if (edgeHit) {
+      const edge = (state.canvas.doc.edges || []).find((entry) => entry.id === edgeHit.dataset.edgeId);
+      if (edge) openCanvasMenu(event.clientX, event.clientY, canvasEdgeMenuItems(edge));
+      return;
+    }
+    openCanvasMenu(event.clientX, event.clientY, canvasBlankMenuItems(event));
+  });
+  document.addEventListener('pointerdown', (event) => {
+    if (!el.canvasMenu.hidden && !el.canvasMenu.contains(event.target)) closeCanvasMenu();
+  }, true);
+
   el.canvasDeleteNode.addEventListener('click', () => removeCanvasSelection());
   el.canvasZoomIn.addEventListener('click', () => {
     const rect = el.canvasViewport.getBoundingClientRect();
@@ -10652,12 +10804,14 @@ function bindCanvasEvents() {
     else openCanvasReference(node);
   });
   el.canvasEdges.addEventListener('click', (event) => {
-    const hit = event.target.closest ? event.target.closest('.canvas-edge-hit') : null;
+    const hit = event.target.closest
+      ? event.target.closest('.canvas-edge-hit, .canvas-edge-label') : null;
     if (!hit) return;
     selectCanvasEdge(hit.dataset.edgeId);
   });
   el.canvasEdges.addEventListener('dblclick', (event) => {
-    const hit = event.target.closest ? event.target.closest('.canvas-edge-hit') : null;
+    const hit = event.target.closest
+      ? event.target.closest('.canvas-edge-hit, .canvas-edge-label') : null;
     if (!hit) return;
     const edge = (state.canvas.doc.edges || []).find((entry) => entry.id === hit.dataset.edgeId);
     if (!edge) return;
@@ -10685,6 +10839,7 @@ function bindCanvasEvents() {
     }
     if (event.key === 'Escape') {
       state.canvas.connect = null;
+      closeCanvasMenu();
       clearCanvasSelection();
     }
   });
@@ -10842,6 +10997,11 @@ window.harness = {
     })),
     canvasView: state.canvas.doc ? { ...state.canvas.doc.view } : null,
     canvasUnsaved: state.canvas.unsaved,
+    canvasMenuOpen: !el.canvasMenu.hidden,
+    canvasMenuLabels: el.canvasMenu.hidden
+      ? []
+      : Array.from(el.canvasMenu.querySelectorAll('[role="menuitem"]'))
+        .map((item) => item.textContent.trim()),
     canvasSelection: state.canvas.selectedId || null,
     testView: state.testView,
     automation: {

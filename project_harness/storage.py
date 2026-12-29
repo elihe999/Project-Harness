@@ -22,6 +22,7 @@ import json
 import os
 import re
 import sqlite3
+import tempfile
 import threading
 import uuid
 from datetime import datetime
@@ -31,6 +32,12 @@ from typing import Dict, Iterable, List, Optional, Tuple
 from . import canvas, export, secrets
 from .models import (
     ACTIVITY_FIELDS,
+    CODING_TASK_ACTIVE_STATUSES,
+    CODING_TASK_STATUSES,
+    CODING_TASK_STATUS_LABELS,
+    CODING_TASK_TERMINAL_STATUSES,
+    CODING_TASK_VIEW_LABELS,
+    CODING_TASK_VIEW_MODES,
     AUTOMATION_RUN_STATUSES,
     AUTOMATION_SCHEDULE_KINDS,
     AUTOMATION_TASK_TYPES,
@@ -43,6 +50,7 @@ from .models import (
     ITEM_RUN_KINDS,
     ITEM_STATUS_ROLES,
     ITERATION_KINDS,
+    LINK_RELATION_LABELS,
     LINK_RELATIONS,
     PRIORITIES,
     PROJECT_STATUSES,
@@ -52,6 +60,7 @@ from .models import (
     TYPE_COLORS,
     VERIFICATION_RESULTS,
     Activity,
+    CodingTask,
     AutomationRun,
     AutomationTask,
     ItemLink,
@@ -519,6 +528,47 @@ _CANVASES_INDEX = (
     "CREATE INDEX IF NOT EXISTS idx_canvases_project ON canvases(project_id)",
 )
 
+# 自动 vibe coding 的执行任务：一条工单可以有多条历史任务，但同时只允许一条活跃任务；
+# 同一个工作区文件夹（norm_path）同时只允许一条 running。两条不变量都由下面的部分唯一索引兜底，
+# 不依赖应用层「先查后写」的顺序，前端双击 / 多线程并发也漏不进来。
+_CODING_TASKS_TABLE = """CREATE TABLE IF NOT EXISTS coding_tasks (
+    id          TEXT PRIMARY KEY,
+    item_id     TEXT NOT NULL REFERENCES work_items(id) ON DELETE CASCADE,
+    project_id  TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    tool_key    TEXT NOT NULL,
+    prompt      TEXT NOT NULL DEFAULT '',
+    norm_path   TEXT NOT NULL DEFAULT '',
+    status      TEXT NOT NULL,
+    view_mode   TEXT NOT NULL DEFAULT 'embedded',
+    session_id  TEXT NOT NULL DEFAULT '',
+    pid         INTEGER NOT NULL DEFAULT 0,
+    attempt     INTEGER NOT NULL DEFAULT 1,
+    exit_code   INTEGER,
+    log_path    TEXT NOT NULL DEFAULT '',
+    log_size    INTEGER NOT NULL DEFAULT 0,
+    log_dropped INTEGER NOT NULL DEFAULT 0,
+    error       TEXT NOT NULL DEFAULT '',
+    started_at  TEXT NOT NULL DEFAULT '',
+    finished_at TEXT NOT NULL DEFAULT '',
+    created_at  TEXT NOT NULL,
+    updated_at  TEXT NOT NULL
+)"""
+
+_CODING_TASKS_INDEXES = (
+    "CREATE UNIQUE INDEX IF NOT EXISTS idx_coding_tasks_active_item "
+    "ON coding_tasks(item_id) WHERE status IN ('queued', 'running')",
+    "CREATE UNIQUE INDEX IF NOT EXISTS idx_coding_tasks_running_path "
+    "ON coding_tasks(norm_path) WHERE status = 'running' AND norm_path != ''",
+    "CREATE INDEX IF NOT EXISTS idx_coding_tasks_item ON coding_tasks(item_id, created_at)",
+    "CREATE INDEX IF NOT EXISTS idx_coding_tasks_project ON coding_tasks(project_id)",
+    "CREATE INDEX IF NOT EXISTS idx_coding_tasks_status ON coding_tasks(status, created_at)",
+)
+
+# 任务输出的追加式日志写成数据库旁的文本文件：<库目录>/logs/<库名>/coding_tasks/<task_id>.log。
+# 不放进业务项目目录（不污染 git、不依赖项目路径是否还在）；库里只存 log_path、log_size
+# 与 log_dropped（超出上限时从开头裁掉的字节数）。读回放用字节游标做增量。
+CODING_TASK_LOG_MAX_BYTES = 5 * 1024 * 1024
+
 _SCHEMA = "\n".join(
     f"{statement};" for statement in (
         _PROJECTS_TABLE, _PROJECT_STATUSES_TABLE, _ITEM_TYPES_TABLE, _WORK_ITEMS_TABLE, _WORK_ITEMS_INDEX,
@@ -554,6 +604,8 @@ _SCHEMA = "\n".join(
         *_AUTOMATION_INDEXES,
         _CANVASES_TABLE,
         *_CANVASES_INDEX,
+        _CODING_TASKS_TABLE,
+        *_CODING_TASKS_INDEXES,
     )
 )
 
@@ -665,6 +717,26 @@ class DuplicateNameError(ValidationError):
     """名称重复（项目名称、工单类型名称）。"""
 
 
+class ActiveCodingTaskError(ValidationError):
+    """同一工单已有活跃任务（重复点击 vibe coding 时拒绝）。
+
+    task_id 交给调用方，用来给前端一个「查看执行中任务」的入口。
+    """
+
+    def __init__(self, task_id: str) -> None:
+        super().__init__("这条工单已有执行中的任务", field="item_id")
+        self.task_id = task_id
+
+
+class WorkspaceBusyError(ValidationError):
+    """同一工作区文件夹已有 running 任务；调用方据此把新任务排进 queued。"""
+
+    def __init__(self, task_id: str, norm_path: str) -> None:
+        super().__init__("这个工作区文件夹已有任务在执行", field="norm_path")
+        self.task_id = task_id
+        self.norm_path = norm_path
+
+
 class NotFoundError(StoreError, LookupError):
     """操作的对象不存在（可能已被删除）。"""
 
@@ -676,6 +748,18 @@ def _now() -> str:
 
 def _clean(value) -> str:
     return str(value or "").strip()
+
+
+def normalize_workspace_path(value) -> str:
+    """把启动目录规范化成互斥用的键：绝对化 + 去点段 + 统一斜杠与大小写。
+
+    不碰文件系统（目录可能暂时不存在），也不跟随符号链接：规范化只用来判断
+    「是不是同一个工作区文件夹」，不做存在性校验。
+    """
+    text = _clean(value).replace("/", os.sep).replace("\\", os.sep)
+    if not text:
+        return ""
+    return os.path.normcase(os.path.normpath(os.path.abspath(text)))
 
 
 def _check_choice(value, allowed: Iterable[str], label: str) -> None:
@@ -1283,6 +1367,7 @@ class Store:
     def __init__(self, db_path) -> None:
         self.db_path = Path(db_path)
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self._log_root: Optional[Path] = None
         self._lock = threading.RLock()
         # check_same_thread=False 允许跨线程使用连接，安全性由 _lock 保证
         self._conn = sqlite3.connect(str(self.db_path), isolation_level=None, check_same_thread=False)
@@ -1301,6 +1386,8 @@ class Store:
             self._migrate_project_prompt_path()
             self._migrate_item_type_color()
             self._migrate_automation_voice_notify()
+            self._migrate_coding_task_log_files()
+            self._purge_orphan_coding_logs()
             self._seed_item_types()
             self._migrate_requirements()
             self._seed_project_statuses()
@@ -1601,6 +1688,56 @@ class Store:
                 (project_id, row["key"], row["value"], row["remark"], now),
             )
         return self.list_project_variables(project_id)
+
+    def _migrate_coding_task_log_files(self) -> None:
+        """旧库升级：coding_tasks 补 log_dropped 列，把旧 coding_task_logs 表导出成日志文件。
+
+        新库没有旧表，直接跳过；旧表导出后即删除，日志正文此后只存在文件里。
+        """
+        columns = {row["name"] for row in self._conn.execute("PRAGMA table_info(coding_tasks)")}
+        if "log_dropped" not in columns:
+            self._conn.execute(
+                "ALTER TABLE coding_tasks ADD COLUMN log_dropped INTEGER NOT NULL DEFAULT 0"
+            )
+        exists = self._conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'coding_task_logs'"
+        ).fetchone()
+        if exists is None:
+            return
+        rows = self._conn.execute(
+            "SELECT task_id, chunk FROM coding_task_logs ORDER BY task_id, seq"
+        ).fetchall()
+        chunks: Dict[str, List[str]] = {}
+        for row in rows:
+            chunks.setdefault(row["task_id"], []).append(row["chunk"] or "")
+        for task_id, parts in chunks.items():
+            try:
+                self.get_coding_task(task_id)
+            except NotFoundError:
+                continue
+            text = "".join(parts)
+            if text:
+                self.append_coding_task_log(task_id, text)
+        self._conn.execute("DROP TABLE coding_task_logs")
+
+    def _purge_orphan_coding_logs(self) -> None:
+        """删掉没有对应任务行的残留日志文件（工单 / 项目级联删除后留下的）。"""
+        if self.db_path.name == ":memory:":
+            return
+        root = self._coding_log_root()
+        try:
+            entries = list(root.glob("*.log"))
+        except OSError:
+            return
+        if not entries:
+            return
+        alive = {row["id"] for row in self._conn.execute("SELECT id FROM coding_tasks")}
+        for path in entries:
+            if path.stem not in alive:
+                try:
+                    path.unlink()
+                except OSError:
+                    pass
 
     def _migrate_project_prompts(self) -> None:
         """升级提示词模板表：阶段一单模板表 → 复合主键；阶段二表 → 补 variables 列。"""
@@ -4309,6 +4446,366 @@ class Store:
         cursor = self._conn.execute(f"DELETE FROM {table} WHERE {key} = ?", (row_id,))
         if cursor.rowcount == 0:
             raise NotFoundError(f"{label}不存在或已被删除")
+
+    # ── 自动 vibe coding 的执行任务 ────────────────────────────
+
+    _CODING_TASK_FIELDS = (
+        "status", "view_mode", "session_id", "pid", "exit_code", "log_path",
+        "log_size", "log_dropped", "error", "started_at", "finished_at",
+    )
+    # 状态机：活跃态往前走或进终态，终态不再变化（防乱序事件把 running 覆盖回 queued）
+    _CODING_TASK_TRANSITIONS = {
+        "queued": ("running", *CODING_TASK_TERMINAL_STATUSES),
+        "running": CODING_TASK_TERMINAL_STATUSES,
+    }
+
+    @_synchronized
+    def active_coding_task(self, item_id: str) -> Optional[CodingTask]:
+        """同一工单当前那条活跃任务（排队中或执行中），没有返回 None。"""
+        row = self._conn.execute(
+            "SELECT * FROM coding_tasks WHERE item_id = ? "
+            "AND status IN ('queued', 'running') LIMIT 1",
+            (item_id,),
+        ).fetchone()
+        return CodingTask(**dict(row)) if row else None
+
+    @_synchronized
+    def running_task_in_workspace(self, norm_path: str) -> Optional[CodingTask]:
+        """某个工作区文件夹里正在执行的任务；路径先规范化。"""
+        key = normalize_workspace_path(norm_path)
+        if not key:
+            return None
+        row = self._conn.execute(
+            "SELECT * FROM coding_tasks WHERE norm_path = ? AND status = 'running' LIMIT 1",
+            (key,),
+        ).fetchone()
+        return CodingTask(**dict(row)) if row else None
+
+    @_synchronized
+    def get_coding_task(self, task_id: str) -> CodingTask:
+        row = self._conn.execute("SELECT * FROM coding_tasks WHERE id = ?", (task_id,)).fetchone()
+        if row is None:
+            raise NotFoundError("执行任务不存在或已被删除")
+        return CodingTask(**dict(row))
+
+    @_synchronized
+    def create_coding_task(
+        self,
+        item_id: str,
+        project_id: str,
+        tool_key: str,
+        prompt: str = "",
+        workspace_path: str = "",
+        status: str = "queued",
+        view_mode: str = "embedded",
+        session_id: str = "",
+        pid: int = 0,
+        attempt: Optional[int] = None,
+    ) -> CodingTask:
+        """登记一条执行任务。活跃态只允许 queued / running；终态由 update / finish 回写。
+
+        同一工单已有活跃任务时抛 ActiveCodingTaskError；要用 running 启动而同一
+        工作区已有 running 时抛 WorkspaceBusyError（调用方据此排进 queued）。
+        两条不变量另有部分唯一索引兜底，并发下也不会漏。
+        """
+        _check_choice(status, CODING_TASK_ACTIVE_STATUSES, "任务初始状态")
+        _check_choice(view_mode, CODING_TASK_VIEW_MODES, "任务展示态")
+        item = self.get_work_item(item_id)
+        if item.deleted_at:
+            raise NotFoundError("工单不存在或已被删除")
+        if _clean(project_id) != item.project_id:
+            raise ValidationError("执行任务与工单不属于同一个项目", field="project_id")
+        tool = _clean(tool_key)
+        if not tool:
+            raise ValidationError("没有指定 AI 开发工具", field="tool_key")
+
+        active = self.active_coding_task(item_id)
+        if active is not None:
+            raise ActiveCodingTaskError(active.id)
+        key = normalize_workspace_path(workspace_path)
+        if status == "running" and key:
+            busy = self.running_task_in_workspace(key)
+            if busy is not None:
+                raise WorkspaceBusyError(busy.id, key)
+
+        if attempt is None:
+            row = self._conn.execute(
+                "SELECT COALESCE(MAX(attempt), 0) + 1 FROM coding_tasks WHERE item_id = ?",
+                (item_id,),
+            ).fetchone()
+            attempt = int(row[0])
+        task_id = uuid.uuid4().hex
+        now = _now()
+        try:
+            self._conn.execute(
+                "INSERT INTO coding_tasks "
+                "(id, item_id, project_id, tool_key, prompt, norm_path, status, view_mode, "
+                "session_id, pid, attempt, started_at, created_at, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    task_id, item_id, item.project_id, tool, _clean(prompt), key, status,
+                    view_mode, _clean(session_id), int(pid or 0), int(attempt),
+                    now if status == "running" else "", now, now,
+                ),
+            )
+        except sqlite3.IntegrityError:
+            # 应用层检查与插入之间被别的线程抢先时，按原因给出同样的可预期异常
+            active = self.active_coding_task(item_id)
+            if active is not None:
+                raise ActiveCodingTaskError(active.id)
+            busy = self.running_task_in_workspace(key)
+            if busy is not None:
+                raise WorkspaceBusyError(busy.id, key)
+            raise
+        return self.get_coding_task(task_id)
+
+    @_synchronized
+    def list_coding_tasks(
+        self,
+        item_id: Optional[str] = None,
+        project_id: Optional[str] = None,
+        status: Optional[str] = None,
+        active_only: bool = False,
+        limit: int = 50,
+    ) -> List[CodingTask]:
+        """执行任务历史，按创建时间倒序；可按工单 / 项目 / 状态过滤，active_only 只看活跃。"""
+        clauses: List[str] = []
+        params: List[object] = []
+        if item_id:
+            clauses.append("item_id = ?")
+            params.append(item_id)
+        if project_id:
+            clauses.append("project_id = ?")
+            params.append(project_id)
+        if active_only:
+            clauses.append("status IN ('queued', 'running')")
+        elif status:
+            _check_choice(status, CODING_TASK_STATUSES, "任务状态")
+            clauses.append("status = ?")
+            params.append(status)
+        where = " WHERE " + " AND ".join(clauses) if clauses else ""
+        if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
+            limit = 50
+        params.append(limit)
+        rows = self._conn.execute(
+            f"SELECT * FROM coding_tasks{where} ORDER BY created_at DESC, rowid DESC LIMIT ?",
+            params,
+        )
+        return [CodingTask(**dict(row)) for row in rows]
+
+    @_synchronized
+    def queued_coding_tasks(self) -> List[CodingTask]:
+        """排队中的任务，按 FIFO 顺序（M2 唤起下一个时用）。"""
+        rows = self._conn.execute(
+            "SELECT * FROM coding_tasks WHERE status = 'queued' "
+            "ORDER BY created_at ASC, rowid ASC"
+        )
+        return [CodingTask(**dict(row)) for row in rows]
+
+    @_synchronized
+    def update_coding_task(self, task_id: str, **fields) -> CodingTask:
+        """更新执行态 / 展示态 / 会话与日志信息；状态转换受状态机约束。"""
+        self._check_fields("执行任务", fields, self._CODING_TASK_FIELDS)
+        for key in ("status", "view_mode", "session_id", "log_path", "error",
+                    "started_at", "finished_at"):
+            if key in fields:
+                fields[key] = _clean(fields[key])
+        for key in ("pid", "log_size", "log_dropped"):
+            if key in fields and fields[key] is not None:
+                try:
+                    fields[key] = int(fields[key])
+                except (TypeError, ValueError) as exc:
+                    raise ValidationError(f"无效的{key}：{fields[key]!r}", field=key) from exc
+        if fields.get("exit_code") is not None:
+            try:
+                fields["exit_code"] = int(fields["exit_code"])
+            except (TypeError, ValueError) as exc:
+                raise ValidationError("无效的退出码", field="exit_code") from exc
+        if "error" in fields:
+            fields["error"] = fields["error"][:4000]
+        if "view_mode" in fields:
+            _check_choice(fields["view_mode"], CODING_TASK_VIEW_MODES, "任务展示态")
+
+        current = self.get_coding_task(task_id)
+        changes = {key: value for key, value in fields.items() if value != getattr(current, key)}
+        if "status" in changes:
+            if changes["status"] not in CODING_TASK_STATUSES:
+                raise ValidationError(f"无效的任务状态：{changes['status']!r}", field="status")
+            allowed = self._CODING_TASK_TRANSITIONS.get(current.status, ())
+            if changes["status"] not in allowed:
+                raise ValidationError(
+                    f"任务状态不能从 {current.status_label} 变成 "
+                    f"{CODING_TASK_STATUS_LABELS.get(changes['status'], changes['status'])}",
+                    field="status",
+                )
+        if changes.get("status") in CODING_TASK_TERMINAL_STATUSES and "finished_at" not in changes:
+            changes["finished_at"] = _now()
+        # 排队唤起（queued → running）时补开始时间，和创建时直接 running 保持一致
+        if changes.get("status") == "running" and not current.started_at and "started_at" not in changes:
+            changes["started_at"] = _now()
+        if changes:
+            assignments = ", ".join(f"{field} = ?" for field in changes)
+            params = list(changes.values())
+            assignments += ", updated_at = ?"
+            params.append(_now())
+            params.append(task_id)
+            try:
+                self._conn.execute(
+                    f"UPDATE coding_tasks SET {assignments} WHERE id = ?", params
+                )
+            except sqlite3.IntegrityError:
+                # 唯一索引兜底：按真实原因给可预期异常，别变成“名称已存在”
+                other = self._conn.execute(
+                    "SELECT id FROM coding_tasks WHERE item_id = ? AND id != ? "
+                    "AND status IN ('queued', 'running') LIMIT 1",
+                    (current.item_id, task_id),
+                ).fetchone()
+                if other is not None:
+                    raise ActiveCodingTaskError(other["id"])
+                busy = (
+                    self._conn.execute(
+                        "SELECT id FROM coding_tasks WHERE norm_path = ? AND status = 'running' "
+                        "AND id != ? LIMIT 1",
+                        (current.norm_path, task_id),
+                    ).fetchone()
+                    if current.norm_path
+                    else None
+                )
+                if busy is not None:
+                    raise WorkspaceBusyError(busy["id"], current.norm_path)
+                raise
+        return self.get_coding_task(task_id)
+
+    @_synchronized
+    def finish_coding_task(
+        self, task_id: str, status: str, exit_code: Optional[int] = None,
+        error: str = "", finished_at: str = "",
+    ) -> CodingTask:
+        """回写终态；此后 status 不再变化。"""
+        if status not in CODING_TASK_TERMINAL_STATUSES:
+            raise ValidationError(f"无效的执行结果：{status!r}", field="status")
+        fields: Dict[str, object] = {
+            "status": status,
+            "error": error,
+            "finished_at": _clean(finished_at) or _now(),
+        }
+        if exit_code is not None:
+            fields["exit_code"] = exit_code
+        return self.update_coding_task(task_id, **fields)
+
+    @_synchronized
+    def interrupt_running_coding_tasks(self) -> int:
+        """启动恢复：应用退出时 PTY 子进程随之结束，把残留活跃任务统一标成 lost。返回条数。"""
+        now = _now()
+        cursor = self._conn.execute(
+            "UPDATE coding_tasks SET status = 'lost', error = '应用退出，执行中断', "
+            "finished_at = ?, updated_at = ? WHERE status IN ('queued', 'running')",
+            (now, now),
+        )
+        return cursor.rowcount
+
+    def _coding_log_root(self) -> Path:
+        """任务日志文件所在目录：默认在数据库旁的 logs/<库名>/coding_tasks/，不进业务项目目录。"""
+        if self._log_root is None:
+            if self.db_path.name == ":memory:":
+                self._log_root = Path(tempfile.mkdtemp(prefix="project-harness-logs-")) / "coding_tasks"
+            else:
+                base = self.db_path.expanduser().resolve()
+                self._log_root = base.parent / "logs" / base.stem / "coding_tasks"
+        return self._log_root
+
+    def _coding_log_path(self, task_id: str) -> Path:
+        return self._coding_log_root() / f"{task_id}.log"
+
+    @_synchronized
+    def append_coding_task_log(self, task_id: str, chunk: str) -> Dict[str, object]:
+        """把一段任务输出追加到日志文件；总量超过上限时只保留末尾。
+
+        返回 {cursor, log_size, truncated}：cursor 是整个输出流的绝对字节偏移（只增不减），
+        把上次返回的 cursor 传给 read_coding_task_log 即可只取新增部分。空 chunk 不写文件。
+        """
+        task = self.get_coding_task(task_id)
+        text = "" if chunk is None else str(chunk)
+        if not text:
+            return {
+                "cursor": int(task.log_dropped or 0) + int(task.log_size or 0),
+                "log_size": int(task.log_size or 0),
+                "truncated": int(task.log_dropped or 0) > 0,
+            }
+        path = self._coding_log_path(task_id)
+        cap = max(0, int(CODING_TASK_LOG_MAX_BYTES))
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with open(path, "ab") as handle:
+                handle.write(text.encode("utf-8", "replace"))
+            raw = path.read_bytes()
+            dropped = int(task.log_dropped or 0)
+            if len(raw) > cap:
+                drop = len(raw) - cap
+                tail = raw[-cap:] if cap else b""
+                # 不把多字节字符从中劈开：跳过开头被截断的 UTF-8 续字节
+                while tail and (tail[0] & 0xC0) == 0x80:
+                    drop += 1
+                    tail = tail[1:]
+                path.write_bytes(tail)
+                dropped += drop
+                size = len(tail)
+            else:
+                size = len(raw)
+            self._conn.execute(
+                "UPDATE coding_tasks SET log_path = ?, log_size = ?, log_dropped = ?, "
+                "updated_at = ? WHERE id = ?",
+                (str(path), size, dropped, _now(), task_id),
+            )
+            return {"cursor": dropped + size, "log_size": size, "truncated": dropped > 0}
+        except OSError as exc:
+            raise StoreError(f"写入任务日志失败：{exc}") from exc
+
+    @_synchronized
+    def read_coding_task_log(self, task_id: str, cursor: int = 0) -> Dict[str, object]:
+        """按字节游标增量读取任务日志：cursor 是上次返回的 cursor，0 表示从头读。"""
+        task = self.get_coding_task(task_id)
+        path = Path(task.log_path) if task.log_path else self._coding_log_path(task_id)
+        dropped = max(0, int(task.log_dropped or 0))
+        try:
+            size = path.stat().st_size
+        except OSError:
+            return {"data": "", "cursor": dropped, "truncated": dropped > 0, "log_size": 0}
+        try:
+            after = max(0, int(cursor or 0))
+        except (TypeError, ValueError):
+            after = 0
+        offset = after - dropped
+        if offset < 0:
+            offset = 0  # 客户端错过了被裁掉的开头，把当前保留的末尾整段给它
+        elif offset > size:
+            offset = size
+        try:
+            with open(path, "rb") as handle:
+                handle.seek(offset)
+                raw = handle.read()
+        except OSError as exc:
+            raise StoreError(f"读取任务日志失败：{exc}") from exc
+        return {
+            "data": raw.decode("utf-8", "replace"),
+            "cursor": dropped + size,
+            "truncated": dropped > 0,
+            "log_size": size,
+        }
+
+    @_synchronized
+    def delete_coding_task(self, task_id: str) -> None:
+        """清理一条历史任务及其日志文件；活跃任务不允许删（先取消或等它结束）。"""
+        task = self.get_coding_task(task_id)
+        if task.active:
+            raise ValidationError("执行中的任务不能删除，先取消它", field="status")
+        self._delete("coding_tasks", task_id, "执行任务")
+        path = Path(task.log_path) if task.log_path else self._coding_log_path(task_id)
+        try:
+            path.unlink(missing_ok=True)
+        except OSError:
+            pass
+
     # ── 画布（索引在库，内容在项目文件夹的 JSON 文件里） ──────────
 
     def _canvas_row(self, canvas_id: str) -> sqlite3.Row:
@@ -4631,6 +5128,57 @@ class Store:
         updated = canvas.add_edge(doc, from_id, to_id, edge_id=edge_id)
         self.write_canvas_doc(canvas_id, updated)
         return next(edge for edge in updated["edges"] if edge["id"] == edge_id)
+
+    @_synchronized
+    def autodraw_canvas(self, canvas_id: str) -> Dict[str, Any]:
+        """自动画图：缺的工单节点补上，工单关系画成带标签的连线；已有的节点与连线不动。"""
+        row = self._canvas_row(canvas_id)
+        doc = self._canvas_doc_for_write(canvas_id)
+        project_id = row["project_id"]
+        item_rows = self._conn.execute(
+            "SELECT w.id, w.type AS type_key, w.parent_id "
+            "FROM work_items w JOIN item_types t ON t.key = w.type "
+            "WHERE w.project_id = ? AND COALESCE(w.deleted_at, '') = '' "
+            "ORDER BY t.position, t.rowid, w.number",
+            (project_id,),
+        ).fetchall()
+        items = [{"id": item["id"], "type": item["type_key"]} for item in item_rows]
+        links = [{
+            "from_item_id": item["parent_id"],
+            "to_item_id": item["id"],
+            "relation_label": canvas.AUTODRAW_PARENT_LABEL,
+        } for item in item_rows if (item["parent_id"] or "").strip()]
+        for link in self._conn.execute(
+            "SELECT from_item_id, to_item_id, relation FROM item_links "
+            "WHERE project_id = ? ORDER BY created_at, rowid",
+            (project_id,),
+        ).fetchall():
+            links.append({
+                "from_item_id": link["from_item_id"],
+                "to_item_id": link["to_item_id"],
+                "relation_label": LINK_RELATION_LABELS.get(link["relation"], link["relation"]),
+            })
+        # 用例只取「至少挂在本项目一条未删工单上」的那些，否则整个用例库都会堆到画布上
+        case_rows = self._conn.execute(
+            "SELECT c.id, c.number FROM test_cases c "
+            "WHERE c.project_id = ? AND EXISTS ("
+            "SELECT 1 FROM work_item_cases l JOIN work_items w ON w.id = l.item_id "
+            "WHERE l.case_id = c.id AND w.project_id = ? AND COALESCE(w.deleted_at, '') = '') "
+            "ORDER BY c.number",
+            (project_id, project_id),
+        ).fetchall()
+        cases = [{"id": case["id"], "number": case["number"]} for case in case_rows]
+        case_links = [{"item_id": link["item_id"], "case_id": link["case_id"]}
+                      for link in self._conn.execute(
+                          "SELECT l.item_id, l.case_id FROM work_item_cases l "
+                          "JOIN work_items w ON w.id = l.item_id "
+                          "WHERE w.project_id = ? AND COALESCE(w.deleted_at, '') = '' "
+                          "ORDER BY l.created_at, l.rowid",
+                          (project_id,),
+                      ).fetchall()]
+        result = canvas.plan_autodraw(doc, items, links, cases=cases, case_links=case_links)
+        self.write_canvas_doc(canvas_id, result["doc"])
+        return result
 
     @_synchronized
     def delete_canvas_edge(self, canvas_id: str, edge_id: str) -> Dict[str, Any]:

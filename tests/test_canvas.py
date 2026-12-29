@@ -389,6 +389,96 @@ class XMindTests(unittest.TestCase):
         self.assertEqual(archive.read("Thumbnails/thumbnail.png")[:8], b"\x89PNG\r\n\x1a\n")
 
 
+class AutodrawTests(unittest.TestCase):
+    """自动画图：只补缺的节点、按类型分列、关系画成带标签的连线。"""
+
+    def test_fills_missing_nodes_by_type(self):
+        doc = canvas.empty_doc()
+        items = [{"id": "r1", "type": "requirement"}, {"id": "r2", "type": "requirement"},
+                 {"id": "b1", "type": "bug"}]
+        result = canvas.plan_autodraw(doc, items, [], now=NOW)
+        self.assertEqual(result["added_nodes"], 3)
+        nodes = result["doc"]["nodes"]
+        self.assertEqual([node["ref_id"] for node in nodes], ["r1", "r2", "b1"])
+        # 同类型竖着排一列，换类型换下一列
+        self.assertEqual(nodes[0]["x"], nodes[1]["x"])
+        self.assertLess(nodes[0]["y"], nodes[1]["y"])
+        self.assertGreater(nodes[2]["x"], nodes[0]["x"])
+        self.assertEqual(nodes[2]["y"], nodes[0]["y"])
+        self.assertTrue(all(node["kind"] == "item" for node in nodes))
+
+    def test_keeps_existing_nodes_and_edges(self):
+        doc = canvas.empty_doc()
+        doc = canvas.add_node(doc, "item", ref_id="r1", x=900, y=20, node_id="n_r1", now=NOW)
+        doc = canvas.add_node(doc, "sticky", text="先定方案", x=0, y=0, node_id="n_s", now=NOW)
+        doc = canvas.add_edge(doc, "n_s", "n_r1", edge_id="e_keep", now=NOW)
+        items = [{"id": "r1", "type": "requirement"}, {"id": "b1", "type": "bug"}]
+        result = canvas.plan_autodraw(doc, items, [], now=NOW)
+        self.assertEqual(result["added_nodes"], 1)
+        kept = [node for node in result["doc"]["nodes"] if node.get("id") == "n_r1"][0]
+        self.assertEqual((kept["x"], kept["y"]), (900.0, 20.0))
+        # 新节点排在已有内容右侧，不跟 r1 叠在一起
+        added = [node for node in result["doc"]["nodes"] if node["ref_id"] == "b1"][0]
+        self.assertGreater(added["x"], 900)
+        self.assertEqual([edge["id"] for edge in result["doc"]["edges"]], ["e_keep"])
+
+    def test_links_become_labelled_edges_once(self):
+        doc = canvas.empty_doc()
+        items = [{"id": "a", "type": "requirement"}, {"id": "b", "type": "requirement"}]
+        links = [{"from_item_id": "a", "to_item_id": "b", "relation_label": "阻塞"},
+                 {"from_item_id": "a", "to_item_id": "b", "relation_label": "关联"}]
+        result = canvas.plan_autodraw(doc, items, links, now=NOW)
+        self.assertEqual(result["added_edges"], 1)
+        edge = result["doc"]["edges"][0]
+        self.assertEqual(edge["label"], "阻塞")
+        again = canvas.plan_autodraw(result["doc"], items, links, now=NOW)
+        self.assertEqual((again["added_nodes"], again["added_edges"]), (0, 0))
+
+    def test_cycle_links_are_skipped(self):
+        doc = canvas.empty_doc()
+        items = [{"id": "a", "type": "requirement"}, {"id": "b", "type": "requirement"}]
+        links = [{"from_item_id": "a", "to_item_id": "b", "relation_label": "阻塞"},
+                 {"from_item_id": "b", "to_item_id": "a", "relation_label": "阻塞"}]
+        result = canvas.plan_autodraw(doc, items, links, now=NOW)
+        self.assertEqual(result["added_edges"], 1)
+        self.assertEqual(result["skipped_edges"], 1)
+        self.assertEqual(len(result["doc"]["edges"]), 1)
+
+    def test_cases_become_nodes_and_labelled_edges(self):
+        doc = canvas.empty_doc()
+        items = [{"id": "a", "type": "requirement"}]
+        cases = [{"id": "tc1", "number": 1}, {"id": "tc2", "number": 2}]
+        case_links = [{"item_id": "a", "case_id": "tc1"}]
+        result = canvas.plan_autodraw(doc, items, [], now=NOW,
+                                      cases=cases, case_links=case_links)
+        self.assertEqual(result["added_nodes"], 3)
+        nodes = result["doc"]["nodes"]
+        self.assertEqual([node["kind"] for node in nodes], ["item", "case", "case"])
+        # 用例单独起一列，排在工单列的右边，彼此竖着排
+        item_node, first_case, second_case = nodes
+        self.assertGreater(first_case["x"], item_node["x"])
+        self.assertEqual(first_case["x"], second_case["x"])
+        self.assertLess(first_case["y"], second_case["y"])
+        edge = result["doc"]["edges"][0]
+        self.assertEqual((edge["from_id"], edge["to_id"], edge["label"]),
+                         (item_node["id"], first_case["id"], canvas.AUTODRAW_CASE_LABEL))
+        again = canvas.plan_autodraw(result["doc"], items, [], now=NOW,
+                                     cases=cases, case_links=case_links)
+        self.assertEqual((again["added_nodes"], again["added_edges"]), (0, 0))
+
+    def test_case_limit_counts_cases(self):
+        doc = canvas.empty_doc()
+        cases = [{"id": "tc%d" % index, "number": index} for index in range(canvas.MAX_NODES + 1)]
+        with self.assertRaises(CanvasLimitError):
+            canvas.plan_autodraw(doc, [], [], now=NOW, cases=cases, case_links=[])
+
+    def test_node_limit_is_reported(self):
+        doc = canvas.empty_doc()
+        items = [{"id": "i%d" % index, "type": "bug"} for index in range(canvas.MAX_NODES + 1)]
+        with self.assertRaises(CanvasLimitError):
+            canvas.plan_autodraw(doc, items, [], now=NOW)
+
+
 if __name__ == "__main__":
     unittest.main()
 
