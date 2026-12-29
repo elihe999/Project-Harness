@@ -1643,12 +1643,21 @@ class Api:
             active_only=bool(active_only), limit=limit_value,
         )
         positions = self._queued_positions() if any(row.status == "queued" for row in rows) else {}
-        return {
-            "tasks": [
-                _coding_task_json(row, positions.get(row.id) if row.status == "queued" else None)
-                for row in rows
-            ]
-        }
+        labels: Dict[str, str] = {}
+        tasks = []
+        for row in rows:
+            if row.item_id not in labels:
+                try:
+                    item = self._store.get_work_item(row.item_id)
+                    labels[row.item_id] = f"{item.ref} {item.title}"
+                except NotFoundError:
+                    labels[row.item_id] = ""
+            payload = _coding_task_json(
+                row, positions.get(row.id) if row.status == "queued" else None
+            )
+            payload["item_label"] = labels[row.item_id]
+            tasks.append(payload)
+        return {"tasks": tasks}
 
     @_endpoint()
     def get_coding_task_log(self, task_id: str, cursor: int = 0) -> Dict[str, Any]:

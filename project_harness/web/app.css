@@ -3485,6 +3485,76 @@ tr[data-role="cancelled"] .item__text {
   flex: none;
 }
 
+/* 已有执行中任务时的提示条：中性底色，避免和「查看执行中任务」主按钮抢强调色 */
+.vibe-active {
+  margin: 0 var(--space-20);
+  padding: var(--space-8) var(--space-12);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--surface-hover);
+  color: var(--fg);
+}
+
+/* 后台执行任务列表：工单详情与总览页共用 */
+.coding-task-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-6);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.coding-task {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-4) var(--space-8);
+  padding: var(--space-8) var(--space-12);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+}
+
+.coding-task[data-status="queued"] { border-left: 2px solid var(--busy); }
+.coding-task[data-status="running"] { border-left: 2px solid var(--accent); }
+.coding-task[data-status="succeeded"] { border-left: 2px solid var(--ok); }
+.coding-task[data-status="failed"],
+.coding-task[data-status="timeout"] { border-left: 2px solid var(--danger); }
+.coding-task[data-status="cancelled"],
+.coding-task[data-status="lost"] { border-left: 2px solid var(--fg-3); }
+
+.coding-task__status {
+  flex: none;
+  font-size: var(--text-xs);
+  font-weight: var(--w-medium);
+  white-space: nowrap;
+}
+
+.coding-task__main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.coding-task__title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.coding-task__meta {
+  color: var(--fg-2);
+  font-size: var(--text-xs);
+}
+
+.coding-task__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-4);
+}
+
 /* 侧边工单面板：随时改状态 / 提缺陷 */
 .terminal-side {
   flex: none;
@@ -4420,11 +4490,12 @@ tr[data-tested='false'] .time {
   min-height: 0;
   grid-auto-rows: minmax(92px, 1fr);
   overflow: hidden;
-  border-top: 1px solid var(--border);
-  border-radius: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
 }
 
-/* 日历只保留周与周之间的横向发丝线，不再给每个格子都描四边 */
+/* 日历是完整的一页：发丝线画出周与列的结构，空格子靠白底退后 */
 .calendar__cell {
   display: flex;
   flex-direction: column;
@@ -4433,26 +4504,36 @@ tr[data-tested='false'] .time {
   min-height: 92px;
   padding: var(--space-6) var(--space-8);
   overflow: hidden;
+  border-right: 1px solid var(--border);
   border-bottom: 1px solid var(--border);
+}
+
+.calendar__cell:nth-child(7n) {
+  border-right: 0;
 }
 
 .calendar__cell:nth-last-child(-n + 7) {
   border-bottom: 0;
 }
 
-/* 空格子几乎隐形：没有底色、没有独立边框，只有网格本身 */
+/* 工单少的月份不把格子拉满整屏：月历收成紧凑的几行，把下方空间让给排期清单 */
+.calendar__grid--sparse {
+  flex: 0 0 auto;
+  grid-auto-rows: minmax(96px, auto);
+}
+
+/* 前后补位的空格子不画线，让日历的首尾自然收住 */
 .calendar__cell--muted {
   background: transparent;
 }
 
-/* 有工单的日期抬起一层白底并只给这一格描边：空格子退到背景里，有事的那几天先被看到 */
+/* 有工单的日期铺一层浅底并把日期做成徽标：空格子只有淡淡的日期，有事的那几天先被看到 */
 .calendar__cell--filled {
-  background: var(--surface);
-  box-shadow: inset 0 0 0 1px var(--border);
+  background: var(--surface-hover);
 }
 
 .calendar__cell--filled:hover {
-  background: var(--surface-hover);
+  background: var(--surface-active);
 }
 
 .calendar__date {
@@ -4463,8 +4544,17 @@ tr[data-tested='false'] .time {
 }
 
 .calendar__cell--filled .calendar__date {
+  align-self: flex-start;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 var(--space-6);
+  border-radius: var(--radius-pill);
+  background: var(--surface);
+  box-shadow: inset 0 0 0 1px var(--border);
   color: var(--fg);
-  font-weight: var(--w-medium);
+  font-weight: var(--w-semibold);
+  line-height: 18px;
+  text-align: center;
 }
 
 /* 今天只标记日期本身，不用整格描边抢走工单的注意力 */
@@ -4501,7 +4591,8 @@ tr[data-tested='false'] .time {
   border: 0;
   border-left: 3px solid var(--border-strong);
   border-radius: var(--radius-sm);
-  background: transparent;
+  background: var(--surface);
+  box-shadow: inset 0 0 0 1px var(--border);
   color: var(--fg);
   font: inherit;
   font-size: var(--text-xs);
@@ -4512,7 +4603,7 @@ tr[data-tested='false'] .time {
 }
 
 .calendar__event:hover {
-  background: var(--surface-hover);
+  background: var(--surface-active);
 }
 
 /* 选中项：浅底 + 中性色内描边，在白色格子里也一眼能找到，强调色留给主操作 */
@@ -4541,6 +4632,119 @@ tr[data-tested='false'] .time {
 
 .calendar__more {
   padding: 0 var(--space-4);
+  color: var(--fg-2);
+  font-size: var(--text-xs);
+}
+
+/* 稀疏月份的排期清单：月历里的小卡片只够看编号，这里给回可读的日期 + 编号 + 标题 */
+.calendar__agenda {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  gap: var(--space-6);
+  padding: var(--space-4) var(--space-2) 0;
+}
+
+.calendar__agenda-head {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-8);
+}
+
+.calendar__agenda-heading {
+  color: var(--fg-2);
+  font-size: var(--text-xs);
+  font-weight: var(--w-semibold);
+}
+
+.calendar__agenda-count {
+  color: var(--fg-2);
+  font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
+}
+
+.calendar__agenda-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.calendar__agenda-item {
+  display: grid;
+  grid-template-columns: 40px auto minmax(0, 1fr);
+  align-items: center;
+  gap: var(--space-10);
+  height: 34px;
+  padding: 0 var(--space-8);
+  border: 0;
+  border-left: 3px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--fg);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.calendar__agenda-item:hover {
+  background: var(--surface-hover);
+}
+
+.calendar__agenda-item[aria-current="true"] {
+  background: var(--surface-active);
+  box-shadow: inset 0 0 0 1px var(--fg);
+}
+
+.calendar__agenda-item:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
+}
+
+.calendar__agenda-item[data-role="in_progress"] {
+  border-left-color: var(--busy);
+}
+
+.calendar__agenda-item[data-role="done"] {
+  border-left-color: var(--ok);
+}
+
+.calendar__agenda-item[data-role="cancelled"] {
+  border-left-color: var(--idle);
+}
+
+.calendar__agenda-date,
+.calendar__agenda-ref {
+  color: var(--fg-2);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
+}
+
+.calendar__agenda-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.calendar__agenda-empty {
+  display: flex;
+  align-items: center;
+  gap: var(--space-8);
+  padding: var(--space-12) var(--space-8);
+  color: var(--fg-2);
+}
+
+.calendar__agenda-empty .icon {
+  color: var(--fg-2);
+}
+
+.calendar__agenda-empty-copy {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.calendar__agenda-hint {
   color: var(--fg-2);
   font-size: var(--text-xs);
 }
@@ -5536,7 +5740,8 @@ tr[data-tested='false'] .time {
   /* 月历在 320–520 的宽度里每格只剩 53px，事件标题会变成「R…」。
    * 让日历本身横向滚动（页面仍然不滚），保留 80px 的格子可读性。 */
   .calendar__weekhead,
-  .calendar__grid {
+  .calendar__grid,
+  .calendar__agenda {
     min-width: 560px;
   }
 }

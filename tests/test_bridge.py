@@ -2028,6 +2028,7 @@ class CodingTaskApiTestCase(unittest.TestCase):
         listed = self.api.list_coding_tasks(item_id=self.item.id)
         self.assertEqual(listed["tasks"][0]["status"], "cancelled")
         self.assertEqual(listed["tasks"][0]["exit_code"], 0)
+        self.assertIn("实现搜索", listed["tasks"][0]["item_label"])
         self.assertTrue(self.api.delete_coding_task(task["id"])["ok"])
         self.assertEqual(self.api.list_coding_tasks(item_id=self.item.id)["tasks"], [])
         self.assertEqual(self.api.delete_coding_task(task["id"])["kind"], "not_found")

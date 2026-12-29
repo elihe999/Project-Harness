@@ -200,10 +200,17 @@ const state = {
   recycleItems: [], // 当前项目回收站里的工单（软删除）
   vibeItemId: null, // 「自动 vibe coding」对话框当前针对的工单
   vibeTools: [], // 检测到的 AI 开发工具（含是否安装）
-  termSessionId: null, // 内嵌终端会话 id
+  vibeActiveTask: null, // 该工单已有活跃执行任务时的任务对象（按钮改为「查看执行中任务」）
+  termSessionId: null, // 内嵌终端会话 id（旧 start_terminal 通道）
   termTerminal: null, // xterm.js 实例
   termPollTimer: null, // 轮询输出用的定时器
   terminalItemId: null, // 内嵌终端当前对应的工单 id（回填面板用）
+  codingTaskId: null, // 执行弹窗当前绑定的 coding task id（null 表示旧会话模式）
+  codingTaskCursor: 0, // 已读到的日志字节偏移
+  codingTaskActive: false, // 当前弹窗里的任务是否仍活跃（决定是否显示取消按钮）
+  codingTaskTruncated: false, // 日志是否超出上限被裁过头
+  itemCodingTasks: [], // 当前工单的执行任务（活跃 + 历史）
+  overviewCodingTasks: [], // 总览页全局活跃任务
   files: [], // 项目资料（本机路径引用 + 虚拟路径）
   folders: [], // 项目虚拟文件夹（落库，允许空文件夹）
   fileKeyword: '',
@@ -371,6 +378,8 @@ const el = {
   overviewCount: $('overview-count'),
   overviewBody: $('overview-body'),
   overviewActiveList: $('overview-active'),
+  overviewCodingTasks: $('overview-coding-tasks'),
+  overviewCodingCount: $('overview-coding-count'),
   overviewActiveCount: $('overview-active-count'),
   overviewError: $('overview-error'),
   overviewErrorText: $('overview-error-text'),
@@ -802,6 +811,8 @@ const el = {
   detailFiles: $('detail-files'),
   itemFilesAdd: $('item-files-add'),
   detailRuns: $('detail-runs'),
+  detailCodingTasks: $('detail-coding-tasks'),
+  detailCodingRefresh: $('detail-coding-refresh'),
   detailRunsToggle: null, // 超过 3 条运行记录时动态插入的兄弟按钮
   detailPlanning: $('detail-planning'),
   detailLinks: $('detail-links'),
@@ -819,6 +830,7 @@ const el = {
   calendarTitle: $('calendar-title'),
   calendarWeekhead: $('calendar-weekhead'),
   calendarGrid: $('calendar-grid'),
+  calendarAgenda: $('calendar-agenda'),
   calendarUnplanned: $('calendar-unplanned'),
   calendarPrev: $('calendar-prev'),
   calendarNext: $('calendar-next'),
@@ -839,13 +851,18 @@ const el = {
   vibeTemplate: $('vibe-template'),
 
   vibePrompt: $('vibe-prompt'),
+  vibeActive: $('vibe-active'),
   vibeError: $('vibe-error'),
   vibeContext: $('vibe-context'),
   vibeStart: $('vibe-start'),
   terminalDialog: $('terminal-dialog'),
+  terminalDialogTitle: $('terminal-dialog-title'),
   terminalHost: $('terminal-host'),
   terminalContext: $('terminal-context'),
   terminalStatus: $('terminal-status'),
+  terminalMinimize: $('terminal-minimize'),
+  terminalCancel: $('terminal-cancel'),
+  terminalClose: $('terminal-close'),
   terminalItemStatus: $('terminal-item-status'),
   terminalStatusSelect: $('terminal-status-select'),
   terminalSide: $('terminal-side'),
@@ -2723,6 +2740,7 @@ async function refreshOverview() {
   state.overviewActive = result.active_items || [];
   renderOverviewActive();
   renderOverview();
+  refreshOverviewCodingTasks();
 }
 
 async function setView(view) {
@@ -2942,6 +2960,7 @@ function renderViewSwitch() {
 const CALENDAR_WEEKDAYS = ['一', '二', '三', '四', '五', '六', '日'];
 const CALENDAR_MAX_EVENTS = 4; // 单个格子最多平铺的卡片数，超出折成「+N」
 const CALENDAR_MAX_UNPLANNED = 6; // 未排期条带最多平铺的卡片数，其余折算成「…」提示
+const CALENDAR_SPARSE_MAX = 5; // 当月排期工单不超过这个数时，月历收成紧凑网格并在下方补排期清单
 
 function pad2(n) {
   return String(n).padStart(2, '0');
@@ -3011,6 +3030,7 @@ function renderCalendar() {
   const total = daysInMonth(y, m);
   const today = todayStamp();
   const cells = [];
+  const monthEvents = [];
 
   // 前导空格：属于上个月，用淡格子占位（不显示日期，只维持 7 列对齐）
   for (let i = 0; i < offset; i += 1) {
@@ -3035,6 +3055,7 @@ function renderCalendar() {
 
     const events = byDay.get(date) || [];
     if (events.length) {
+      monthEvents.push({ date, events });
       // 有工单的日期抬起一层底色，空格子只留网格线
       cell.classList.add('calendar__cell--filled');
       const wrap = document.createElement('div');
@@ -3059,6 +3080,12 @@ function renderCalendar() {
     cells.push(tail);
   }
   el.calendarGrid.replaceChildren(...cells);
+
+  // 工单少的月份：月历收成紧凑网格，下方用排期清单补足可读性，避免整屏空网格
+  const scheduledCount = monthEvents.reduce((sum, entry) => sum + entry.events.length, 0);
+  const sparse = scheduledCount <= CALENDAR_SPARSE_MAX;
+  el.calendarGrid.classList.toggle('calendar__grid--sparse', sparse);
+  renderCalendarAgenda(sparse ? monthEvents : null, scheduledCount);
 
   // 未排期：既没有开始也没有结束时间的工单，单独列一条；数量多时只铺前几条，余下用「…」提示
   if (unscheduled.length) {
@@ -3087,10 +3114,76 @@ function renderCalendar() {
   }
 }
 
+function calendarAgendaRow(entry) {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'calendar__agenda-item';
+  button.dataset.id = entry.item.id;
+  button.dataset.ref = entry.item.ref;
+  button.dataset.role = entry.item.status_role || statusRole(entry.item.status);
+  button.setAttribute('aria-current', String(String(entry.item.id) === String(state.selectedId)));
+  button.title = `${entry.item.ref} ${entry.item.title}`;
+  const date = document.createElement('span');
+  date.className = 'calendar__agenda-date';
+  date.textContent = entry.date.slice(5).replace('-', '/');
+  const ref = document.createElement('span');
+  ref.className = 'calendar__agenda-ref';
+  ref.textContent = entry.item.ref;
+  const title = document.createElement('span');
+  title.className = 'calendar__agenda-name';
+  title.textContent = entry.item.title;
+  button.append(date, ref, title);
+  button.addEventListener('click', () => selectItem(entry.item.id));
+  return button;
+}
+
+/** 稀疏月份的排期清单：monthEvents 为 null 时收起（当月工单足够多，月历本身已经铺满）。 */
+function renderCalendarAgenda(monthEvents, count) {
+  if (!monthEvents) {
+    el.calendarAgenda.hidden = true;
+    el.calendarAgenda.replaceChildren();
+    return;
+  }
+  el.calendarAgenda.hidden = false;
+  const head = document.createElement('div');
+  head.className = 'calendar__agenda-head';
+  const heading = document.createElement('span');
+  heading.className = 'calendar__agenda-heading';
+  heading.textContent = '本月排期';
+  const total = document.createElement('span');
+  total.className = 'calendar__agenda-count';
+  total.textContent = `${count} 条`;
+  head.append(heading, total);
+
+  if (!count) {
+    const empty = document.createElement('div');
+    empty.className = 'calendar__agenda-empty';
+    empty.append(icon('i-calendar'));
+    const copy = document.createElement('span');
+    copy.className = 'calendar__agenda-empty-copy';
+    const text = document.createElement('span');
+    text.textContent = '这个月没有排期工单';
+    const hint = document.createElement('span');
+    hint.className = 'calendar__agenda-hint';
+    hint.textContent = '工单按结束日期落格，翻到其它月份看看';
+    copy.append(text, hint);
+    empty.append(copy);
+    el.calendarAgenda.replaceChildren(head, empty);
+    return;
+  }
+
+  const list = document.createElement('div');
+  list.className = 'calendar__agenda-list';
+  monthEvents.forEach((entry) => {
+    entry.events.forEach((item) => list.append(calendarAgendaRow({ date: entry.date, item })));
+  });
+  el.calendarAgenda.replaceChildren(head, list);
+}
+
 /** 只同步日历卡片的选中高亮，不重建 DOM：保留滚动位置。 */
 function syncCalendarSelection() {
   if (state.itemView !== 'calendar') return;
-  el.itemCalendar.querySelectorAll('.calendar__event').forEach((button) => {
+  el.itemCalendar.querySelectorAll('.calendar__event, .calendar__agenda-item').forEach((button) => {
     button.setAttribute('aria-current', String(String(state.selectedId) === String(button.dataset.id)));
   });
 }
@@ -3418,6 +3511,7 @@ function renderDetail() {
   refreshPlanning();
   refreshLinks();
   refreshActivities();
+  refreshItemCodingTasks();
   refreshItemZentaoSource(item.id);
 }
 
@@ -3645,7 +3739,7 @@ async function deleteIteration(iterationId, name) {
 
 // ── 自动 vibe coding ──────────────────────────────────────
 
-/** 打开「自动 vibe coding」对话框：检测本机工具、预填提示词。 */
+/** 打开「自动 vibe coding」对话框：检测本机工具、预填提示词，并前置检查该工单是否有活跃任务。 */
 async function openVibeDialog(itemId) {
   const item = findItem(itemId) || currentItem();
   if (!item) return;
@@ -3653,20 +3747,49 @@ async function openVibeDialog(itemId) {
   el.vibeContext.textContent = `${item.ref} ${item.title}`;
   el.vibePrompt.value = '';
   showVibeError('');
+  renderVibeActiveTask(null);
   const loading = document.createElement('li');
   loading.className = 'pick-empty';
   loading.textContent = '正在检测本机的 AI 开发工具…';
   el.vibeTools.replaceChildren(loading);
   openDialog(el.vibeDialog);
-  const [toolsResult, promptResult] = await Promise.all([
+  const [toolsResult, promptResult, , tasksResult] = await Promise.all([
     call('list_coding_tools'),
     call('preview_item_prompt', item.id),
     loadPromptTemplates(item.project_id),
+    call('list_coding_tasks', item.id, '', true, 5),
   ]);
+  if (state.vibeItemId !== item.id || !el.vibeDialog.open) return;
   state.vibeTools = toolsResult.ok ? toolsResult.tools : [];
   el.vibePrompt.value = promptResult.ok ? promptResult.content : '';
   buildVibeTemplateOptions(item);
   renderVibeTools(state.vibeTools);
+  const active = tasksResult.ok
+    ? (tasksResult.tasks || []).find((task) => task.active)
+    : null;
+  renderVibeActiveTask(active);
+}
+
+/** 工单已有活跃任务时，把提交按钮换成「查看执行中任务」并禁用本次启动参数。 */
+function renderVibeActiveTask(task) {
+  state.vibeActiveTask = task && task.active ? task : null;
+  const active = state.vibeActiveTask;
+  el.vibeActive.hidden = !active;
+  el.vibeStart.textContent = active ? '查看执行中任务' : '开始开发';
+  for (const container of [el.vibeTools, el.vibeTemplate, el.vibePrompt]) {
+    container.querySelectorAll('input, select, textarea').forEach((field) => {
+      field.disabled = Boolean(active);
+    });
+  }
+  if (active) {
+    const where = active.status === 'queued' && active.queue_position
+      ? `（排队第 ${active.queue_position} 位）`
+      : '';
+    el.vibeActive.textContent =
+      `该工单已有执行中的任务${where}，同一工单不允许并行；点「查看执行中任务」直接打开执行弹窗。`;
+  } else {
+    el.vibeActive.textContent = '';
+  }
 }
 
 /** vibe 对话框的模板下拉：列出项目提示词池；选中工单已选的，否则按类型默认。 */
@@ -3744,6 +3867,12 @@ async function startVibeCoding(event) {
   event.preventDefault();
   const itemId = state.vibeItemId;
   if (!itemId) return;
+  if (state.vibeActiveTask) {
+    const taskId = state.vibeActiveTask.id;
+    closeDialog(el.vibeDialog);
+    await openCodingTaskDialog(taskId);
+    return;
+  }
   const toolKey = selectedVibeTool();
   if (!toolKey) {
     showVibeError('请选择一个已安装的工具');
@@ -3754,22 +3883,18 @@ async function startVibeCoding(event) {
   const chosenPath = await chooseProjectPath('选择启动开发的文件夹');
   if (chosenPath === null) return;
   const result = await busy(el.vibeStart, '启动中…', () =>
-    call('start_terminal', itemId, toolKey, prompt, 120, 30, chosenPath),
+    call('start_coding_task', itemId, toolKey, prompt, chosenPath, 'window'),
   );
-  if (result.ok) {
+  if (result.ok && result.task) {
     closeDialog(el.vibeDialog);
-    openTerminal(result.session_id, result.title || '', toolName, itemId);
+    await openCodingTaskDialog(result.task.id, result.task, toolName);
+    await notifyCodingTasksChanged();
     return;
   }
-  if (result.kind === 'unsupported') {
-    // 本机没有内嵌终端能力时退回“外部终端窗口”启动
-    const ext = await call('start_vibe_coding', itemId, toolKey, prompt, chosenPath);
-    if (!ext.ok) {
-      showVibeError(ext.error || '启动失败');
-      return;
-    }
-    closeDialog(el.vibeDialog);
-    toast(`已在外部终端里用 ${toolName} 启动开发`);
+  if (result.kind === 'active') {
+    // 前端状态过期时后端硬校验兜底：给出直接查看已有任务的入口
+    renderVibeActiveTask(result.task_id ? { id: result.task_id, active: true } : null);
+    showVibeError(result.error || '这条工单已有执行中的任务');
     return;
   }
   showVibeError(result.error || '启动失败');
@@ -3786,17 +3911,18 @@ function measureTerminal() {
   return { cols, rows };
 }
 
-function openTerminal(sessionId, title, toolName, itemId) {
-  state.termSessionId = sessionId;
-  state.terminalItemId = itemId || null;
-  el.terminalContext.textContent = [title, toolName].filter(Boolean).join(' · ');
-  el.terminalStatus.textContent = '运行中…';
-  el.terminalBugTitle.value = '';
-  el.terminalBugDesc.value = '';
-  el.terminalBugResult.hidden = true;
-  el.terminalBugResult.textContent = '';
-  renderTerminalPanel();
-  openDialog(el.terminalDialog);
+/** 执行任务的状态文案：排队位次、退出码、失败原因拼成一行。 */
+function formatCodingTaskStatus(task) {
+  if (!task) return '';
+  const parts = [task.status_label || task.status || ''];
+  if (task.status === 'queued' && task.queue_position) parts.push(`第 ${task.queue_position} 位`);
+  if (task.exit_code !== null && task.exit_code !== undefined) parts.push(`退出码 ${task.exit_code}`);
+  if (task.error) parts.push(task.error);
+  return parts.filter(Boolean).join(' · ');
+}
+
+/** 挂载 xterm 实例：旧会话与新执行任务共用同一套外观和输入回调。 */
+function mountTerminalHost(onData) {
   stopTerminalPolling();
   if (state.termTerminal) {
     try {
@@ -3809,7 +3935,7 @@ function openTerminal(sessionId, title, toolName, itemId) {
   el.terminalHost.replaceChildren();
   if (!window.Terminal) {
     el.terminalStatus.textContent = '终端组件没有加载出来';
-    return;
+    return null;
   }
   const termSettings = terminalSettings();
   const term = new window.Terminal({
@@ -3826,30 +3952,121 @@ function openTerminal(sessionId, title, toolName, itemId) {
   } catch (error) {
     /* 忽略尺寸计算的抖动 */
   }
-  call('resize_terminal', sessionId, cols, rows);
-  term.onData((data) => {
-    call('write_terminal', sessionId, data);
-  });
-  pollTerminal(sessionId);
-  term.focus();
+  if (onData) term.onData(onData);
+  return { cols, rows };
 }
 
-function pollTerminal(sessionId) {
+/** 旧版内嵌终端会话（start_terminal）：保留给尚未迁移的调用方。 */
+function openTerminal(sessionId, title, toolName, itemId) {
+  state.codingTaskId = null;
+  state.codingTaskActive = false;
+  state.termSessionId = sessionId;
+  state.terminalItemId = itemId || null;
+  el.terminalDialogTitle.textContent = '终端';
+  el.terminalContext.textContent = [title, toolName].filter(Boolean).join(' · ');
+  el.terminalStatus.textContent = '运行中…';
+  el.terminalMinimize.hidden = true;
+  el.terminalCancel.hidden = true;
+  el.terminalClose.hidden = false;
+  el.terminalClose.textContent = '关闭';
+  el.terminalBugTitle.value = '';
+  el.terminalBugDesc.value = '';
+  el.terminalBugResult.hidden = true;
+  el.terminalBugResult.textContent = '';
+  renderTerminalPanel();
+  openDialog(el.terminalDialog);
+  const mounted = mountTerminalHost((data) => {
+    call('write_terminal', sessionId, data);
+  });
+  if (!mounted) return;
+  call('resize_terminal', sessionId, mounted.cols, mounted.rows);
+  pollTerminal(sessionId);
+  state.termTerminal.focus();
+}
+
+/** 打开执行任务弹窗：切 view=window、按字节游标回放历史日志，再增量轮询。 */
+async function openCodingTaskDialog(taskId, initialTask = null, toolName = '') {
+  // 弹窗里若还开着别的任务/会话，先收起它，等 close 事件跑完再挂载新会话
+  if (el.terminalDialog.open && (state.codingTaskId !== taskId || state.termSessionId)) {
+    closeDialog(el.terminalDialog);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  }
+  const attached = await call('attach_coding_task', taskId, 'window');
+  if (!attached.ok) {
+    toast(attached.error || '执行任务不存在或已被删除', 'error');
+    return;
+  }
+  const task = attached.task || initialTask || {};
+  const item = findItem(task.item_id);
+  const context = [
+    item ? `${item.ref} ${item.title}` : '',
+    toolName || task.tool_key || '',
+  ].filter(Boolean).join(' · ');
+  state.termSessionId = null;
+  state.codingTaskId = taskId;
+  state.codingTaskCursor = 0;
+  state.codingTaskTruncated = false;
+  state.terminalItemId = task.item_id || state.vibeItemId || null;
+  el.terminalContext.textContent = context || `执行任务 ${String(taskId).slice(0, 8)}`;
+  el.terminalStatus.textContent = '正在回放日志…';
+  el.terminalMinimize.hidden = true;
+  el.terminalCancel.hidden = true;
+  el.terminalClose.hidden = true;
+  el.terminalBugTitle.value = '';
+  el.terminalBugDesc.value = '';
+  el.terminalBugResult.hidden = true;
+  el.terminalBugResult.textContent = '';
+  renderTerminalPanel();
+  openDialog(el.terminalDialog);
+  const mounted = mountTerminalHost((data) => {
+    if (state.codingTaskId === taskId && state.codingTaskActive) {
+      call('write_coding_task', taskId, data);
+    }
+  });
+  if (!mounted) return;
+  if (task.status === 'running') call('resize_coding_task', taskId, mounted.cols, mounted.rows);
+  const log = await call('get_coding_task_log', taskId, 0);
+  if (state.codingTaskId !== taskId || !el.terminalDialog.open) return;
+  if (!log.ok) {
+    el.terminalStatus.textContent = log.error || '任务不存在或已被删除';
+    return;
+  }
+  if (log.data && state.termTerminal) state.termTerminal.write(log.data);
+  state.codingTaskCursor = log.cursor || 0;
+  state.codingTaskTruncated = Boolean(log.truncated);
+  renderCodingTaskChrome(log.task || task);
+  pollCodingTask(taskId);
+  if (state.termTerminal) state.termTerminal.focus();
+}
+
+/** 弹窗顶部按钮与状态栏：执行中显示「最小化到后台」「取消任务」，终态显示「关闭」。 */
+function renderCodingTaskChrome(task) {
+  const active = Boolean(task && task.active);
+  state.codingTaskActive = active;
+  let text = formatCodingTaskStatus(task);
+  if (state.codingTaskTruncated) text = [text, '日志超出上限，仅保留末尾'].filter(Boolean).join(' · ');
+  el.terminalStatus.textContent = text || '执行任务';
+  el.terminalDialogTitle.textContent = task && task.tool_key ? `执行任务 · ${task.tool_key}` : '执行任务';
+  el.terminalMinimize.hidden = !active;
+  el.terminalCancel.hidden = !active;
+  el.terminalClose.hidden = active;
+}
+
+function pollCodingTask(taskId) {
   state.termPollTimer = setTimeout(async () => {
-    if (state.termSessionId !== sessionId) return;
-    const result = await call('read_terminal', sessionId);
-    if (state.termSessionId !== sessionId) return;
+    if (state.codingTaskId !== taskId || !el.terminalDialog.open) return;
+    const result = await call('get_coding_task_log', taskId, state.codingTaskCursor);
+    if (state.codingTaskId !== taskId || !el.terminalDialog.open) return;
     if (!result.ok) {
-      el.terminalStatus.textContent = '终端已结束';
+      el.terminalStatus.textContent = result.error || '任务不存在或已被删除';
       return;
     }
     if (result.data && state.termTerminal) state.termTerminal.write(result.data);
-    if (result.alive) {
-      pollTerminal(sessionId);
-      return;
-    }
-    el.terminalStatus.textContent = '进程已结束';
-  }, 40);
+    state.codingTaskCursor = result.cursor || state.codingTaskCursor;
+    state.codingTaskTruncated = Boolean(result.truncated);
+    renderCodingTaskChrome(result.task);
+    if (result.task && result.task.active) pollCodingTask(taskId);
+  }, 80);
 }
 
 function stopTerminalPolling() {
@@ -3859,11 +4076,18 @@ function stopTerminalPolling() {
   }
 }
 
+/** 关闭弹窗只收起到后台，任务照常执行（view 与 status 正交）。 */
 function closeTerminalSession() {
   stopTerminalPolling();
+  const taskId = state.codingTaskId;
   const sessionId = state.termSessionId;
   state.termSessionId = null;
-  if (sessionId) call('close_terminal', sessionId);
+  state.codingTaskId = null;
+  state.codingTaskActive = false;
+  if (taskId) {
+    call('minimize_coding_task', taskId);
+    notifyCodingTasksChanged();
+  } else if (sessionId) call('close_terminal', sessionId);
   if (state.termTerminal) {
     try {
       state.termTerminal.dispose();
@@ -3873,6 +4097,39 @@ function closeTerminalSession() {
     state.termTerminal = null;
   }
   el.terminalHost.replaceChildren();
+  el.terminalDialogTitle.textContent = '终端';
+  el.terminalMinimize.hidden = true;
+  el.terminalCancel.hidden = true;
+  el.terminalClose.hidden = false;
+  el.terminalClose.textContent = '关闭';
+}
+
+function minimizeCodingTaskDialog() {
+  closeDialog(el.terminalDialog);
+  toast('已最小化到后台任务列表，任务仍在运行');
+}
+
+async function cancelCodingTaskDialog() {
+  const taskId = state.codingTaskId;
+  if (!taskId) return;
+  const ok = await confirmDialog({
+    title: '取消执行任务',
+    message: '会先给任务发送 Ctrl-C，若未及时退出将强制结束；已产生的文件改动不会自动回滚。',
+    okLabel: '取消任务',
+  });
+  if (!ok) return;
+  const result = await busy(el.terminalCancel, '取消中…', () =>
+    call('cancel_coding_task', taskId),
+  );
+  if (!result.ok) {
+    toast(result.error || '取消失败', 'error');
+    return;
+  }
+  if (state.codingTaskId === taskId) {
+    renderCodingTaskChrome(result.task);
+    toast('任务已取消');
+  }
+  await notifyCodingTasksChanged();
 }
 
 function resizeTerminal() {
@@ -3883,7 +4140,196 @@ function resizeTerminal() {
   } catch (error) {
     /* 忽略 */
   }
-  if (state.termSessionId) call('resize_terminal', state.termSessionId, cols, rows);
+  if (state.codingTaskId) call('resize_coding_task', state.codingTaskId, cols, rows);
+  else if (state.termSessionId) call('resize_terminal', state.termSessionId, cols, rows);
+}
+
+// ── 后台任务列表（工单详情 / 总览页） ─────────────────────
+
+let codingPollTimer = null;
+let codingRefreshing = false;
+
+/** 列表行：显示状态、归属/工具与时间，按执行态给查看 / 最小化 / 取消 / 删除。 */
+function codingTaskRow(task, scope) {
+  const li = document.createElement('li');
+  li.className = 'coding-task';
+  li.dataset.status = task.status || '';
+  li.dataset.taskId = task.id;
+
+  const status = document.createElement('span');
+  status.className = 'coding-task__status';
+  status.textContent = formatCodingTaskStatus(task);
+
+  const main = document.createElement('span');
+  main.className = 'coding-task__main';
+  const title = document.createElement('span');
+  title.className = 'coding-task__title';
+  if (scope === 'overview') {
+    title.textContent = [task.item_label, task.tool_key].filter(Boolean).join(' · ') || task.prompt || task.id;
+  } else {
+    title.textContent = `${task.tool_key || '编码任务'} · 第 ${task.attempt || 1} 次`;
+  }
+  const meta = document.createElement('span');
+  meta.className = 'coding-task__meta';
+  meta.textContent = [
+    task.started_at || task.created_at,
+    task.finished_at ? `结束于 ${task.finished_at}` : '',
+  ].filter(Boolean).join(' · ');
+  main.append(title, meta);
+
+  const actions = document.createElement('span');
+  actions.className = 'coding-task__actions';
+  const addAction = (action, label, danger = false) => {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = danger
+      ? 'button button--tiny button--danger-text'
+      : 'button button--tiny button--ghost';
+    button.dataset.codingAction = action;
+    button.dataset.taskId = task.id;
+    button.textContent = label;
+    actions.append(button);
+  };
+  if (task.active) {
+    addAction('attach', '查看');
+    if (task.view_mode !== 'minimized') addAction('minimize', '最小化');
+    addAction('cancel', '取消', true);
+  } else {
+    addAction('attach', '查看日志');
+    addAction('delete', '删除', true);
+  }
+  li.append(status, main, actions);
+  return li;
+}
+
+function renderItemCodingTasks() {
+  el.detailCodingTasks.replaceChildren(
+    ...(state.itemCodingTasks || []).map((task) => codingTaskRow(task, 'item')),
+  );
+}
+
+function renderOverviewCodingTasks() {
+  const tasks = state.overviewCodingTasks || [];
+  el.overviewCodingCount.textContent = `${tasks.length} 个`;
+  el.overviewCodingTasks.replaceChildren(...tasks.map((task) => codingTaskRow(task, 'overview')));
+}
+
+async function refreshItemCodingTasks() {
+  const item = currentItem();
+  if (!item) {
+    state.itemCodingTasks = [];
+    renderItemCodingTasks();
+    return;
+  }
+  const itemId = item.id;
+  const result = await call('list_coding_tasks', itemId, '', false, 50);
+  if ((currentItem() || {}).id !== itemId) return;
+  state.itemCodingTasks = result.ok ? (result.tasks || []) : [];
+  renderItemCodingTasks();
+  scheduleCodingTasksPoll();
+}
+
+async function refreshOverviewCodingTasks() {
+  const result = await call('list_coding_tasks', '', '', true, 50);
+  if (state.view !== 'overview' || state.page === 'settings') return;
+  state.overviewCodingTasks = result.ok ? (result.tasks || []) : [];
+  renderOverviewCodingTasks();
+  scheduleCodingTasksPoll();
+}
+
+/** 有活跃任务时每 1.5 秒刷一次列表；全进终态后自动停止空轮询。 */
+function scheduleCodingTasksPoll() {
+  if (codingPollTimer) return;
+  const hasActive = () => (state.overviewCodingTasks || []).some((task) => task.active)
+    || (state.itemCodingTasks || []).some((task) => task.active);
+  if (!hasActive()) return;
+  codingPollTimer = setTimeout(async () => {
+    codingPollTimer = null;
+    if (codingRefreshing) {
+      scheduleCodingTasksPoll();
+      return;
+    }
+    codingRefreshing = true;
+    try {
+      if (state.page !== 'settings' && state.view === 'overview') {
+        await refreshOverviewCodingTasks();
+      } else if (currentItem()) {
+        await refreshItemCodingTasks();
+      }
+    } finally {
+      codingRefreshing = false;
+    }
+    scheduleCodingTasksPoll();
+  }, 1500);
+}
+
+/** 启动 / 取消 / 最小化后主动刷一次当前可见列表。 */
+async function notifyCodingTasksChanged() {
+  if (codingRefreshing) return;
+  codingRefreshing = true;
+  try {
+    if (state.page !== 'settings' && state.view === 'overview') {
+      await refreshOverviewCodingTasks();
+    } else if (currentItem()) {
+      await refreshItemCodingTasks();
+    }
+  } finally {
+    codingRefreshing = false;
+  }
+}
+
+/** 列表按钮的事件委托：查看 / 最小化 / 取消 / 删除。 */
+async function onCodingTaskListClick(event) {
+  const button = event.target.closest('[data-coding-action]');
+  if (!button) return;
+  const taskId = button.dataset.taskId;
+  const action = button.dataset.codingAction;
+  if (!taskId || !action) return;
+  if (action === 'attach') {
+    await openCodingTaskDialog(taskId);
+    await notifyCodingTasksChanged();
+    return;
+  }
+  if (action === 'minimize') {
+    const result = await call('minimize_coding_task', taskId);
+    if (!result.ok) {
+      toast(result.error || '最小化失败', 'error');
+      return;
+    }
+    await notifyCodingTasksChanged();
+    return;
+  }
+  if (action === 'cancel') {
+    const ok = await confirmDialog({
+      title: '取消执行任务',
+      message: '会先给任务发送 Ctrl-C，若未及时退出将强制结束；已产生的文件改动不会自动回滚。',
+      okLabel: '取消任务',
+    });
+    if (!ok) return;
+    const result = await call('cancel_coding_task', taskId);
+    if (!result.ok) {
+      toast(result.error || '取消失败', 'error');
+      return;
+    }
+    toast('任务已取消');
+    await notifyCodingTasksChanged();
+    return;
+  }
+  if (action === 'delete') {
+    const ok = await confirmDialog({
+      title: '删除执行记录',
+      message: '会同时删除该任务的日志文件，删除后无法恢复。',
+      okLabel: '删除',
+    });
+    if (!ok) return;
+    const result = await call('delete_coding_task', taskId);
+    if (!result.ok) {
+      toast(result.error || '删除失败', 'error');
+      return;
+    }
+    toast('已删除执行记录');
+    await notifyCodingTasksChanged();
+  }
 }
 
 /** 终端侧栏：显示当前工单状态 pill，并把工单的改状态 / 提缺陷回填到侧栏。 */
@@ -8583,6 +9029,9 @@ function bind() {
     const row = event.target.closest('.ov-active');
     if (row) guard(enterOverviewItem)(row.dataset.project, row.dataset.id, row.dataset.type);
   });
+  el.overviewCodingTasks.addEventListener('click', guard(onCodingTaskListClick));
+  el.detailCodingTasks.addEventListener('click', guard(onCodingTaskListClick));
+  el.detailCodingRefresh.addEventListener('click', guard(refreshItemCodingTasks));
   // 设置页分类：点选 + 左右方向键在分类间移动
   el.settingsTabs.addEventListener(
     'click',
@@ -9263,6 +9712,8 @@ function bind() {
   el.vibeTemplate.addEventListener('change', onVibeTemplateChange);
 
   el.terminalDialog.addEventListener('close', closeTerminalSession);
+  el.terminalMinimize.addEventListener('click', guard(minimizeCodingTaskDialog));
+  el.terminalCancel.addEventListener('click', guard(cancelCodingTaskDialog));
   el.terminalStatusSelect.addEventListener('change', guard(onTerminalStatusChange));
   el.terminalBugSubmit.addEventListener('click', guard(submitTerminalBug));
   window.addEventListener('resize', resizeTerminal);
