@@ -364,6 +364,8 @@ class Api:
         # 监督线程在第一次启动任务时才起（没有任务时不占后台线程；测试传
         # start_scheduler=False 时不起线程，可手动 tick 保证确定性）
         self._background = bool(start_scheduler)
+        # AI 开发工具探测结果：首次检测后缓存在进程内，直到应用关闭；前端点刷新传 refresh=True 重扫
+        self._coding_tools: Optional[List[Dict[str, Any]]] = None
         self._coding = coding_tasks.CodingTaskManager(store, autostart=False)
         self._coding.on_task_succeeded = self._on_coding_task_succeeded
         self._coding.reconcile()
@@ -1644,9 +1646,14 @@ class Api:
     # ── 自动 vibe coding ───────────────────────────────────
 
     @_endpoint()
-    def list_coding_tools(self) -> Dict[str, Any]:
-        """检测本机装了哪些 AI 开发命令行工具（看 PATH，并取版本号）。"""
-        return {"tools": aicoder.probe_tools()}
+    def list_coding_tools(self, refresh: bool = False) -> Dict[str, Any]:
+        """检测本机装了哪些 AI 开发命令行工具（看 PATH，并取版本号）。
+
+        第一次检测后结果缓存在进程内，直到应用关闭；只有前端显式刷新时（refresh=True）才重新扫描。
+        """
+        if refresh or self._coding_tools is None:
+            self._coding_tools = aicoder.probe_tools()
+        return {"tools": self._coding_tools}
 
     @_endpoint()
     def coding_prompt(self, item_id: str) -> Dict[str, Any]:

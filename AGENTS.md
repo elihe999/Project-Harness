@@ -247,10 +247,14 @@ canvases      id, project_id(外键, 级联删除), name, storage_path, filename
   没有扩展名同理）。`_file_json` 带出 `kind` 与 `kind_label`，列表的「类型」列与工具栏的类型筛选都读它；
   筛选是前端过滤（`state.fileKind`），不给 `list_project_files` 加参数
 - **闭环**（工单 ↔ 用例 ↔ 验收 ↔ 交接）：`work_item_cases` 是双向关联（同项目校验，删任一端级联清理）；
-  `item_verifications` 保存验收命令（`command` 留空即未配置），只在用户触发时执行，超时 180 秒、
-  输出截断 4000 字符；`item_runs` 只追加不修改，`kind=handoff` 记交接包导出、`kind=verify` 记验收执行。
+  `item_verifications` 保存验收命令（`command` 留空即未配置）与可选开关 `auto_run`（默认 0）；
+  手动触发与「编码任务成功后自动触发」共用 `Api._execute_verification`，超时 180 秒、输出截断 4000 字符，
+  自动触发只在 `succeeded` 终态且命令非空时由 `CodingTaskManager.on_task_succeeded` 回调在后台线程执行，
+  工作目录取任务的 `norm_path`；`item_runs` 只追加不修改，`kind=handoff` 记交接包导出、`kind=verify` 记验收执行，
+  `trigger=manual/auto` 区分触发来源。
   `build_handoff` 组装交接包（Markdown / JSON），`check_item_gate` 在状态切为完成前列出未通过的
-  覆盖用例与最近一次失败 / 未执行的验收命令，由用户确认后才切换；门禁只提示不强制拦截
+  覆盖用例、最近一次失败 / 未执行的验收命令，以及该工单活跃（queued / running）的 coding 任务，
+  由用户确认后才切换；前端 `changeStatus` 与工单编辑保存两处入口共用 `confirmItemGate`，门禁只提示不强制拦截
 - 既有入口 `build_prompt` / `export_work_item` 保持不变，交接包是新增能力
 - **规划与节奏**（P1）：`iterations` 是项目下的时间盒（迭代 / 里程碑），删除时间盒时工单保留、
   `iteration_id` 置空；`work_items.parent_id` 表示父子层级，删父工单时子工单保留、`parent_id` 置空。
@@ -515,3 +519,14 @@ node <design 插件>/scripts/audit.mjs http://127.0.0.1:8765/ 1440,1180,900 --su
   `harness.state().settings` 里真的出现这一项再关窗口——`saveSetting` 不阻塞，关早了这次写入就没发出去。
 - `LaunchTestCase` 找窗口是**按标题找启动后新出现的那个窗口**，不按进程号：虚拟环境里的 `python.exe` 是
   转发用的启动器，真正跑解释器的是它拉起的子进程，窗口不在我们拿到的 pid 名下。
+- 已知环境故障（2026-12-29 实测）：WebView2 Runtime 159.0.4402.78 + pywebview 6.2.1 下，
+  `on_navigation_completed` 之后 `ExecuteScriptAsync` 的 ContinueWith 回调迟迟不回，
+  `inject_pywebview()` 起的 `generate_js_object` 线程卡在 `semaphore.acquire()`，
+  `loaded` 事件要等 `destroy()` 才触发，于是窗口里的 API 调用统一抛
+  `WebViewException('Main window failed to start')`（E_ABORT 类症状），窗口页面也是白屏。
+  最小 `html='<h1>hi</h1>'` 窗口同样复现，与本项目代码无关；禁用 GPU、关后台节流、
+  换 `TaskScheduler.Default`、`env -u PYTHONPATH`（WorkBuddy 的 safe-delete 守卫会拦
+  WebView2 临时目录清理）都不解决。窗口 E2E 因此不能用来验勾选交互，
+  改用 `tests/test_frontend_auto_run.py`：`--serve` + Playwright Chromium，
+  页面、点击、轮询、Bridge `/api`、SQLite 和真实 PTY 编码任务都是真的，只把承载窗口换成浏览器；
+  `test_gui.py` 的 `LaunchTestCase` 仍可单独验证窗口启动与退出。

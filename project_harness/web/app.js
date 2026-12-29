@@ -200,6 +200,8 @@ const state = {
   recycleItems: [], // 当前项目回收站里的工单（软删除）
   vibeItemId: null, // 「自动 vibe coding」对话框当前针对的工单
   vibeTools: [], // 检测到的 AI 开发工具（含是否安装）
+  vibeToolsLoading: false, // 工具检测请求进行中
+  vibeToolsSeq: 0, // 工具检测请求序号，丢弃过期响应
   vibeActiveTask: null, // 该工单已有活跃执行任务时的任务对象（按钮改为「查看执行中任务」）
   vibeTermsIndex: null, // 选词器词库索引（assets/vibe-terms.json，只缓存在内存里）
   vibeTermsLoading: null, // 词库加载中的 Promise，避免重复 fetch
@@ -850,6 +852,7 @@ const el = {
   vibeDialog: $('vibe-dialog'),
   vibeForm: $('vibe-form'),
   vibeTools: $('vibe-tools'),
+  vibeRefreshTools: $('vibe-refresh-tools'),
   vibeTemplate: $('vibe-template'),
 
   vibePrompt: $('vibe-prompt'),
@@ -3778,6 +3781,9 @@ async function openVibeDialog(itemId) {
   loading.className = 'pick-empty';
   loading.textContent = '正在检测本机的 AI 开发工具…';
   el.vibeTools.replaceChildren(loading);
+  const seq = (state.vibeToolsSeq += 1);
+  state.vibeToolsLoading = true;
+  el.vibeRefreshTools.disabled = true;
   openDialog(el.vibeDialog);
   const [toolsResult, promptResult, , tasksResult] = await Promise.all([
     call('list_coding_tools'),
@@ -3785,6 +3791,9 @@ async function openVibeDialog(itemId) {
     loadPromptTemplates(item.project_id),
     call('list_coding_tasks', item.id, '', true, 5),
   ]);
+  if (state.vibeToolsSeq !== seq) return;
+  state.vibeToolsLoading = false;
+  el.vibeRefreshTools.disabled = false;
   if (state.vibeItemId !== item.id || !el.vibeDialog.open) return;
   state.vibeTools = toolsResult.ok ? toolsResult.tools : [];
   el.vibePrompt.value = promptResult.ok ? promptResult.content : '';
@@ -4038,7 +4047,7 @@ function insertVibeTerm(term) {
   area.setSelectionRange(caret, caret);
 }
 
-function renderVibeTools(tools) {
+function renderVibeTools(tools, preferredKey = '') {
   // 只列出本机已安装的工具，没装的直接不显示，免得列表里一堆点不动的「未安装」
   const list = (tools || []).filter((tool) => tool.installed);
   if (!list.length) {
@@ -4069,11 +4078,50 @@ function renderVibeTools(tools) {
       return li;
     }),
   );
-  const firstInstalled = list.find((tool) => tool.installed);
-  if (firstInstalled) {
-    const radio = el.vibeTools.querySelector(`input[value="${firstInstalled.key}"]`);
+  const target = preferredKey
+    ? list.find((tool) => tool.key === preferredKey)
+    : null;
+  const selected = target || list.find((tool) => tool.installed);
+  if (selected) {
+    const radio = el.vibeTools.querySelector(`input[value="${selected.key}"]`);
     if (radio) radio.checked = true;
   }
+}
+
+/** 用户点「刷新」时强制后端重新扫描本机 AI 工具，并保留当前选中的工具（如果仍然可用）。 */
+async function refreshVibeTools() {
+  if (state.vibeToolsLoading || !state.vibeItemId) return;
+  const itemId = state.vibeItemId;
+  const previousTools = state.vibeTools || [];
+  const previousKey = selectedVibeTool();
+  const seq = (state.vibeToolsSeq += 1);
+  state.vibeToolsLoading = true;
+  el.vibeRefreshTools.disabled = true;
+  showVibeError('');
+  const loading = document.createElement('li');
+  loading.className = 'pick-empty';
+  loading.textContent = '正在重新检测本机的 AI 开发工具…';
+  el.vibeTools.replaceChildren(loading);
+  let result;
+  try {
+    result = await call('list_coding_tools', true);
+  } catch (error) {
+    result = { ok: false, error: error && error.message ? error.message : '' };
+  }
+  if (state.vibeToolsSeq !== seq) return;
+  state.vibeToolsLoading = false;
+  el.vibeRefreshTools.disabled = false;
+  if (state.vibeItemId !== itemId || !el.vibeDialog.open) return;
+  if (!result || !result.ok) {
+    state.vibeTools = previousTools;
+    renderVibeTools(state.vibeTools, previousKey);
+    if (state.vibeActiveTask) renderVibeActiveTask(state.vibeActiveTask);
+    showVibeError((result && result.error) || '检测 AI 开发工具失败，请稍后再试');
+    return;
+  }
+  state.vibeTools = result.tools || [];
+  renderVibeTools(state.vibeTools, previousKey);
+  if (state.vibeActiveTask) renderVibeActiveTask(state.vibeActiveTask);
 }
 
 function selectedVibeTool() {
@@ -9949,6 +9997,7 @@ function bind() {
   el.editPlanning.addEventListener('click', guard(openPlanningDialog));
   el.planningForm.addEventListener('submit', guard(savePlanning));
   el.vibeForm.addEventListener('submit', guard(startVibeCoding));
+  el.vibeRefreshTools.addEventListener('click', guard(() => refreshVibeTools()));
   el.vibeTemplate.addEventListener('change', onVibeTemplateChange);
   el.vibeTermsSearch.addEventListener('input', renderVibeTerms);
   el.vibeTermsSearch.addEventListener('keydown', (event) => {

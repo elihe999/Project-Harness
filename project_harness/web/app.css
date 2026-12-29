@@ -4263,6 +4263,13 @@ tr[data-tested='false'] .time {
 }
 
 /* 「自动 vibe coding」对话框里的工具选项 */
+.vibe-tools-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-8);
+}
+
 .vibe-tools li {
   padding: 0;
 }
