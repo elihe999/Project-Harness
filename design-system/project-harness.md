@@ -46,6 +46,8 @@ project-harness 界面的设计系统，机器可读版：`design-lint.mjs` 读�
 | `--urgent` | `#b53c0a` | 高优先级图标 |
 | `--focus` | `#5f6368` | 焦点环 |
 | `--backdrop` | `rgba(40, 42, 48, 0.45)` | 对话框后面的遮罩 |
+| `--terminal-bg` | `#1e1e1e` | 终端与终端预览的默认底色（独立于界面主题，可在设置页改成任意配色） |
+| `--terminal-fg` | `#e6e6e6` | 终端与终端预览的默认前景色 |
 | `dark --bg` | `#0f1011` | 深色主题 |
 | `dark --surface` | `#161719` | 深色主题 |
 | `dark --surface-hover` | `#1d1e21` | 深色主题 |

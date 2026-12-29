@@ -66,6 +66,9 @@
   --urgent: #b53c0a;
   --focus: #5f6368;
   --backdrop: rgba(40, 42, 48, 0.45);
+  /* 终端是独立于界面主题的深色表面：设置页可改成任意配色，这里只给默认值 */
+  --terminal-bg: #1e1e1e;
+  --terminal-fg: #e6e6e6;
 
   /* 字体：固定字族，避免 Windows WebView2 下可变字体的光学尺寸导致中文发虚。
    * 正文和标题的中文都用微软雅黑：混用雅黑与 Noto Sans SC 会让同一屏出现两种汉字骨架，
@@ -3470,7 +3473,7 @@ tr[data-role="cancelled"] .item__text {
   padding: var(--space-8);
   overflow: hidden;
   border-radius: var(--radius-md);
-  background: #1e1e1e;
+  background: var(--terminal-bg);
 }
 
 /* 顶部工单条：标题 · 工具 + 状态 pill */
@@ -3607,7 +3610,7 @@ tr[data-role="cancelled"] .item__text {
   background: var(--surface);
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-md);
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.18);
+  box-shadow: var(--shadow-menu);
 }
 
 .prompt-var-suggest__item {
@@ -3660,13 +3663,13 @@ tr[data-role="cancelled"] .item__text {
   margin-top: var(--space-8);
   padding: var(--space-12);
   border-radius: var(--radius-md);
-  background: #1e1e1e;
-  color: #e6e6e6;
+  background: var(--terminal-bg);
+  color: var(--terminal-fg);
 }
 
 .terminal-preview__text {
   font-family: var(--font-mono);
-  font-size: 13px;
+  font-size: var(--text-base);
   line-height: 1.5;
   white-space: pre-wrap;
   word-break: break-all;
@@ -4008,7 +4011,7 @@ tr[data-tested='false'] .time {
 }
 
 .file-vpath__text {
-  font-weight: 500;
+  font-weight: var(--w-medium);
   overflow-wrap: anywhere;
 }
 
@@ -4130,7 +4133,7 @@ tr[data-tested='false'] .time {
   color: var(--fg-2);
   background: var(--bg-2);
   border: 1px solid var(--border-2);
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
 }
 
 .chip-list .chip--empty {
@@ -4586,7 +4589,7 @@ tr[data-tested='false'] .time {
 .calendar__event {
   display: block;
   width: 100%;
-  padding: 1px var(--space-6);
+  padding: 0 var(--space-6);
   overflow: hidden;
   border: 0;
   border-left: 3px solid var(--border-strong);
@@ -4791,7 +4794,7 @@ tr[data-tested='false'] .time {
 }
 
 .activity-field {
-  font-weight: 600;
+  font-weight: var(--w-semibold);
   font-size: var(--text-xs);
   color: var(--fg-2);
 }
@@ -5752,16 +5755,16 @@ tr[data-tested='false'] .time {
 .canvas-page {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: var(--space-8);
   min-height: 0;
-  padding: 12px 16px 16px;
+  padding: var(--space-12) var(--space-16) var(--space-16);
   overflow: hidden;
 }
 
 .canvas-tabbar {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--space-8);
 }
 
 .canvas-tabbar .tabs {
@@ -5783,14 +5786,14 @@ tr[data-tested='false'] .time {
 .canvas-tabbar .tab--add {
   min-width: 30px;
   color: var(--fg-2);
-  font-weight: 600;
+  font-weight: var(--w-semibold);
 }
 
 .canvas-tab__edit {
   width: 120px;
-  padding: 0 4px;
-  border: 1px solid var(--accent);
-  border-radius: 4px;
+  padding: 0 var(--space-4);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
   background: var(--surface);
   color: var(--fg);
   font: inherit;
@@ -5817,7 +5820,7 @@ tr[data-tested='false'] .time {
   min-height: 0;
   overflow: hidden;
   border: 1px solid var(--border);
-  border-radius: 10px;
+  border-radius: var(--radius-lg);
   background: var(--surface);
   outline: none;
 }
@@ -5863,12 +5866,12 @@ tr[data-tested='false'] .time {
 }
 
 .canvas-edge.is-selected {
-  stroke: var(--accent);
+  stroke: var(--fg);
 }
 
 .canvas-temp-edge {
   fill: none;
-  stroke: var(--accent);
+  stroke: var(--fg-2);
   stroke-width: 1.5;
   stroke-dasharray: 4 4;
   marker-end: url(#canvas-arrow);
@@ -5886,20 +5889,20 @@ tr[data-tested='false'] .time {
   top: 0;
   width: 190px;
   box-sizing: border-box;
-  padding: 8px 10px;
+  padding: var(--space-8) var(--space-10);
   border: 1px solid var(--border-strong);
-  border-radius: 8px;
+  border-radius: var(--radius-lg);
   background: var(--surface);
   color: var(--fg);
-  font-size: 13px;
+  font-size: var(--text-base);
   line-height: 1.4;
   cursor: grab;
   user-select: none;
 }
 
 .canvas-node.is-selected {
-  border-color: var(--accent);
-  box-shadow: 0 0 0 1px var(--accent);
+  border-color: var(--fg);
+  box-shadow: 0 0 0 1px var(--fg);
 }
 
 .canvas-node.is-dragging {
@@ -5913,7 +5916,7 @@ tr[data-tested='false'] .time {
 /* 工单节点跟着工单类型的配置色走：左侧一道色条，底色淡淡染一层同色；
    颜色由 nodeElement 从 --canvas-node-color 注入，失效节点退回中性灰 */
 .canvas-node[data-kind="item"] {
-  padding-left: 13px;
+  padding-left: calc(var(--space-10) + 3px);
   background: color-mix(in srgb, var(--canvas-node-color, var(--surface)) 8%, var(--surface));
 }
 
@@ -5924,7 +5927,7 @@ tr[data-tested='false'] .time {
   top: 0;
   bottom: 0;
   width: 3px;
-  border-radius: 7px 0 0 7px;
+  border-radius: calc(var(--radius-lg) - 1px) 0 0 calc(var(--radius-lg) - 1px);
   background: var(--canvas-node-color, var(--border-strong));
 }
 
@@ -5978,14 +5981,14 @@ tr[data-tested='false'] .time {
 .canvas-node[contenteditable="plaintext-only"] {
   cursor: text;
   border-style: solid;
-  border-color: var(--accent);
+  border-color: var(--focus);
 }
 
 .canvas-node__broken {
   display: inline-block;
-  margin-top: 4px;
+  margin-top: var(--space-4);
   color: var(--danger-text);
-  font-size: 11px;
+  font-size: var(--text-xs);
 }
 
 .canvas-handle {
@@ -6014,10 +6017,10 @@ tr[data-tested='false'] .time {
   left: 0;
   bottom: -30px;
   display: flex;
-  gap: 4px;
-  padding: 4px;
+  gap: var(--space-4);
+  padding: var(--space-4);
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: var(--radius-lg);
   background: var(--surface);
 }
 
@@ -6041,10 +6044,10 @@ tr[data-tested='false'] .time {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
-  gap: 8px;
-  padding: 32px;
+  gap: var(--space-8);
+  padding: var(--space-32);
   border: 1px dashed var(--border);
-  border-radius: 10px;
+  border-radius: var(--radius-lg);
   background: var(--surface);
 }
 
@@ -6052,36 +6055,36 @@ tr[data-tested='false'] .time {
 .canvas-placeholder__title {
   margin: 0;
   color: var(--fg);
-  font-size: 15px;
-  font-weight: 600;
+  font-size: var(--text-base);
+  font-weight: var(--w-semibold);
 }
 
 .canvas-empty__hint,
 .canvas-placeholder__hint {
   margin: 0;
   color: var(--fg-2);
-  font-size: 13px;
+  font-size: var(--text-xs);
 }
 
 .canvas-placeholder__actions {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
+  gap: var(--space-8);
 }
 
 .canvas-picker-list {
   max-height: 320px;
   overflow-y: auto;
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: var(--radius-lg);
 }
 
 .canvas-picker-item {
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 6px 10px;
+  gap: var(--space-8);
+  padding: var(--space-6) var(--space-10);
   border-bottom: 1px solid var(--border);
 }
 
@@ -6091,7 +6094,7 @@ tr[data-tested='false'] .time {
 
 .canvas-picker-item__meta {
   color: var(--fg-2);
-  font-size: 12px;
+  font-size: var(--text-xs);
 }
 
 .canvas-picker-item.is-disabled {
@@ -6100,7 +6103,7 @@ tr[data-tested='false'] .time {
 
 .canvas-edge-label {
   fill: var(--fg-2);
-  font-size: 11px;
+  font-size: var(--text-xs);
   stroke: var(--surface);
   stroke-width: 3px;
   paint-order: stroke;
@@ -6112,11 +6115,11 @@ tr[data-tested='false'] .time {
   position: absolute;
   width: 140px;
   transform: translate(-50%, -50%);
-  padding: 2px 6px;
-  border: 1px solid var(--accent);
-  border-radius: 6px;
+  padding: var(--space-2) var(--space-6);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
   background: var(--surface);
   color: var(--fg);
   font: inherit;
-  font-size: 12px;
+  font-size: var(--text-xs);
 }
