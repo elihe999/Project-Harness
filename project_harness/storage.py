@@ -48,6 +48,7 @@ from .models import (
     DEFAULT_TEST_PLAN_NAME,
     DEFAULT_TYPE_KEY,
     ITEM_RUN_KINDS,
+    ITEM_RUN_TRIGGERS,
     ITEM_STATUS_ROLES,
     ITERATION_KINDS,
     LINK_RELATION_LABELS,
@@ -307,13 +308,14 @@ _WORK_ITEM_FILES_INDEXES = (
     "CREATE INDEX IF NOT EXISTS idx_work_item_files_file ON work_item_files(file_id)",
 )
 
-# 工单上配置的一条验收命令：命令留空表示未配置；只在用户触发时执行
+# 工单上配置的一条验收命令：命令留空表示未配置；auto_run=1 时在编码任务成功后自动执行
 _ITEM_VERIFICATIONS_TABLE = """CREATE TABLE IF NOT EXISTS item_verifications (
     item_id      TEXT PRIMARY KEY REFERENCES work_items(id) ON DELETE CASCADE,
     command      TEXT NOT NULL DEFAULT '',
     runner       TEXT NOT NULL DEFAULT '',
     last_result  TEXT NOT NULL DEFAULT '',
-    last_run_at  TEXT NOT NULL DEFAULT ''
+    last_run_at  TEXT NOT NULL DEFAULT '',
+    auto_run     INTEGER NOT NULL DEFAULT 0
 )"""
 
 # 只追加的运行记录：交接包导出 / 验收执行；随工单删除一并清理，不提供编辑
@@ -324,7 +326,8 @@ _ITEM_RUNS_TABLE = """CREATE TABLE IF NOT EXISTS item_runs (
     snapshot     TEXT NOT NULL DEFAULT '',
     result       TEXT NOT NULL DEFAULT '',
     elapsed_ms   INTEGER NOT NULL DEFAULT 0,
-    created_at   TEXT NOT NULL
+    created_at   TEXT NOT NULL,
+    trigger      TEXT NOT NULL DEFAULT 'manual'
 )"""
 
 _ITEM_RUNS_INDEXES = (
@@ -568,6 +571,10 @@ _CODING_TASKS_INDEXES = (
 # 不放进业务项目目录（不污染 git、不依赖项目路径是否还在）；库里只存 log_path、log_size
 # 与 log_dropped（超出上限时从开头裁掉的字节数）。读回放用字节游标做增量。
 CODING_TASK_LOG_MAX_BYTES = 5 * 1024 * 1024
+# 大上限时允许先多留一段缓冲，等真正超过「上限 + 缓冲」再裁剪一次，
+# 避免每追加一段输出都重写整个 5MB 文件；小上限（如测试里 mock 的值）仍按硬上限精确裁剪。
+CODING_TASK_LOG_TRIM_SLACK = 512 * 1024
+_CODING_TASK_LOG_SLACK_MIN_CAP = 4 * 1024 * 1024
 
 _SCHEMA = "\n".join(
     f"{statement};" for statement in (
@@ -637,7 +644,7 @@ _FOLDER_COLUMNS = ("id", "project_id", "path", "created_at", "updated_at")
 # 资料行只取这些列，兼容开发期旧库里残留的多余列
 _FILE_COLUMNS = ("id", "project_id", "path", "vpath", "note", "size", "created_at", "updated_at")
 # 验收命令配置可改的字段；last_result / last_run_at 由执行层回填，界面不直接改
-_VERIFICATION_FIELDS = ("command", "runner", "last_result", "last_run_at")
+_VERIFICATION_FIELDS = ("command", "runner", "last_result", "last_run_at", "auto_run")
 _VERIFICATION_COMMAND_MAX = 500
 # 运行记录里的输出摘要截断上限，与 codetests 保持一致
 _RUN_SNAPSHOT_MAX = 4000
@@ -1137,6 +1144,22 @@ def _validate_verification(fields: Dict[str, object]) -> None:
             raise ValidationError("无效的验收结果", field="last_result")
     if "last_run_at" in fields:
         fields["last_run_at"] = _clean(fields["last_run_at"])
+    if "auto_run" in fields:
+        value = fields["auto_run"]
+        if isinstance(value, str):
+            value = value.strip().lower()
+            if value in ("1", "true", "yes", "on"):
+                value = True
+            elif value in ("", "0", "false", "no", "off"):
+                value = False
+            else:
+                raise ValidationError("自动执行的取值无效", field="auto_run")
+        if not isinstance(value, bool):
+            if isinstance(value, int) and value in (0, 1):
+                value = bool(value)
+            else:
+                raise ValidationError("自动执行必须是开关值", field="auto_run")
+        fields["auto_run"] = value
 
 
 def _validate_iteration(fields: Dict[str, object]) -> None:
@@ -1301,6 +1324,7 @@ def _verification_from(row) -> ItemVerification:
         runner=row["runner"],
         last_result=row["last_result"],
         last_run_at=row["last_run_at"],
+        auto_run=bool(row["auto_run"]),
     )
 
 
@@ -1313,6 +1337,7 @@ def _run_from_row(row) -> ItemRun:
         result=row["result"],
         elapsed_ms=row["elapsed_ms"],
         created_at=row["created_at"],
+        trigger=row["trigger"],
     )
 
 def _iteration_from(row) -> Iteration:
@@ -1386,6 +1411,7 @@ class Store:
             self._migrate_project_prompt_path()
             self._migrate_item_type_color()
             self._migrate_automation_voice_notify()
+            self._migrate_verification_auto_run()
             self._migrate_coding_task_log_files()
             self._purge_orphan_coding_logs()
             self._seed_item_types()
@@ -3564,18 +3590,25 @@ class Store:
             "runner": fields.get("runner", current["runner"] if current else ""),
             "last_result": fields.get("last_result", current["last_result"] if current else ""),
             "last_run_at": fields.get("last_run_at", current["last_run_at"] if current else ""),
+            "auto_run": int(fields.get("auto_run", bool(current["auto_run"]) if current else False)),
         }
         if current is None:
             self._conn.execute(
-                "INSERT INTO item_verifications (item_id, command, runner, last_result, last_run_at) "
-                "VALUES (?, ?, ?, ?, ?)",
-                (item_id, data["command"], data["runner"], data["last_result"], data["last_run_at"]),
+                "INSERT INTO item_verifications (item_id, command, runner, last_result, last_run_at, auto_run) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (
+                    item_id, data["command"], data["runner"], data["last_result"],
+                    data["last_run_at"], data["auto_run"],
+                ),
             )
         else:
             self._conn.execute(
                 "UPDATE item_verifications SET command = ?, runner = ?, last_result = ?, "
-                "last_run_at = ? WHERE item_id = ?",
-                (data["command"], data["runner"], data["last_result"], data["last_run_at"], item_id),
+                "last_run_at = ?, auto_run = ? WHERE item_id = ?",
+                (
+                    data["command"], data["runner"], data["last_result"],
+                    data["last_run_at"], data["auto_run"], item_id,
+                ),
             )
         return self.get_item_verification(item_id)
 
@@ -3593,7 +3626,8 @@ class Store:
 
     @_synchronized
     def append_item_run(
-        self, item_id: str, kind: str, snapshot: str = "", result: str = "", elapsed_ms: int = 0
+        self, item_id: str, kind: str, snapshot: str = "", result: str = "",
+        elapsed_ms: int = 0, trigger: str = "manual",
     ) -> ItemRun:
         """追加一条只读运行记录（交接包导出 / 验收执行）；记录只能增加，不能改。"""
         kind = _clean(kind)
@@ -3606,15 +3640,18 @@ class Store:
             raise ValidationError("未知的验收结果", field="result")
         if isinstance(elapsed_ms, bool) or not isinstance(elapsed_ms, int) or elapsed_ms < 0:
             raise ValidationError("耗时必须是非负整数", field="elapsed_ms")
+        trigger = _clean(trigger) or "manual"
+        if trigger not in ITEM_RUN_TRIGGERS:
+            raise ValidationError("未知的运行触发方式", field="trigger")
         text = _clean(snapshot)
         if len(text) > _RUN_SNAPSHOT_MAX:
             text = text[:_RUN_SNAPSHOT_MAX]
         run_id = uuid.uuid4().hex
         now = _now()
         self._conn.execute(
-            "INSERT INTO item_runs (id, item_id, kind, snapshot, result, elapsed_ms, created_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?)",
-            (run_id, item_id, kind, text, result, elapsed_ms, now),
+            "INSERT INTO item_runs (id, item_id, kind, snapshot, result, elapsed_ms, created_at, trigger) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (run_id, item_id, kind, text, result, elapsed_ms, now, trigger),
         )
         return ItemRun(
             id=run_id,
@@ -3624,6 +3661,7 @@ class Store:
             result=result,
             elapsed_ms=elapsed_ms,
             created_at=now,
+            trigger=trigger,
         )
 
     @_synchronized
@@ -4193,6 +4231,27 @@ class Store:
                     (TYPE_COLORS[index % len(TYPE_COLORS)], row["key"]),
                 )
 
+    def _migrate_verification_auto_run(self) -> None:
+        """给旧库补 item_verifications.auto_run 与 item_runs.trigger 两列（存量按关闭 / 手动处理）。"""
+        columns = {
+            "item_verifications": "auto_run",
+            "item_runs": "trigger",
+        }
+        for table, column in columns.items():
+            exists = self._conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (table,)
+            ).fetchone()
+            if exists is None:
+                continue
+            names = {row["name"] for row in self._conn.execute(f"PRAGMA table_info({table})")}
+            if column not in names:
+                ddl = (
+                    "ALTER TABLE item_verifications ADD COLUMN auto_run INTEGER NOT NULL DEFAULT 0"
+                    if column == "auto_run" else
+                    "ALTER TABLE item_runs ADD COLUMN trigger TEXT NOT NULL DEFAULT 'manual'"
+                )
+                self._conn.execute(ddl)
+
     def _migrate_automation_voice_notify(self) -> None:
         """给开发期已建过的旧版 automation_tasks 补上 voice_notify 列（存量行自动取 0）。
 
@@ -4738,11 +4797,22 @@ class Store:
             path.parent.mkdir(parents=True, exist_ok=True)
             with open(path, "ab") as handle:
                 handle.write(text.encode("utf-8", "replace"))
-            raw = path.read_bytes()
+            size = path.stat().st_size
             dropped = int(task.log_dropped or 0)
-            if len(raw) > cap:
-                drop = len(raw) - cap
-                tail = raw[-cap:] if cap else b""
+            slack = (
+                CODING_TASK_LOG_TRIM_SLACK
+                if cap >= _CODING_TASK_LOG_SLACK_MIN_CAP
+                else 0
+            )
+            if size > cap + slack:
+                drop = size - cap
+                if cap:
+                    # 只读末尾要保留的那一段，不再把整个文件读进内存
+                    with open(path, "rb") as handle:
+                        handle.seek(drop)
+                        tail = handle.read(cap)
+                else:
+                    tail = b""
                 # 不把多字节字符从中劈开：跳过开头被截断的 UTF-8 续字节
                 while tail and (tail[0] & 0xC0) == 0x80:
                     drop += 1
@@ -4750,8 +4820,6 @@ class Store:
                 path.write_bytes(tail)
                 dropped += drop
                 size = len(tail)
-            else:
-                size = len(raw)
             self._conn.execute(
                 "UPDATE coding_tasks SET log_path = ?, log_size = ?, log_dropped = ?, "
                 "updated_at = ? WHERE id = ?",

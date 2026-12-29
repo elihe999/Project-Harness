@@ -431,5 +431,80 @@ class CodingTaskLogTestCase(CodingTaskStoreTestCase):
         ), 0)
 
 
+class VerificationAutoRunTestCase(unittest.TestCase):
+    """验收命令自动执行开关与运行记录触发来源。"""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.db_path = Path(tmp.name) / "verify.db"
+        self.store = Store(self.db_path)
+        self.addCleanup(self.store.close)
+        self.project = self.store.create_project("验收项目")
+        self.item = self.store.create_work_item(self.project.id, "实现登录")
+
+    def test_auto_run_defaults_false_and_persists(self):
+        v = self.store.get_item_verification(self.item.id)
+        self.assertFalse(v.auto_run)
+        v = self.store.save_item_verification(
+            self.item.id, command="python -m pytest", auto_run=True,
+        )
+        self.assertTrue(v.auto_run)
+        # 回填执行结果时不能把开关冲掉
+        v = self.store.save_item_verification(self.item.id, last_result="passed")
+        self.assertTrue(v.auto_run)
+        self.assertEqual(v.command, "python -m pytest")
+        v = self.store.save_item_verification(self.item.id, auto_run=False)
+        self.assertFalse(v.auto_run)
+        with self.assertRaises(ValidationError):
+            self.store.save_item_verification(self.item.id, auto_run="maybe")
+
+    def test_item_run_trigger_default_and_auto(self):
+        manual = self.store.append_item_run(self.item.id, "verify", result="passed")
+        self.assertEqual(manual.trigger, "manual")
+        auto = self.store.append_item_run(
+            self.item.id, "verify", result="passed", trigger="auto",
+        )
+        self.assertEqual(auto.trigger, "auto")
+        self.assertEqual(
+            [r.trigger for r in self.store.list_item_runs(self.item.id)],
+            ["auto", "manual"],
+        )
+        with self.assertRaises(ValidationError):
+            self.store.append_item_run(self.item.id, "verify", trigger="cron")
+
+    def test_migration_adds_columns_to_legacy_db(self):
+        conn = sqlite3.connect(str(self.db_path))
+        try:
+            conn.executescript(
+                "DROP TABLE item_verifications; DROP TABLE item_runs;"
+                "CREATE TABLE item_verifications ("
+                " item_id TEXT PRIMARY KEY, command TEXT NOT NULL DEFAULT '',"
+                " runner TEXT NOT NULL DEFAULT '', last_result TEXT NOT NULL DEFAULT '',"
+                " last_run_at TEXT NOT NULL DEFAULT '');"
+                "CREATE TABLE item_runs ("
+                " id TEXT PRIMARY KEY, item_id TEXT NOT NULL, kind TEXT NOT NULL,"
+                " snapshot TEXT NOT NULL DEFAULT '', result TEXT NOT NULL DEFAULT '',"
+                " elapsed_ms INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL);"
+            )
+            conn.commit()
+        finally:
+            conn.close()
+        self.store.close()
+        self.store = Store(self.db_path)
+        self.addCleanup(self.store.close)
+        self.assertFalse(self.store.get_item_verification(self.item.id).auto_run)
+        self.store.save_item_verification(self.item.id, command="python -m pytest")
+        run = self.store.append_item_run(self.item.id, "verify", result="passed")
+        self.assertEqual(run.trigger, "manual")
+        legacy = sqlite3.connect(str(self.db_path))
+        try:
+            self.assertEqual(legacy.execute(
+                "SELECT auto_run FROM item_verifications WHERE item_id = ?", (self.item.id,)
+            ).fetchone(), (0,))
+        finally:
+            legacy.close()
+
+
 if __name__ == "__main__":
     unittest.main()

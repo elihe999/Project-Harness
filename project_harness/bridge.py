@@ -69,7 +69,13 @@ from .models import (
     WorkItem,
     file_kind,
 )
-from .storage import DuplicateNameError, NotFoundError, Store, ValidationError
+from .storage import (
+    DuplicateNameError,
+    NotFoundError,
+    Store,
+    ValidationError,
+    normalize_workspace_path,
+)
 
 # 验收命令单次执行的超时上限（秒），与 codetests 保持一致
 _VERIFY_TIMEOUT = 180
@@ -359,6 +365,7 @@ class Api:
         # start_scheduler=False 时不起线程，可手动 tick 保证确定性）
         self._background = bool(start_scheduler)
         self._coding = coding_tasks.CodingTaskManager(store, autostart=False)
+        self._coding.on_task_succeeded = self._on_coding_task_succeeded
         self._coding.reconcile()
 
     def _automation_client_factory(self) -> "automation.ZentaoClient":
@@ -747,16 +754,18 @@ class Api:
             if not isinstance(data["runner"], str):
                 raise ValidationError("运行器来源必须是文本", field="runner")
             fields["runner"] = data["runner"]
+        if "auto_run" in data:
+            if not isinstance(data["auto_run"], bool):
+                raise ValidationError("自动执行必须是开关值", field="auto_run")
+            fields["auto_run"] = data["auto_run"]
         verification = self._store.save_item_verification(item_id, **fields)
         return {"verification": _verification_json(verification)}
 
-    @_endpoint()
-    def verify_item(self, item_id: str, path: str = "") -> Dict[str, Any]:
-        """执行工单的验收命令：结果、耗时与输出摘要记入运行记录，不自动改工单状态。
-
-        path 指定在哪个项目文件夹里执行（多文件夹时由用户选）；为空用默认路径。
-        """
-        project, item = self._pair(item_id)
+    def _execute_verification(
+        self, item_id: str, path: str = "", trigger: str = "manual"
+    ) -> Dict[str, Any]:
+        """执行验收命令并留下运行记录；手动触发与编码任务结束自动触发共用这一处。"""
+        project, _item = self._pair(item_id)
         verification = self._store.get_item_verification(item_id)
         command = verification.command.strip()
         if not command:
@@ -791,13 +800,13 @@ class Api:
         runner = verification.runner or ("项目目录" if workdir else "当前目录")
         self._store.save_item_verification(
             item_id,
-            command=command,
             runner=runner,
             last_result=result,
             last_run_at=datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         )
         run = self._store.append_item_run(
-            item_id, "verify", snapshot=snapshot, result=result, elapsed_ms=elapsed_ms
+            item_id, "verify", snapshot=snapshot, result=result,
+            elapsed_ms=elapsed_ms, trigger=trigger,
         )
         return {
             "result": result,
@@ -808,6 +817,34 @@ class Api:
             "run": _item_run_json(run),
             "verification": _verification_json(self._store.get_item_verification(item_id)),
         }
+
+    @_endpoint()
+    def verify_item(self, item_id: str, path: str = "") -> Dict[str, Any]:
+        """执行工单的验收命令：结果、耗时与输出摘要记入运行记录，不自动改工单状态。
+
+        path 指定在哪个项目文件夹里执行（多文件夹时由用户选）；为空用默认路径。
+        """
+        return self._execute_verification(item_id, path, trigger="manual")
+
+    def _on_coding_task_succeeded(self, task) -> None:
+        """编码任务成功结束后的可选联动：工单开启了自动验收且配置了命令时，在任务目录后台执行。
+
+        仅在 succeeded 时由任务管理器调用；后台线程运行，异常一律吞掉，绝不影响任务收尾与排队。
+        """
+        try:
+            verification = self._store.get_item_verification(task.item_id)
+        except Exception:
+            return
+        if not verification.auto_run or not verification.command.strip():
+            return
+
+        def run() -> None:
+            try:
+                self._execute_verification(task.item_id, task.norm_path, trigger="auto")
+            except Exception:
+                pass
+
+        threading.Thread(target=run, name="coding-auto-verify", daemon=True).start()
 
     @_endpoint()
     def build_handoff(self, item_id: str, format: str = "markdown") -> Dict[str, Any]:
@@ -862,7 +899,7 @@ class Api:
 
     @_endpoint()
     def check_item_gate(self, item_id: str) -> Dict[str, Any]:
-        """完成前的验收门禁：列出未通过的覆盖用例与最近一次失败 / 未执行的验收命令。"""
+        """完成前的验收门禁：列出未通过的用例 / 验收命令，以及仍在排队或执行的编码任务。"""
         self._pair(item_id)  # 不存在会抛 NotFoundError
         blockers = []
         for case in self._store.list_work_item_cases(item_id):
@@ -885,6 +922,16 @@ class Api:
                 "title": verification.command,
                 "state": state,
                 "state_label": verification.last_result_label,
+            })
+        active = self._store.active_coding_task(item_id)
+        if active is not None:
+            blockers.append({
+                "kind": "coding_task",
+                "ref": "编码任务",
+                "title": f"{active.tool_key} · 第 {active.attempt} 次",
+                "state": active.status,
+                "state_label": active.status_label,
+                "task_id": active.id,
             })
         return {"blocked": bool(blockers), "blockers": blockers}
 
@@ -980,6 +1027,15 @@ class Api:
 
     @_endpoint()
     def delete_project(self, project_id: str) -> Dict[str, Any]:
+        active = self._store.list_coding_tasks(
+            project_id=project_id, active_only=True, limit=1000
+        )
+        if active:
+            return _fail(
+                f"这个项目还有 {len(active)} 个执行中或排队中的编码任务，"
+                "请先在后台任务列表停止它们，再删除项目",
+                kind="coding_active",
+            )
         self._store.delete_project(project_id)
         return {}
 
@@ -992,6 +1048,8 @@ class Api:
         """决定一次需要目录的操作该用哪个文件夹：override 必须在项目路径列表内，否则用默认（第一个）。
 
         多文件夹时前端会先让用户选一个再传进来；这里做二次校验，避免把任意路径塞给后端。
+        两侧统一按 normalize_workspace_path 规范化后比较：尾部斜杠、相对路径、
+        盘符大小写写法不同也认作同一个文件夹。
         """
         available = list(getattr(project, "paths", []) or [])
         default = (project.path or "").strip()
@@ -1000,10 +1058,11 @@ class Api:
         chosen = (override or "").strip()
         if not chosen:
             return default or (available[0] if available else "")
+        chosen_key = normalize_workspace_path(chosen)
         for path in available:
-            if os.path.normcase(path) == os.path.normcase(chosen):
+            if normalize_workspace_path(path) == chosen_key:
                 return path
-        if default and os.path.normcase(default) == os.path.normcase(chosen):
+        if default and normalize_workspace_path(default) == chosen_key:
             return default
         raise ValidationError("选择的文件夹不属于这个项目", field="path")
 
@@ -1115,6 +1174,11 @@ class Api:
 
     @_endpoint()
     def delete_work_item(self, item_id: str) -> Dict[str, Any]:
+        if self._store.active_coding_task(item_id) is not None:
+            return _fail(
+                "这条工单还有执行中或排队中的编码任务，请先在后台任务列表停止它，再删除工单",
+                kind="coding_active",
+            )
         self._store.delete_work_item(item_id)
         return {}
 
@@ -1133,6 +1197,11 @@ class Api:
     @_endpoint()
     def purge_work_item(self, item_id: str) -> Dict[str, Any]:
         """彻底删除一条工单（不可恢复）。"""
+        if self._store.active_coding_task(item_id) is not None:
+            return _fail(
+                "这条工单还有执行中或排队中的编码任务，请先在后台任务列表停止它，再彻底删除",
+                kind="coding_active",
+            )
         self._store.purge_work_item(item_id)
         return {}
 

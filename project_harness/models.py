@@ -405,6 +405,7 @@ class ProjectFolder:
 # 运行记录的两种类型：交接包导出 / 验收命令执行；只追加、不修改
 ITEM_RUN_KINDS = ("handoff", "verify")
 ITEM_RUN_KIND_LABELS = {"handoff": "交接包导出", "verify": "验收执行"}
+ITEM_RUN_TRIGGERS = ("manual", "auto")
 
 # 验收命令最近一次结果；空串表示还没跑过
 VERIFICATION_RESULTS = ("", "passed", "failed", "timeout")
@@ -428,6 +429,7 @@ class ItemVerification:
     runner: str = ""
     last_result: str = ""
     last_run_at: str = ""
+    auto_run: bool = False
 
     @property
     def last_result_label(self) -> str:
@@ -448,6 +450,7 @@ class ItemRun:
     result: str = ""
     elapsed_ms: int = 0
     created_at: str = ""
+    trigger: str = "manual"
 
     @property
     def kind_label(self) -> str:

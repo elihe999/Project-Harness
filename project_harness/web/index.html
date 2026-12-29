@@ -593,6 +593,11 @@
                            autocomplete="off" spellcheck="false" placeholder="如 python -m pytest">
                     <button type="button" class="button button--tiny button--ghost" id="save-verify">保存</button>
                   </div>
+                  <label class="check verify-auto">
+                    <input type="checkbox" id="verify-auto">
+                    <span class="check__box" aria-hidden="true"><svg class="icon"><use href="#i-check"></use></svg></span>
+                    编码任务成功后自动执行这条命令
+                  </label>
                   <p class="closure__meta" id="verify-status"></p>
                   <pre class="closure__output" id="verify-output" hidden></pre>
                 </div>
@@ -1980,7 +1985,7 @@
   </form>
 </dialog>
 
-<dialog class="dialog dialog--wide" id="vibe-dialog" aria-labelledby="vibe-dialog-title">
+<dialog class="dialog dialog--wide dialog--vibe" id="vibe-dialog" aria-labelledby="vibe-dialog-title">
   <form method="dialog" class="dialog__form" id="vibe-form">
     <header class="dialog__head">
       <h2 class="dialog__title" id="vibe-dialog-title">自动 vibe coding</h2>
@@ -1989,18 +1994,37 @@
       </button>
     </header>
     <p class="dialog__hint">选一个本机已安装的 AI 开发工具，确认后在后台启动开发；可打开执行弹窗交互，最小化后到后台任务列表随时查看。同一个工单同时只允许一个执行中的任务。</p>
-    <div class="field">
-      <span class="field__label">选择工具</span>
-      <ul class="pick-list vibe-tools" id="vibe-tools"></ul>
-    </div>
-    <div class="field">
-      <label class="field__label" for="vibe-template">提示词模板</label>
-      <select class="field__input" id="vibe-template"></select>
-      <p class="field__hint">默认按工单已选 / 类型带出；换一个模板只重填下面的提示词，供本次启动使用。</p>
-    </div>
-    <div class="field">
-      <label class="field__label" for="vibe-prompt">提示词</label>
-      <textarea class="field__input field__input--area" id="vibe-prompt" rows="8"></textarea>
+    <div class="vibe-layout">
+      <div class="vibe-main">
+        <div class="field">
+          <span class="field__label">选择工具</span>
+          <ul class="pick-list vibe-tools" id="vibe-tools"></ul>
+        </div>
+        <div class="field">
+          <label class="field__label" for="vibe-template">提示词模板</label>
+          <select class="field__input" id="vibe-template"></select>
+          <p class="field__hint">默认按工单已选 / 类型带出；换一个模板只重填下面的提示词，供本次启动使用。</p>
+        </div>
+        <div class="field">
+          <label class="field__label" for="vibe-prompt">提示词</label>
+          <textarea class="field__input field__input--area" id="vibe-prompt" rows="8"></textarea>
+        </div>
+      </div>
+      <aside class="vibe-terms" id="vibe-terms" aria-label="术语选词器">
+        <div class="vibe-terms__head">
+          <span class="vibe-terms__title">术语选词器</span>
+          <span class="vibe-terms__count" id="vibe-terms-count" aria-live="polite"></span>
+        </div>
+        <div class="search vibe-terms__search">
+          <svg class="icon" aria-hidden="true"><use href="#i-search"></use></svg>
+          <input class="search__input" id="vibe-terms-search" type="search" placeholder="搜索术语 / 中文" autocomplete="off" aria-label="搜索术语">
+        </div>
+        <select class="field__input vibe-terms__category" id="vibe-terms-category" aria-label="按领域筛选"></select>
+        <div class="vibe-terms__list" id="vibe-terms-list">
+          <p class="vibe-terms__empty">正在加载词库…</p>
+        </div>
+        <p class="vibe-terms__hint">点击术语插入到提示词光标处；搜索命中时会在末尾附上交叉引用领域。</p>
+      </aside>
     </div>
     <p class="dialog__hint vibe-active" id="vibe-active" hidden></p>
     <p class="field__error" id="vibe-error" role="alert" hidden></p>

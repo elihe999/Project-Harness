@@ -201,6 +201,8 @@ const state = {
   vibeItemId: null, // 「自动 vibe coding」对话框当前针对的工单
   vibeTools: [], // 检测到的 AI 开发工具（含是否安装）
   vibeActiveTask: null, // 该工单已有活跃执行任务时的任务对象（按钮改为「查看执行中任务」）
+  vibeTermsIndex: null, // 选词器词库索引（assets/vibe-terms.json，只缓存在内存里）
+  vibeTermsLoading: null, // 词库加载中的 Promise，避免重复 fetch
   termSessionId: null, // 内嵌终端会话 id（旧 start_terminal 通道）
   termTerminal: null, // xterm.js 实例
   termPollTimer: null, // 轮询输出用的定时器
@@ -855,6 +857,11 @@ const el = {
   vibeError: $('vibe-error'),
   vibeContext: $('vibe-context'),
   vibeStart: $('vibe-start'),
+  vibeTerms: $('vibe-terms'),
+  vibeTermsCount: $('vibe-terms-count'),
+  vibeTermsSearch: $('vibe-terms-search'),
+  vibeTermsCategory: $('vibe-terms-category'),
+  vibeTermsList: $('vibe-terms-list'),
   terminalDialog: $('terminal-dialog'),
   terminalDialogTitle: $('terminal-dialog-title'),
   terminalHost: $('terminal-host'),
@@ -887,6 +894,7 @@ const el = {
   caseLinkRows: $('case-link-rows'),
   caseLinkSubmit: $('case-link-submit'),
   verifyCommand: $('verify-command'),
+  verifyAuto: $('verify-auto'),
   saveVerify: $('save-verify'),
   runVerify: $('run-verify'),
   verifyStatus: $('verify-status'),
@@ -1176,14 +1184,29 @@ function toast(message, tone = 'info') {
 let confirmSettle = null;
 
 /** 破坏性操作的确认框。结果由按钮同步结算，不依赖 dialog 的 close 事件。 */
-function confirmDialog({ title, message, okLabel = '删除' }) {
+function confirmDialog({ title, message, okLabel = '删除', cancelLabel = '取消', danger = true }) {
   el.confirmTitle.textContent = title;
   el.confirmMessage.textContent = message;
   el.confirmOk.textContent = okLabel;
+  el.confirmOk.classList.toggle('button--danger', danger);
+  el.confirmOk.classList.toggle('button--primary', !danger);
+  el.confirmCancel.textContent = cancelLabel || '取消';
+  el.confirmCancel.hidden = !cancelLabel;
   el.confirmDialog.showModal();
-  el.confirmCancel.focus();
+  (el.confirmCancel.hidden ? el.confirmOk : el.confirmCancel).focus();
   return new Promise((resolve) => {
     confirmSettle = resolve;
+  });
+}
+
+/** 有活跃编码任务时阻止删除的提示框：只给一个「知道了」，让用户先去后台任务列表停止任务。 */
+function showDeleteBlocked(message) {
+  return confirmDialog({
+    title: '无法删除',
+    message: message || '还有执行中或排队中的编码任务，请先在后台任务列表停止它们。',
+    okLabel: '知道了',
+    cancelLabel: '',
+    danger: false,
   });
 }
 
@@ -3746,8 +3769,11 @@ async function openVibeDialog(itemId) {
   state.vibeItemId = item.id;
   el.vibeContext.textContent = `${item.ref} ${item.title}`;
   el.vibePrompt.value = '';
+  el.vibeTermsSearch.value = '';
+  el.vibeTermsCategory.value = 'all';
   showVibeError('');
   renderVibeActiveTask(null);
+  loadVibeTermsAndRender();
   const loading = document.createElement('li');
   loading.className = 'pick-empty';
   loading.textContent = '正在检测本机的 AI 开发工具…';
@@ -3781,6 +3807,7 @@ function renderVibeActiveTask(task) {
       field.disabled = Boolean(active);
     });
   }
+  syncVibeTermsDisabled();
   if (active) {
     const where = active.status === 'queued' && active.queue_position
       ? `（排队第 ${active.queue_position} 位）`
@@ -3813,6 +3840,203 @@ async function onVibeTemplateChange() {
   else showVibeError(result.error || '提示词渲染失败');
 }
 
+
+// ── vibe 对话框右侧：术语选词器 ─────────────────────────────
+// 词库来自同源静态文件 assets/vibe-terms.json；只在内存里缓存，不写数据库。
+
+function buildVibeTermsIndex(data) {
+  const categories = [];
+  const subcats = new Map();
+  const crossRefs = {};
+  let total = 0;
+  for (const category of (data && data.categories) || []) {
+    const children = [];
+    for (const child of category.children || []) {
+      const terms = (child.terms || [])
+        .map((entry) => ({ term: String(entry.term || '').trim(), zh: String(entry.zh || '').trim() }))
+        .filter((entry) => entry.term);
+      const sub = { id: child.id, name: child.name, terms };
+      children.push(sub);
+      subcats.set(sub.id, sub);
+      total += terms.length;
+    }
+    categories.push({ id: category.id, name: category.name, children });
+  }
+  for (const [key, ids] of Object.entries((data && data.crossRefs) || {})) {
+    const valid = (Array.isArray(ids) ? ids : []).filter((id) => subcats.has(id));
+    if (valid.length) crossRefs[key.toLowerCase()] = valid;
+  }
+  return { categories, subcats, crossRefs, total };
+}
+
+function ensureVibeTerms() {
+  if (state.vibeTermsIndex) return Promise.resolve(state.vibeTermsIndex);
+  if (state.vibeTermsLoading) return state.vibeTermsLoading;
+  state.vibeTermsLoading = fetch('assets/vibe-terms.json')
+    .then((response) => {
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      return response.json();
+    })
+    .then((data) => {
+      const index = buildVibeTermsIndex(data);
+      state.vibeTermsIndex = index;
+      state.vibeTermsLoading = null;
+      populateVibeTermCategories(index);
+      if (el.vibeDialog.open) renderVibeTerms();
+      return index;
+    })
+    .catch((error) => {
+      state.vibeTermsLoading = null;
+      if (el.vibeDialog.open) renderVibeTermsError();
+      throw error;
+    });
+  return state.vibeTermsLoading;
+}
+
+function loadVibeTermsAndRender() {
+  if (state.vibeTermsIndex) {
+    renderVibeTerms();
+    return;
+  }
+  ensureVibeTerms().catch(() => {});
+}
+
+function populateVibeTermCategories(index) {
+  const current = el.vibeTermsCategory.value || 'all';
+  const options = [new Option(`全部领域（${index.total}）`, 'all')];
+  for (const category of index.categories) {
+    const count = category.children.reduce((sum, sub) => sum + sub.terms.length, 0);
+    options.push(new Option(`${category.id} ${category.name}（${count}）`, category.id));
+  }
+  el.vibeTermsCategory.replaceChildren(...options);
+  el.vibeTermsCategory.value = options.some((option) => option.value === current) ? current : 'all';
+}
+
+function vibeTermButton(entry) {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'vibe-term';
+  button.dataset.term = entry.term;
+  button.title = `${entry.term}：${entry.zh}`;
+  const en = document.createElement('span');
+  en.className = 'vibe-term__en';
+  en.textContent = entry.term;
+  const zh = document.createElement('span');
+  zh.className = 'vibe-term__zh';
+  zh.textContent = entry.zh;
+  button.append(en, zh);
+  return button;
+}
+
+function vibeTermsGroup(group) {
+  const wrap = document.createElement('div');
+  wrap.className = 'vibe-terms__group';
+  if (group.related) wrap.classList.add('vibe-terms__group--related');
+  const title = document.createElement('div');
+  title.className = 'vibe-terms__group-title';
+  title.textContent = group.title;
+  wrap.append(title);
+  for (const entry of group.terms) wrap.append(vibeTermButton(entry));
+  return wrap;
+}
+
+function renderVibeTerms() {
+  const index = state.vibeTermsIndex;
+  if (!index) return;
+  const query = (el.vibeTermsSearch.value || '').trim().toLowerCase();
+  const categoryId = el.vibeTermsCategory.value || 'all';
+  const category = index.categories.find((item) => item.id === categoryId);
+  const subcats = category ? category.children : index.categories.flatMap((item) => item.children);
+  const groups = [];
+  let matchCount = 0;
+  for (const sub of subcats) {
+    const terms = query
+      ? sub.terms.filter((entry) => entry.term.toLowerCase().includes(query) || entry.zh.toLowerCase().includes(query))
+      : sub.terms;
+    if (!terms.length) continue;
+    groups.push({ title: `${sub.id} ${sub.name}`, terms });
+    matchCount += terms.length;
+  }
+
+  // 交叉引用：搜索命中的术语在 crossRefs 里有相关领域时，把这些领域的词附在末尾
+  const related = [];
+  if (query) {
+    const seen = new Set(groups.map((group) => group.title));
+    const targets = new Set();
+    for (const group of groups) {
+      for (const entry of group.terms) {
+        for (const id of index.crossRefs[entry.term.toLowerCase()] || []) targets.add(id);
+      }
+    }
+    for (const [key, ids] of Object.entries(index.crossRefs)) {
+      if (key.includes(query) || query.includes(key)) ids.forEach((id) => targets.add(id));
+    }
+    for (const id of targets) {
+      const sub = index.subcats.get(id);
+      if (!sub) continue;
+      const title = `${sub.id} ${sub.name}`;
+      if (seen.has(title)) continue;
+      seen.add(title);
+      related.push({ title: `相关领域 · ${title}`, terms: sub.terms, related: true });
+    }
+  }
+
+  el.vibeTermsCount.textContent = query || categoryId !== 'all'
+    ? `匹配 ${matchCount} 词`
+    : `共 ${index.total} 词`;
+  if (!groups.length && !related.length) {
+    const empty = document.createElement('p');
+    empty.className = 'vibe-terms__empty';
+    empty.textContent = query
+      ? `没有找到包含「${el.vibeTermsSearch.value.trim()}」的术语。`
+      : '这个领域下没有术语。';
+    el.vibeTermsList.replaceChildren(empty);
+    return;
+  }
+  el.vibeTermsList.replaceChildren(...[...groups, ...related].map(vibeTermsGroup));
+  syncVibeTermsDisabled();
+}
+
+function renderVibeTermsError() {
+  el.vibeTermsCount.textContent = '';
+  const box = document.createElement('div');
+  box.className = 'vibe-terms__empty';
+  const text = document.createElement('span');
+  text.textContent = '词库加载失败。';
+  const retry = document.createElement('button');
+  retry.type = 'button';
+  retry.className = 'button button--tiny';
+  retry.textContent = '重试';
+  retry.addEventListener('click', loadVibeTermsAndRender);
+  box.append(text, retry);
+  el.vibeTermsList.replaceChildren(box);
+}
+
+function syncVibeTermsDisabled() {
+  const disabled = Boolean(state.vibeActiveTask);
+  if (el.vibeTermsSearch) el.vibeTermsSearch.disabled = disabled;
+  if (el.vibeTermsCategory) el.vibeTermsCategory.disabled = disabled;
+  el.vibeTermsList.querySelectorAll('.vibe-term').forEach((button) => {
+    button.disabled = disabled;
+  });
+}
+
+/** 把选中的术语插到提示词光标处，按前后文自动补空格。 */
+function insertVibeTerm(term) {
+  const area = el.vibePrompt;
+  if (!term || area.disabled) return;
+  const start = area.selectionStart == null ? area.value.length : area.selectionStart;
+  const end = area.selectionEnd == null ? area.value.length : area.selectionEnd;
+  const before = area.value.slice(0, start);
+  const after = area.value.slice(end);
+  const lead = before && !/[\s(（\[`]$/.test(before) ? ' ' : '';
+  const trail = after && !/^[\s),.。，；;:：\]]/.test(after) ? ' ' : '';
+  const inserted = `${lead}${term}${trail}`;
+  area.value = before + inserted + after;
+  const caret = start + inserted.length;
+  area.focus();
+  area.setSelectionRange(caret, caret);
+}
 
 function renderVibeTools(tools) {
   // 只列出本机已安装的工具，没装的直接不显示，免得列表里一堆点不动的「未安装」
@@ -4635,9 +4859,11 @@ function renderClosure() {
   if (el.verifyCommand !== document.activeElement) {
     el.verifyCommand.value = verification.command || '';
   }
+  el.verifyAuto.checked = Boolean(verification.auto_run);
   el.verifyStatus.textContent = verification.command
     ? `最近结果：${verification.last_result_label || '未执行'}` +
-      (verification.last_run_at ? ` · ${verification.last_run_at}` : '')
+      (verification.last_run_at ? ` · ${verification.last_run_at}` : '') +
+      (verification.auto_run ? ' · 编码任务成功后自动执行' : '')
     : '未配置验收命令；配置后可一键执行并把结果记入运行记录。';
   if (!verification.command) {
     el.verifyOutput.hidden = true;
@@ -4668,7 +4894,9 @@ function renderDetailRuns() {
         time.className = 'run-time';
         time.textContent = run.created_at;
         const kind = document.createElement('span');
-        kind.textContent = run.kind_label;
+        kind.textContent = run.trigger === 'auto' && run.kind === 'verify'
+          ? '自动验收'
+          : run.kind_label;
         const result = document.createElement('span');
         result.className = `run-result run-result--${run.result || 'none'}`;
         result.textContent = run.result_label || '—';
@@ -4832,6 +5060,7 @@ async function saveVerification() {
   if (!item) return;
   const result = await call('save_item_verification', item.id, {
     command: el.verifyCommand.value,
+    auto_run: el.verifyAuto.checked,
   });
   if (!result.ok) {
     toast(result.error || '验收命令没有保存', 'error');
@@ -4840,6 +5069,9 @@ async function saveVerification() {
   state.verification = result.verification;
   renderClosure();
   toast(result.verification.command ? '验收命令已保存' : '验收命令已清除');
+  if (result.verification.auto_run && !result.verification.command) {
+    toast('未配置命令，自动执行不会触发', 'error');
+  }
 }
 
 async function runVerification() {
@@ -4856,7 +5088,7 @@ async function runVerification() {
   el.runVerify.setAttribute('aria-busy', 'true');
   el.runVerify.textContent = '执行验收…';
   try {
-    const result = await call('verify_item', item.id);
+    const result = await call('verify_item', item.id, chosenPath);
     if (!result.ok) {
       toast(result.error || '验收没有跑起来', 'error');
       return;
@@ -6773,7 +7005,8 @@ async function purgeRecycledItem(itemId) {
   if (!confirmed) return;
   const result = await call('purge_work_item', itemId);
   if (!result.ok) {
-    toast(result.error || '彻底删除失败', 'error');
+    if (result.kind === 'coding_active') await showDeleteBlocked(result.error);
+    else toast(result.error || '彻底删除失败', 'error');
     return;
   }
   toast('已彻底删除');
@@ -7451,7 +7684,8 @@ async function askDeleteProject() {
   if (!confirmed) return false;
   const result = await call('delete_project', project.id);
   if (!result.ok) {
-    toast(result.error || '删除失败', 'error');
+    if (result.kind === 'coding_active') await showDeleteBlocked(result.error);
+    else toast(result.error || '删除失败', 'error');
     return false;
   }
   toast(`已删除项目「${project.name}」`);
@@ -7512,22 +7746,27 @@ async function setType(key) {
   await reloadAndRender();
 }
 
+/** 完成前的验收门禁：未通过项与仍在运行的编码任务列出来，确认后才切换（只提示，不强制拦截）。 */
+async function confirmItemGate(item, status) {
+  if (statusRole(status) !== 'done') return true;
+  const gate = await call('check_item_gate', item.id);
+  if (!gate.ok || !gate.blocked) return true;
+  const lines = gate.blockers.map((entry) => (
+    entry.kind === 'coding_task'
+      ? `· 编码任务 ${entry.title}（${entry.state_label}），可在后台任务列表查看或取消`
+      : `· ${entry.ref} ${entry.title}（${entry.state_label}）`
+  ));
+  return confirmDialog({
+    title: `还有 ${gate.blockers.length} 项未通过，仍然完成 ${item.ref}？`,
+    message: lines.join('\n'),
+    okLabel: '仍然完成',
+  });
+}
+
 async function changeStatus(itemId, status) {
   const item = findItem(itemId);
   if (!item || item.status === status) return;
-  // 完成前的验收门禁：未通过项列出来，确认后才切换（只提示，不强制拦截）
-  if (statusRole(status) === 'done') {
-    const gate = await call('check_item_gate', itemId);
-    if (gate.ok && gate.blocked) {
-      const lines = gate.blockers.map((entry) => `· ${entry.ref} ${entry.title}（${entry.state_label}）`);
-      const confirmed = await confirmDialog({
-        title: `还有 ${gate.blockers.length} 项未通过，仍然完成 ${item.ref}？`,
-        message: lines.join('\n'),
-        okLabel: '仍然完成',
-      });
-      if (!confirmed) return;
-    }
-  }
+  if (!(await confirmItemGate(item, status))) return;
   const result = await call('set_work_item_status', itemId, status);
   if (!result.ok) {
     // 目标状态被删（并发）给专属文案；其余失败（含工单状态已变化）刷新列表收敛
@@ -7558,7 +7797,8 @@ async function askDeleteItem(itemId) {
   const index = state.items.findIndex((entry) => entry.id === itemId);
   const result = await call('delete_work_item', itemId);
   if (!result.ok) {
-    toast(result.error || '删除失败', 'error');
+    if (result.kind === 'coding_active') await showDeleteBlocked(result.error);
+    else toast(result.error || '删除失败', 'error');
     return false;
   }
   const next = state.items[index + 1] || state.items[index - 1] || null;
@@ -9710,6 +9950,16 @@ function bind() {
   el.planningForm.addEventListener('submit', guard(savePlanning));
   el.vibeForm.addEventListener('submit', guard(startVibeCoding));
   el.vibeTemplate.addEventListener('change', onVibeTemplateChange);
+  el.vibeTermsSearch.addEventListener('input', renderVibeTerms);
+  el.vibeTermsSearch.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter') event.preventDefault();
+  });
+  el.vibeTermsCategory.addEventListener('change', renderVibeTerms);
+  el.vibeTermsList.addEventListener('click', (event) => {
+    const button = event.target.closest('.vibe-term');
+    if (!button || button.disabled) return;
+    insertVibeTerm(button.dataset.term || '');
+  });
 
   el.terminalDialog.addEventListener('close', closeTerminalSession);
   el.terminalMinimize.addEventListener('click', guard(minimizeCodingTaskDialog));
@@ -9876,6 +10126,9 @@ function bind() {
         start_at: el.itemStartAt.value,
         end_at: el.itemEndAt.value,
       };
+      if (data.id && !(await confirmItemGate(findItem(data.id) || { id: data.id, ref: '' }, data.status))) {
+        return;
+      }
       const result = await busy(el.itemSubmit, '保存中…', () =>
         call('save_work_item', state.projectId, data),
       );

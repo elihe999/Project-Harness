@@ -9,6 +9,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 import zipfile
 from pathlib import Path
@@ -2090,6 +2091,91 @@ class CodingTaskApiTestCase(unittest.TestCase):
             self.assertTrue(reconciled.finished_at)
         finally:
             fresh._shutdown()
+
+    def test_check_item_gate_flags_active_coding_task(self):
+        gate = self.api.check_item_gate(self.item.id)
+        self.assertTrue(gate["ok"])
+        self.assertFalse(gate["blocked"])
+        self.assertEqual(gate["blockers"], [])
+
+        started = self.api.start_coding_task(self.item.id, "opencode", "写搜索")
+        self.assertTrue(started["ok"], started)
+        gate = self.api.check_item_gate(self.item.id)
+        self.assertTrue(gate["blocked"])
+        self.assertEqual(len(gate["blockers"]), 1)
+        blocker = gate["blockers"][0]
+        self.assertEqual(blocker["kind"], "coding_task")
+        self.assertEqual(blocker["task_id"], started["task"]["id"])
+        self.assertEqual(blocker["state"], "running")
+        self.assertEqual(blocker["state_label"], "执行中")
+        self.assertIn("opencode", blocker["title"])
+
+        # 排队中的任务同样算活跃，不能标记完成
+        other = self.store.create_work_item(self.project.id, "抢同一个目录")
+        queued = self.api.start_coding_task(other.id, "opencode", "排队", str(self.ws))
+        self.assertEqual(queued["task"]["status"], "queued")
+        other_gate = self.api.check_item_gate(other.id)
+        self.assertEqual(other_gate["blockers"][0]["state"], "queued")
+        self.assertEqual(other_gate["blockers"][0]["state_label"], "排队中")
+
+        # 前一任务结束 → 排队任务被唤起；全部终态后门禁放行
+        self.sessions[0].finish(0)
+        self.manager.tick()
+        self.assertEqual(self.store.get_coding_task(queued["task"]["id"]).status, "running")
+        self.api.cancel_coding_task(queued["task"]["id"])
+        settled_gate = self.api.check_item_gate(self.item.id)
+        self.assertFalse(settled_gate["blocked"])
+        self.assertEqual(settled_gate["blockers"], [])
+
+    def test_auto_verify_runs_only_when_enabled_and_task_succeeded(self):
+        """可选项：工单勾选后在编码任务成功的目录里自动跑验收；未勾选 / 失败不触发。"""
+        self.manager.on_task_succeeded = self.api._on_coding_task_succeeded
+        cmd = (
+            f'"{sys.executable}" -c '
+            '"import pathlib; pathlib.Path(\'verified.txt\').write_text(\'ok\')"'
+        )
+        saved = self.api.save_item_verification(
+            self.item.id, {"command": cmd, "auto_run": True}
+        )
+        self.assertTrue(saved["ok"])
+        self.assertTrue(saved["verification"]["auto_run"])
+        self.assertFalse(saved["verification"]["last_result"])
+
+        started = self.api.start_coding_task(self.item.id, "opencode", "写搜索")
+        self.assertTrue(started["ok"], started)
+        self.sessions[0].finish(0)
+        self.manager.tick()
+
+        # 回调在独立线程执行，等待运行记录出现
+        runs = []
+        for _ in range(60):
+            runs = self.api.list_item_runs(self.item.id)["runs"]
+            if any(run["trigger"] == "auto" for run in runs):
+                break
+            time.sleep(0.05)
+        auto_runs = [run for run in runs if run["trigger"] == "auto"]
+        self.assertEqual(len(auto_runs), 1, runs)
+        self.assertEqual(auto_runs[0]["result"], "passed")
+        self.assertTrue((self.ws / "verified.txt").is_file(), "验收命令应在任务工作区里执行")
+        self.assertEqual(
+            self.api.get_item_verification(self.item.id)["verification"]["last_result"],
+            "passed",
+        )
+
+        # 未勾选自动执行的工单：任务成功后不触发
+        quiet = self.store.create_work_item(self.project.id, "不自动验收")
+        self.api.save_item_verification(quiet.id, {"command": cmd, "auto_run": False})
+        s = self.api.start_coding_task(quiet.id, "opencode", "再写")
+        self.assertTrue(s["ok"], s)
+        self.sessions[1].finish(0)
+        self.manager.tick()
+        time.sleep(0.3)
+        self.assertEqual(self.api.list_item_runs(quiet.id)["runs"], [])
+
+        # 手动执行仍记作 manual
+        manual = self.api.verify_item(self.item.id)
+        self.assertTrue(manual["ok"], manual)
+        self.assertEqual(manual["run"]["trigger"], "manual")
 
 
 if __name__ == "__main__":

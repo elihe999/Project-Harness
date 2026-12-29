@@ -93,6 +93,9 @@ class CodingTaskManager:
         self._stop = threading.Event()
         self._wake = threading.Event()
         self._thread: Optional[threading.Thread] = None
+        # 任务成功结束后的可选钩子（由调用方注入，例如自动触发验收命令）；
+        # _Manager 只负责在成功终态调用它，回调本身异常不影响状态收尾与排队唤起。
+        self.on_task_succeeded: Optional[Callable[[Any], None]] = None
         if autostart:
             self.start()
 
@@ -316,9 +319,14 @@ class CodingTaskManager:
             status = "failed"
             error = f"进程退出码 {code}" if code is not None else "进程异常结束"
         try:
-            self._store.finish_coding_task(task_id, status, exit_code=code, error=error)
+            finished = self._store.finish_coding_task(task_id, status, exit_code=code, error=error)
         except StoreError:
-            pass
+            finished = None
+        if status == "succeeded" and finished is not None and self.on_task_succeeded is not None:
+            try:
+                self.on_task_succeeded(finished)
+            except Exception:
+                pass  # 可选钩子出错不影响任务收尾
         self._wake.set()
 
     def _enforce_timeouts(self) -> None:

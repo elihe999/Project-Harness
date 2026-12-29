@@ -319,6 +319,43 @@ class FinalizeTestCase(ManagerTestCase):
         self.assertIn("3", task.error)
         self.assertTrue(task.finished_at)
 
+    def test_on_task_succeeded_hook_only_on_success_and_cannot_break_finalize(self):
+        calls = []
+        self.make_manager()
+
+        def hook(task):
+            calls.append(task)
+            raise RuntimeError("可选的联动回调出错了")
+
+        self.manager.on_task_succeeded = hook
+        failed_id = self.start()["task"].id
+        self.sessions[0].finish(1)
+        self.manager.tick()
+        self.assertEqual(calls, [], "失败任务不应触发成功钩子")
+        self.assertEqual(self.store.get_coding_task(failed_id).status, "failed")
+
+        # 同工单终态后可重跑；成功时钩子被调用，异常被吞掉，排队唤起仍正常
+        other = self.new_item("另一条")
+        ok_id = self.start()["task"].id
+        self.sessions[1].finish(0)
+        self.manager.tick()
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0].id, ok_id)
+        self.assertEqual(calls[0].status, "succeeded")
+        self.assertEqual(calls[0].item_id, self.item.id)
+        self.assertEqual(self.store.get_coding_task(ok_id).status, "succeeded")
+
+        next_task = self.manager.start_task(
+            other.id, "opencode", "再实现", workspace_path=str(self.ws)
+        )
+        self.assertTrue(next_task["ok"])
+        self.assertEqual(next_task["task"].status, "running")
+        self.sessions[2].finish(0)
+        self.manager.tick()
+        self.assertEqual(len(calls), 2, "钩子的异常不能影响后续任务收尾")
+        self.assertEqual(calls[1].item_id, other.id)
+        self.assertEqual(self.store.get_coding_task(next_task["task"].id).status, "succeeded")
+
     def test_cancel_running_interrupts_then_kills_after_grace(self):
         self.make_manager(cancel_grace=3.0)
         task_id = self.start()["task"].id
