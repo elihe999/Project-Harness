@@ -351,9 +351,9 @@ class ShippedFrontendTestCase(unittest.TestCase):
         self.assertTrue(vocab_path.is_file(), "缺少内置提示词词库 assets/vibe-terms.json")
         data = json.loads(vocab_path.read_text(encoding="utf-8"))
         categories = data.get("categories", [])
-        self.assertEqual(len(categories), 11)
+        self.assertEqual(len(categories), 12)
         subcats = [sub for cat in categories for sub in cat.get("children", [])]
-        self.assertEqual(len(subcats), 30)
+        self.assertEqual(len(subcats), 39)
         subcat_ids = {sub["id"] for sub in subcats}
         seen_primary = {}
         for cat in categories:

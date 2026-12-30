@@ -391,12 +391,12 @@
             { "term": "composite index order", "zh": "联合索引最左前缀顺序" },
             { "term": "keyset pagination", "zh": "键集深分页优化" },
             { "term": "WAL mode", "zh": "SQLite WAL 读写并发模式" },
-            { "term": "read-through cache", "zh": "读写穿透缓存" },
+            { "term": "cache penetration", "zh": "缓存穿透空值兜底" },
             { "term": "write-behind queue", "zh": "异步削峰写回队列" },
             { "term": "cold vs hot data", "zh": "冷热数据分层归档" },
             { "term": "soft delete filter", "zh": "软删除统一过滤约束" },
             { "term": "full-text tokenization", "zh": "中英文分词检索" },
-            { "term": "connection pool sizing", "zh": "数据库连接池配额" }
+            { "term": "bloom filter", "zh": "布隆过滤器挡穿透" }
           ]
         },
         {
@@ -494,6 +494,50 @@
             { "term": "chaos fault injection", "zh": "混沌故障注入演练" },
             { "term": "health check probe", "zh": "存活与就绪探针分离" }
           ]
+        },
+        {
+          "id": "7.4",
+          "name": "分布式理论与分布式事务",
+          "terms": [
+            { "term": "CAP theorem", "zh": "一致性可用性分区容忍三选二" },
+            { "term": "BASE", "zh": "基本可用软状态最终一致" },
+            { "term": "PACELC", "zh": "分区选一致否则权衡延迟" },
+            { "term": "distributed transaction", "zh": "跨库跨服务事务统一协调" },
+            { "term": "TCC", "zh": "预留确认取消三段式事务" },
+            { "term": "local message table", "zh": "本地消息表保最终一致" },
+            { "term": "transactional message", "zh": "事务消息与本地事务同生共死" },
+            { "term": "idempotent consumer", "zh": "消费端幂等去重防重放" },
+            { "term": "monotonic reads", "zh": "单调读不回退旧值" },
+            { "term": "causal consistency", "zh": "因果一致保证先后关系" },
+            { "term": "anti-entropy repair", "zh": "反熵修复副本差异" },
+            { "term": "vector clock", "zh": "向量时钟判定并发冲突" },
+            { "term": "fencing token", "zh": "栅栏令牌挡住过期写入" },
+            { "term": "reconciliation job", "zh": "定时对账修复数据偏差" },
+            { "term": "dual-write problem", "zh": "双写两处不一致风险" },
+            { "term": "gossip protocol", "zh": "去中心化状态传播扩散" }
+          ]
+        },
+        {
+          "id": "7.5",
+          "name": "分片、限流与秒杀",
+          "terms": [
+            { "term": "sharding", "zh": "分库分表水平拆分扩容" },
+            { "term": "shard key", "zh": "分片键决定数据落点" },
+            { "term": "consistent hashing", "zh": "一致性哈希减少迁移" },
+            { "term": "global unique ID", "zh": "全局唯一 ID 统一发号（雪花/号段）" },
+            { "term": "cross-shard query", "zh": "跨分片查询聚合归并" },
+            { "term": "shard rebalance", "zh": "分片扩容与数据搬迁" },
+            { "term": "double-write migration", "zh": "双写灰度迁移平滑切库" },
+            { "term": "token bucket", "zh": "令牌桶匀速放行突发" },
+            { "term": "leaky bucket", "zh": "漏桶平滑输出恒定速率" },
+            { "term": "sliding window counter", "zh": "滑动窗口精确限流" },
+            { "term": "adaptive rate limiting", "zh": "自适应限流按水位调阈值" },
+            { "term": "half-open probe", "zh": "熔断半开试探恢复" },
+            { "term": "hot key isolation", "zh": "热点 key 隔离防打爆" },
+            { "term": "seckill architecture", "zh": "秒杀异步下单库存架构" },
+            { "term": "inventory pre-deduction", "zh": "库存预扣防超卖" },
+            { "term": "queue-based load leveling", "zh": "队列削峰填谷拉平流量" }
+          ]
         }
       ]
     },
@@ -568,6 +612,72 @@
             { "term": "secret scanning", "zh": "密钥泄露自动扫描" },
             { "term": "dependency vulnerability scan", "zh": "第三方依赖漏洞扫描" }
           ]
+        },
+        {
+          "id": "8.4",
+          "name": "DDD 战略设计与拆分",
+          "terms": [
+            { "term": "event storming", "zh": "事件风暴工作坊梳理领域" },
+            { "term": "core domain", "zh": "核心域投入最强资源" },
+            { "term": "supporting subdomain", "zh": "支撑子域自研但非核心" },
+            { "term": "generic subdomain", "zh": "通用子域优先采购复用" },
+            { "term": "context map", "zh": "上下文映射图理清关系" },
+            { "term": "upstream/downstream", "zh": "上下游关系与话语权" },
+            { "term": "shared kernel", "zh": "共享内核协作成本高" },
+            { "term": "published language", "zh": "发布语言标准化集成" },
+            { "term": "separate ways", "zh": "各自独立不强求集成" },
+            { "term": "big ball of mud", "zh": "大泥球边界混乱难改" },
+            { "term": "domain service", "zh": "跨聚合领域服务" },
+            { "term": "application service", "zh": "应用服务编排用例流程" },
+            { "term": "repository pattern", "zh": "仓储隔离持久化细节" },
+            { "term": "anemic vs rich model", "zh": "贫血与充血模型取舍" },
+            { "term": "layered architecture", "zh": "领域层应用层分层隔离" },
+            { "term": "modular boundary", "zh": "模块边界与依赖方向" }
+          ]
+        },
+        {
+          "id": "8.5",
+          "name": "C4 与架构表达",
+          "terms": [
+            { "term": "C4 model", "zh": "四层架构图统一表达" },
+            { "term": "system context diagram", "zh": "系统上下文图看清外部" },
+            { "term": "container diagram", "zh": "容器图看进程与存储" },
+            { "term": "component diagram", "zh": "组件图看模块职责" },
+            { "term": "code diagram", "zh": "代码级类图按需下钻" },
+            { "term": "architecture decision record", "zh": "架构决策记录背景与取舍" },
+            { "term": "diagram as code", "zh": "图即代码可版本化评审" },
+            { "term": "Mermaid", "zh": "文本绘图随代码一起改" },
+            { "term": "PlantUML", "zh": "UML 文本建模工具链" },
+            { "term": "sequence diagram", "zh": "时序图表达调用顺序" },
+            { "term": "deployment diagram", "zh": "部署拓扑与节点分布" },
+            { "term": "system landscape", "zh": "系统全景与集成关系" },
+            { "term": "architecture review", "zh": "架构评审对齐边界" },
+            { "term": "trade-off analysis", "zh": "权衡取舍显式记录" },
+            { "term": "fitness function", "zh": "架构守护自动化校验" },
+            { "term": "design doc", "zh": "设计文档模板与评审" }
+          ]
+        },
+        {
+          "id": "8.6",
+          "name": "高可用与多活容灾",
+          "terms": [
+            { "term": "high availability", "zh": "高可用冗余消除单点" },
+            { "term": "multi-AZ deployment", "zh": "多可用区部署降故障域" },
+            { "term": "same-city active-active", "zh": "同城双活就近接管" },
+            { "term": "geo-redundant active-active", "zh": "异地多活跨地域兜底" },
+            { "term": "unitization", "zh": "单元化按用户分片部署" },
+            { "term": "set-based architecture", "zh": "Set 化单元集群隔离" },
+            { "term": "traffic scheduling", "zh": "流量调度与就近接入" },
+            { "term": "GSLB", "zh": "全局负载均衡 DNS 调度" },
+            { "term": "CDC", "zh": "变更数据捕获增量同步" },
+            { "term": "failover", "zh": "故障自动切换接管" },
+            { "term": "switchover drill", "zh": "切换演练验证预案有效" },
+            { "term": "single point of failure", "zh": "单点故障排查消除" },
+            { "term": "degradation plan", "zh": "降级预案分级兜底" },
+            { "term": "conflict resolution", "zh": "多活写冲突解决策略" },
+            { "term": "blast radius", "zh": "故障爆炸半径控制" },
+            { "term": "point-in-time recovery", "zh": "任意时间点数据恢复" }
+          ]
         }
       ]
     },
@@ -641,6 +751,28 @@
             { "term": "crash report symbolication", "zh": "崩溃堆栈符号化还原" },
             { "term": "audit log retention", "zh": "审计日志留存周期" },
             { "term": "symptom-based alerting", "zh": "基于用户症状而非原因告警" }
+          ]
+        },
+        {
+          "id": "9.4",
+          "name": "可观测三支柱与运维",
+          "terms": [
+            { "term": "three pillars of observability", "zh": "指标日志链路三支柱" },
+            { "term": "metrics collection", "zh": "指标采集聚合与告警" },
+            { "term": "log aggregation", "zh": "日志集中聚合检索" },
+            { "term": "trace sampling", "zh": "链路采样控成本" },
+            { "term": "exemplar", "zh": "指标关联具体链路样本" },
+            { "term": "continuous profiling", "zh": "持续性能剖析找热点" },
+            { "term": "eBPF", "zh": "内核态无侵入观测" },
+            { "term": "Prometheus", "zh": "指标拉取与时序存储" },
+            { "term": "OTel Collector", "zh": "遥测统一采集管道" },
+            { "term": "dashboard", "zh": "监控看板一屏总览" },
+            { "term": "service dependency map", "zh": "服务依赖拓扑自动生成" },
+            { "term": "synthetic monitoring", "zh": "合成拨测覆盖关键路径" },
+            { "term": "on-call rotation", "zh": "值班轮值与升级路径" },
+            { "term": "postmortem", "zh": "故障复盘无指责改进" },
+            { "term": "MTTR", "zh": "平均恢复时长" },
+            { "term": "status page", "zh": "对外状态页同步进展" }
           ]
         }
       ]
@@ -745,6 +877,80 @@
             { "term": "fail loudly", "zh": "错误如实暴露不静默吞掉" },
             { "term": "match codebase idiom", "zh": "严格沿用项目现有风格约定" },
             { "term": "cite exact evidence", "zh": "给出具体文件行号与命令输出" }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "12",
+      "name": "云原生与平台工程",
+      "group": "domain",
+      "summary": "以容器、声明式配置与平台能力承载交付、运行与治理",
+      "children": [
+        {
+          "id": "12.1",
+          "name": "云原生基础",
+          "terms": [
+            { "term": "cloud native", "zh": "云原生架构与交付方式" },
+            { "term": "containerization", "zh": "应用容器化统一封装" },
+            { "term": "OCI image", "zh": "开放容器镜像标准" },
+            { "term": "FaaS", "zh": "函数即服务事件驱动" },
+            { "term": "serverless", "zh": "无服务器按需弹性" },
+            { "term": "infrastructure as code", "zh": "基础设施即代码" },
+            { "term": "Terraform", "zh": "声明式基础设施编排" },
+            { "term": "GitOps", "zh": "以 Git 为唯一事实源发布" },
+            { "term": "immutable infrastructure", "zh": "不可变基建重建而非修补" },
+            { "term": "declarative config", "zh": "声明式配置收敛期望态" },
+            { "term": "platform engineering", "zh": "平台工程做内部开发平台" },
+            { "term": "golden path", "zh": "铺好默认路径降低心智" },
+            { "term": "sidecar pattern", "zh": "边车伴生扩展主容器" },
+            { "term": "buildpacks", "zh": "源码自动构建镜像" },
+            { "term": "service catalog", "zh": "服务目录统一登记" },
+            { "term": "FinOps", "zh": "云成本治理与归属" }
+          ]
+        },
+        {
+          "id": "12.2",
+          "name": "容器与 K8s 编排",
+          "terms": [
+            { "term": "Kubernetes", "zh": "容器编排与调度平台" },
+            { "term": "pod", "zh": "最小调度与运行单元" },
+            { "term": "Kubernetes Deployment", "zh": "无状态负载滚动发布" },
+            { "term": "Kubernetes StatefulSet", "zh": "有状态负载稳定标识" },
+            { "term": "DaemonSet", "zh": "每节点一个守护负载" },
+            { "term": "Kubernetes Service", "zh": "集群内稳定访问入口" },
+            { "term": "ingress", "zh": "七层入口路由与证书" },
+            { "term": "configmap", "zh": "非敏感配置注入" },
+            { "term": "secret", "zh": "敏感配置加密注入" },
+            { "term": "HPA", "zh": "按指标水平自动扩缩" },
+            { "term": "resource quota", "zh": "资源配额与上限约束" },
+            { "term": "namespace", "zh": "命名空间隔离与配额" },
+            { "term": "node affinity", "zh": "调度亲和与反亲和" },
+            { "term": "helm chart", "zh": "模板化打包与发布" },
+            { "term": "operator", "zh": "自定义控制器自动化运维" },
+            { "term": "CRD", "zh": "自定义资源类型扩展" }
+          ]
+        },
+        {
+          "id": "12.3",
+          "name": "服务治理与网关",
+          "terms": [
+            { "term": "service registry", "zh": "服务注册与实例清单" },
+            { "term": "service discovery", "zh": "客户端服务发现" },
+            { "term": "load balancing", "zh": "负载均衡分配流量" },
+            { "term": "round robin", "zh": "轮询均摊请求" },
+            { "term": "API gateway", "zh": "统一入口鉴权限流" },
+            { "term": "BFF", "zh": "面向前端的聚合层" },
+            { "term": "config center", "zh": "配置中心动态下发" },
+            { "term": "service contract", "zh": "服务契约与版本约定" },
+            { "term": "retry budget", "zh": "重试预算防放大雪崩" },
+            { "term": "outlier detection", "zh": "异常实例摘除" },
+            { "term": "weighted routing", "zh": "权重路由灰度放量" },
+            { "term": "traffic mirroring", "zh": "影子流量比对验证" },
+            { "term": "north-south traffic", "zh": "南北向出入流量" },
+            { "term": "east-west traffic", "zh": "东西向服务间流量" },
+            { "term": "mutual TLS", "zh": "服务间双向认证" },
+            { "term": "service mesh", "zh": "服务网格统一治理流量" }
           ]
         }
       ]

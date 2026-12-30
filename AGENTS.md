@@ -75,7 +75,7 @@ project_harness/
     app.js                  全部交互逻辑
     assets/audio/gongdan_xiao_ya.wav   自动化「语音播报提示」的提示音（语音：你有一个新的工单
                                        请注意查收）；必须放在 web/ 下才能被静态服务提供
-    assets/vibe-terms.json    vibe 对话框右侧选词器的内置静态词库（11 一级 × 30 二级 ≈ 480 词 +
+    assets/vibe-terms.json    vibe 对话框右侧选词器的内置静态词库（12 一级 × 39 二级 ≈ 624 词 +
                               crossRefs 交叉引用索引）；同源 fetch 加载，导入词表只在内存生效、不落库
   cli.py                    参数解析、默认数据库位置、main()
   codetests.py              扫项目目录里已有的单元测试（pytest / PHPUnit）、映射回源文件、真跑一遍
