@@ -84,6 +84,54 @@ _VERIFY_TIMEOUT = 180
 XMIND_FILTER = ("XMind 文件 (*.xmind)",)
 _SAVE_BYTES_LIMIT = 10 * 1024 * 1024
 
+# 画布上的图片 / 音频 / 视频预览都现读本机文件，只服务认得出来的格式。
+# webapp 整份响应走流式、Range 只读请求的那一段，不把视频整个读进内存。
+IMAGE_MIME = {
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".gif": "image/gif",
+    ".bmp": "image/bmp",
+    ".webp": "image/webp",
+    ".svg": "image/svg+xml",
+    ".ico": "image/x-icon",
+    ".tif": "image/tiff",
+    ".tiff": "image/tiff",
+    ".avif": "image/avif",
+    ".heic": "image/heic",
+}
+AUDIO_MIME = {
+    ".mp3": "audio/mpeg",
+    ".wav": "audio/wav",
+    ".flac": "audio/flac",
+    ".aac": "audio/aac",
+    ".ogg": "audio/ogg",
+    ".opus": "audio/ogg",
+    ".m4a": "audio/mp4",
+    ".wma": "audio/x-ms-wma",
+    ".aiff": "audio/aiff",
+    ".aif": "audio/aiff",
+    ".amr": "audio/amr",
+    ".mid": "audio/midi",
+    ".midi": "audio/midi",
+}
+VIDEO_MIME = {
+    ".mp4": "video/mp4",
+    ".m4v": "video/mp4",
+    ".webm": "video/webm",
+    ".mov": "video/quicktime",
+    ".avi": "video/x-msvideo",
+    ".mkv": "video/x-matroska",
+    ".wmv": "video/x-ms-wmv",
+    ".flv": "video/x-flv",
+    ".mpg": "video/mpeg",
+    ".mpeg": "video/mpeg",
+    ".ts": "video/mp2t",
+    ".3gp": "video/3gpp",
+    ".rmvb": "application/vnd.rn-realmedia-vbr",
+}
+MEDIA_MIME = {**IMAGE_MIME, **AUDIO_MIME, **VIDEO_MIME}
+
 _UNSAFE_FILENAME = '<>:"/\\|?*'
 PROJECT_FIELDS = ("id", "name", "description", "status", "path")
 # type 只在新建时生效：一条工单属于哪个类型，创建之后就不再变
@@ -2513,11 +2561,28 @@ class Api:
                     # 工单节点跟着工单类型的配置色走：读的时候现取，不写进画布文件
                     if kind == "item":
                         item["color"] = meta.get("color") or ""
+                    elif kind == "file":
+                        # 图片给缩略图、音频 / 视频给播放源：都由本机服务现读，页面拿不到本机路径
+                        item["file_kind"] = meta.get("kind") or "file"
+                        item["thumb"] = (
+                            ("/media/" + item["ref_id"]) if item["file_kind"] == "image" else ""
+                        )
+                        item["audio"] = (
+                            ("/media/" + item["ref_id"]) if item["file_kind"] == "audio" else ""
+                        )
+                        item["video"] = (
+                            ("/media/" + item["ref_id"]) if item["file_kind"] == "video" else ""
+                        )
                 else:
                     item["summary"] = f"已删除的{labels[kind]}"
                     item["broken"] = True
                     if kind == "item":
                         item["color"] = ""
+                    elif kind == "file":
+                        item["file_kind"] = ""
+                        item["thumb"] = ""
+                        item["audio"] = ""
+                        item["video"] = ""
             else:
                 item["summary"] = ""
                 item["broken"] = False
@@ -2528,6 +2593,27 @@ class Api:
         result = dict(doc)
         result["nodes"] = self._canvas_nodes_meta(project_id, doc.get("nodes") or [])
         return result
+
+    def _media_file(self, file_id: str) -> tuple:
+        """画布上的预览 / 播放取文件：按资料 id 找出图片、音频或视频的本机路径与 MIME。
+
+        只认库里登记过的资料，不接受路径——页面因此拿不到「读本机任意文件」的能力。
+        这里只负责鉴权与定位，读取交给 webapp 流式 / 分段完成，免得整段视频占满内存。
+        类型不符、认不出格式或文件已不在原位时抛 LookupError，由 webapp 变成 404。
+        """
+        try:
+            file = self._store.get_project_file(file_id)
+        except NotFoundError:
+            raise LookupError("没有这条资料")
+        if file_kind(file.path or file.vpath) not in ("image", "audio", "video"):
+            raise LookupError("不是图片、音频或视频资料")
+        path = Path(file.path)
+        mime = MEDIA_MIME.get(path.suffix.lower())
+        if mime is None:
+            raise LookupError("认不出这个格式")
+        if not path.is_file():
+            raise LookupError("文件不在原位")
+        return path, mime
 
     @_endpoint()
     def open_canvas(self, canvas_id: str) -> Dict[str, Any]:

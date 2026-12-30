@@ -60,6 +60,7 @@ from .models import (
     TEST_RESULTS,
     TYPE_COLORS,
     VERIFICATION_RESULTS,
+    file_kind,
     Activity,
     CodingTask,
     AutomationRun,
@@ -544,6 +545,7 @@ _CODING_TASKS_TABLE = """CREATE TABLE IF NOT EXISTS coding_tasks (
     status      TEXT NOT NULL,
     view_mode   TEXT NOT NULL DEFAULT 'embedded',
     session_id  TEXT NOT NULL DEFAULT '',
+    agent_session_id TEXT NOT NULL DEFAULT '',
     pid         INTEGER NOT NULL DEFAULT 0,
     attempt     INTEGER NOT NULL DEFAULT 1,
     exit_code   INTEGER,
@@ -665,6 +667,7 @@ SETTINGS = {
     "last_project": None,  # 上次选中的项目 id
     "show_archived": ("0", "1"),  # 侧栏与设置页里的“显示已归档的项目”
     "density": ("compact",),  # 工单列表密度；没有这一项时是“舒适”
+    "detail_width": None,  # 工单详情栏宽度（整数 px，360–720）；空＝默认 480
     "python_path": None,  # 代码测试用的 Python（空＝自己找 .venv / PATH）
     "phpunit_path": None,  # 代码测试用的 phpunit 命令（空＝自己找 vendor/bin / PATH）
     "todoist_token": None,  # Todoist 个人 API token；空＝没接
@@ -677,6 +680,9 @@ SETTINGS = {
     "app_icon": None,  # 应用图标，data URL（空＝内置标记）
     "terminal_theme": None,  # 内嵌终端的字体与配色（JSON；空＝内置默认深色）
 }
+
+_DETAIL_WIDTH_MIN = 360
+_DETAIL_WIDTH_MAX = 720
 
 # 应用名称：只允许中英文、数字、空格与少量标点。白名单本身就把引号、分号、尖括号、
 # 注释符等 SQL / HTML 注入会用到的字符挡在外面；SQL 仍全部走参数化查询，这是第二道保险。
@@ -987,6 +993,18 @@ def _validate_setting(key: str, value) -> str:
         return _validate_app_icon(text)
     if key == "terminal_theme":
         return _validate_terminal_theme(text)
+    if key == "detail_width":
+        if not text:
+            return ""
+        if not re.fullmatch(r"[0-9]+", text):
+            raise ValidationError("详情面板宽度必须是整数像素值", field="detail_width")
+        width = int(text)
+        if not (_DETAIL_WIDTH_MIN <= width <= _DETAIL_WIDTH_MAX):
+            raise ValidationError(
+                f"详情面板宽度需在 {_DETAIL_WIDTH_MIN}–{_DETAIL_WIDTH_MAX}px 之间",
+                field="detail_width",
+            )
+        return str(width)
     allowed = SETTINGS[key]
     if allowed is not None and text and text not in allowed:
         raise ValidationError(f"设置项 {key} 的取值无效：{text!r}")
@@ -1399,7 +1417,14 @@ class Store:
         try:
             self._conn.row_factory = sqlite3.Row
             self._conn.execute("PRAGMA foreign_keys = ON")
-            self._conn.executescript(_SCHEMA)
+            # 建表语句一次性放进事务：autocommit 下每条 DDL 都要单独落盘，
+            # 六十来条 CREATE 要六十来次 fsync，Store 初始化会被拖到一秒以上
+            #（测试里每个用例都新建一个库，这笔开销全落在用例耗时上）。
+            try:
+                self._conn.executescript("BEGIN;\n" + _SCHEMA + "\nCOMMIT;")
+            except BaseException:
+                self._conn.rollback()
+                raise
             self._migrate_project_archived_at()
             self._migrate_work_item_planning()
             self._migrate_work_item_softdelete()
@@ -1413,6 +1438,7 @@ class Store:
             self._migrate_automation_voice_notify()
             self._migrate_verification_auto_run()
             self._migrate_coding_task_log_files()
+            self._migrate_coding_task_agent_session()
             self._purge_orphan_coding_logs()
             self._seed_item_types()
             self._migrate_requirements()
@@ -1745,6 +1771,14 @@ class Store:
             if text:
                 self.append_coding_task_log(task_id, text)
         self._conn.execute("DROP TABLE coding_task_logs")
+
+    def _migrate_coding_task_agent_session(self) -> None:
+        """旧库升级：coding_tasks 补 agent_session_id（AtomCode 原生会话 UUID），只追加列不动数据。"""
+        columns = {row["name"] for row in self._conn.execute("PRAGMA table_info(coding_tasks)")}
+        if "agent_session_id" not in columns:
+            self._conn.execute(
+                "ALTER TABLE coding_tasks ADD COLUMN agent_session_id TEXT NOT NULL DEFAULT ''"
+            )
 
     def _purge_orphan_coding_logs(self) -> None:
         """删掉没有对应任务行的残留日志文件（工单 / 项目级联删除后留下的）。"""
@@ -4509,7 +4543,7 @@ class Store:
     # ── 自动 vibe coding 的执行任务 ────────────────────────────
 
     _CODING_TASK_FIELDS = (
-        "status", "view_mode", "session_id", "pid", "exit_code", "log_path",
+        "status", "view_mode", "session_id", "agent_session_id", "pid", "exit_code", "log_path",
         "log_size", "log_dropped", "error", "started_at", "finished_at",
     )
     # 状态机：活跃态往前走或进终态，终态不再变化（防乱序事件把 running 覆盖回 queued）
@@ -4665,7 +4699,7 @@ class Store:
     def update_coding_task(self, task_id: str, **fields) -> CodingTask:
         """更新执行态 / 展示态 / 会话与日志信息；状态转换受状态机约束。"""
         self._check_fields("执行任务", fields, self._CODING_TASK_FIELDS)
-        for key in ("status", "view_mode", "session_id", "log_path", "error",
+        for key in ("status", "view_mode", "session_id", "agent_session_id", "log_path", "error",
                     "started_at", "finished_at"):
             if key in fields:
                 fields[key] = _clean(fields[key])
@@ -5324,6 +5358,8 @@ class Store:
                     "title": name,
                     "summary": name,
                     "deleted": False,
+                    # 资料类型按扩展名现算（不落库）：画布上的图片节点据此显示缩略图
+                    "kind": file_kind(row["vpath"]),
                 }
         return result
 

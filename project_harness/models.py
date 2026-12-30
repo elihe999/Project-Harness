@@ -714,6 +714,8 @@ class CodingTask:
     item_id / project_id 都带外键级联；norm_path 是启动目录规范化后的绝对路径，
     用来保证「同一个工作区文件夹不允许同时执行」。session_id 指向内存里的 PTY
     会话，log_path 是输出日志文件的路径（库里不存日志正文，只存路径与摘要）。
+    agent_session_id 是 AtomCode 原生的会话 UUID（仅 tool_key=atomcode 且由本应用启动时回填），
+    用来只读关联它落盘的 .events / .todos 进度。
     exit_code 为 None 表示进程还没结束。
     """
     id: str
@@ -725,6 +727,7 @@ class CodingTask:
     status: str = "queued"
     view_mode: str = "embedded"
     session_id: str = ""
+    agent_session_id: str = ""
     pid: int = 0
     attempt: int = 1
     exit_code: Optional[int] = None

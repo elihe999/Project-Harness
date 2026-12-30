@@ -1759,6 +1759,38 @@ class CanvasApiTestCase(unittest.TestCase):
         self.assertEqual(reopened["doc"]["nodes"][2]["summary"], "已删除的用例")
         self.assertTrue(reopened["doc"]["nodes"][2]["broken"])
 
+    def test_image_audio_and_video_file_nodes_get_media_urls(self):
+        # 图片节点带 thumb、音频 / 视频各带播放源（都是本机服务地址）；其它类型都不带
+        png = self.root / "截图.png"
+        png.write_bytes(b"\x89PNG\r\n\x1a\n" + b"0" * 24)
+        mp3 = self.root / "录音.mp3"
+        mp3.write_bytes(b"ID3" + b"0" * 24)
+        movie = self.root / "演示.mp4"
+        movie.write_bytes(b"\x00\x00\x00\x18ftypmp42" + b"0" * 24)
+        note = self.root / "说明.md"
+        note.write_text("x", encoding="utf-8")
+        image = self.api.save_project_file(self.project.id, str(png), "设计稿/截图.png")["file"]
+        sound = self.api.save_project_file(self.project.id, str(mp3), "录音.mp3")["file"]
+        video = self.api.save_project_file(self.project.id, str(movie), "演示.mp4")["file"]
+        text = self.api.save_project_file(self.project.id, str(note), "说明.md")["file"]
+        node = self._add("file", ref_id=image["id"])
+        self.assertEqual(node["file_kind"], "image")
+        self.assertEqual(node["thumb"], "/media/" + image["id"])
+        self.assertEqual(node["audio"], "")
+        self.assertNotIn(str(self.root), node["thumb"])
+        track = self._add("file", ref_id=sound["id"])
+        self.assertEqual(track["file_kind"], "audio")
+        self.assertEqual(track["audio"], "/media/" + sound["id"])
+        self.assertEqual(track["thumb"], "")
+        self.assertEqual(track["video"], "")
+        clip = self._add("file", ref_id=video["id"])
+        self.assertEqual(clip["file_kind"], "video")
+        self.assertEqual(clip["video"], "/media/" + video["id"])
+        self.assertEqual((clip["thumb"], clip["audio"]), ("", ""))
+        other = self._add("file", ref_id=text["id"])
+        self.assertEqual(other["file_kind"], "document")
+        self.assertEqual((other["thumb"], other["audio"], other["video"]), ("", "", ""))
+
     def test_item_node_color_follows_type(self):
         """工单节点按类型的配置色着色：颜色只在读取时派生，不写进画布文件。"""
         node = self._add("item", ref_id=self.item.id)
@@ -2001,10 +2033,19 @@ class CodingTaskApiTestCase(unittest.TestCase):
         self.assertEqual(log["cursor"], 6)
         self.assertEqual(log["task"]["id"], task["id"])
         self.assertTrue(log["alive"])
+        self.assertEqual(log["task"]["agent_session_id"], "")
+        self.assertIsNone(log["agent_progress"])
         session.feed("world")
         self.manager.tick()
         more = self.api.get_coding_task_log(task["id"], log["cursor"])
         self.assertEqual(more["data"], "world")
+
+        # 绑定 AtomCode 原生会话后字段可序列化；目录里没有对应文件时 agent_progress 安全为 None
+        sid = "11111111-1111-4111-8111-111111111111"
+        self.store.update_coding_task(task["id"], agent_session_id=sid)
+        bound_log = self.api.get_coding_task_log(task["id"], 0)
+        self.assertEqual(bound_log["task"]["agent_session_id"], sid)
+        self.assertIsNone(bound_log["agent_progress"])
 
         minimized = self.api.minimize_coding_task(task["id"])
         self.assertEqual(minimized["task"]["view_mode"], "minimized")

@@ -84,7 +84,7 @@ class SchemaTestCase(CodingTaskStoreTestCase):
             "id", "item_id", "project_id", "tool_key", "prompt", "norm_path",
             "status", "view_mode", "session_id", "pid", "attempt", "exit_code",
             "log_path", "log_size", "log_dropped", "error", "started_at", "finished_at",
-            "created_at", "updated_at",
+            "created_at", "updated_at", "agent_session_id",
         })
         self.assertIn("ON DELETE CASCADE", ddl)
 
@@ -105,6 +105,44 @@ class SchemaTestCase(CodingTaskStoreTestCase):
         self.assertEqual(base, normalize_workspace_path(base.upper()))
         self.assertEqual("", normalize_workspace_path("  "))
         self.assertNotEqual(base, normalize_workspace_path(str(self.tmp / "other")))
+
+
+class AgentSessionFieldTestCase(CodingTaskStoreTestCase):
+    def test_default_and_update_and_terminal_write_allowed(self):
+        task = self.store.create_coding_task(
+            self.item.id, self.project.id, "atomcode", prompt="实现登录",
+            workspace_path=self.ws, status="running",
+        )
+        self.assertEqual(task.agent_session_id, "")
+        sid = "11111111-1111-4111-8111-111111111111"
+        updated = self.store.update_coding_task(task.id, agent_session_id=f"  {sid}  ")
+        self.assertEqual(updated.agent_session_id, sid)
+
+        finished = self.store.finish_coding_task(task.id, "succeeded", exit_code=0)
+        # 任务已进终态后，收尾阶段晚到的会话绑定仍允许补写，且不改状态 / finished_at
+        other_sid = "22222222-2222-4222-8222-222222222222"
+        late = self.store.update_coding_task(task.id, agent_session_id=other_sid)
+        self.assertEqual(late.agent_session_id, other_sid)
+        self.assertEqual(late.status, "succeeded")
+        self.assertEqual(late.finished_at, finished.finished_at)
+
+    def test_legacy_db_migration_adds_column(self):
+        task = self.store.create_coding_task(
+            self.item.id, self.project.id, "atomcode", workspace_path=self.ws
+        )
+        conn = sqlite3.connect(str(self.db_path))
+        try:
+            conn.execute("ALTER TABLE coding_tasks DROP COLUMN agent_session_id")
+            conn.commit()
+        finally:
+            conn.close()
+        self.store.close()
+        self.store = Store(self.db_path)
+        self.addCleanup(self.store.close)
+        reloaded = self.store.get_coding_task(task.id)
+        self.assertEqual(reloaded.agent_session_id, "")
+        bound = self.store.update_coding_task(task.id, agent_session_id="uuid-1")
+        self.assertEqual(bound.agent_session_id, "uuid-1")
 
 
 class CreateTestCase(CodingTaskStoreTestCase):

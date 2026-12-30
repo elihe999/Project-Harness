@@ -5,6 +5,7 @@
 用假会话（FakeSession）注入，不依赖真实 PTY；真实 ConPTY 只在 test_coding_tasks
 的存储层测不到，这里用 spawn 工厂脚本化输出与退出码，tick() 手动推进保证确定性。
 """
+import json
 import sys
 import tempfile
 import time
@@ -520,6 +521,141 @@ class RealPtyTestCase(ManagerTestCase):
         log = manager.read_log(task_id, 0)
         self.assertIn("hello-pty", log["data"])
         self.assertGreater(log["cursor"], 0)
+
+
+
+SID_A = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+SID_B = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+
+
+class AtomCodeBindTestCase(ManagerTestCase):
+    """只追踪由本管理器启动的 atomcode 任务；外部手动开的会话一律不认领。"""
+
+    def setUp(self):
+        super().setUp()
+        self.agent_root = self.tmp / "atomcode" / "sessions"
+        self.agent_root.mkdir(parents=True)
+        self.sessions_dir_in_spawn = None
+
+    def make_atom_manager(self, on_spawn=None, **kwargs):
+        def spawn(argv, cwd):
+            session = FakeSession(pid=5000 + len(self.sessions))
+            self.sessions.append(session)
+            self.spawned.append((list(argv), Path(cwd)))
+            if on_spawn is not None:
+                on_spawn(argv, session)
+            return session
+
+        def resolve(tool_key, prompt):
+            exe = "atomcode" if tool_key == "atomcode" else "opencode"
+            if tool_key not in ("atomcode", "opencode"):
+                return {"ok": False, "error": "未知工具"}
+            return {"ok": True, "exe": exe, "argv": [exe, "-p", prompt]}
+
+        self.manager = CodingTaskManager(
+            self.store, spawn=spawn, resolve=resolve, autostart=False,
+            now_fn=lambda: self.clock["now"],
+            agent_sessions_dir=self.agent_root, **kwargs,
+        )
+        self.addCleanup(self.manager.shutdown)
+        return self.manager
+
+    def write_agent_session(self, sid, prompt, ws=None):
+        folder = self.agent_root / "0123456789abcdef"
+        folder.mkdir(parents=True, exist_ok=True)
+        meta = {
+            "v": 1, "id": sid, "name": "atom-" + sid[:4],
+            "working_dir": str(ws if ws is not None else self.ws),
+            "created_at": 1789868492408, "updated_at": 1789868492408, "turn_count": 1,
+        }
+        (folder / f"{sid}.index").write_text(json.dumps(meta, ensure_ascii=False), encoding="utf-8")
+        events = [
+            {"header": {"version": 15, "id": sid}},
+            {"seq": 1, "at": 1, "event": {"kind": "turn_start", "turn": 1}},
+            {"seq": 2, "at": 2, "event": {"kind": "user_message", "turn": 1, "text": prompt}},
+            {"seq": 3, "at": 3, "event": {
+                "kind": "assistant_message", "turn": 1, "round": 1, "text": "已经开始处理",
+            }},
+        ]
+        (folder / f"{sid}.events").write_text(
+            "\n".join(json.dumps(row, ensure_ascii=False) for row in events) + "\n", encoding="utf-8"
+        )
+        (folder / f"{sid}.todos").write_text(json.dumps({
+            "todos": [{"content": "改代码", "status": "completed"}]
+        }, ensure_ascii=False), encoding="utf-8")
+        return folder
+
+    def test_atomcode_launch_binds_new_session_and_exposes_progress(self):
+        prompt = "请按下面的工单完成开发：\n\n工单：REQ-001 用户登录"
+        self.make_atom_manager(on_spawn=lambda argv, s: self.write_agent_session(SID_A, prompt))
+        result = self.start(tool_key="atomcode", prompt=prompt)
+        self.assertTrue(result["ok"])
+        task_id = result["task"].id
+        self.assertEqual(result["task"].agent_session_id, "")  # 落库时还没扫到新会话
+        self.assertNotEqual(result["task"].session_id, SID_A)  # 内部 PTY session_id 不被覆盖
+
+        self.manager.tick()
+        bound = self.manager.get_task(task_id)
+        self.assertEqual(bound.agent_session_id, SID_A)
+        self.assertEqual(bound.session_id, result["task"].session_id)
+
+        log = self.manager.read_log(task_id)
+        self.assertIn("agent_progress", log)
+        progress = log["agent_progress"]
+        self.assertIsNotNone(progress)
+        self.assertEqual(progress["session_id"], SID_A)
+        self.assertEqual(progress["todo_total"], 1)
+        self.assertEqual(progress["todo_done"], 1)
+        self.assertEqual(progress["last_assistant"], "已经开始处理")
+        # 已绑定后不再出现在待认领表里
+        self.assertEqual(self.manager._unbound_agent, {})
+
+    def test_external_or_mismatched_atomcode_sessions_are_never_tracked(self):
+        prompt = "请实现登录功能（harness 任务）"
+        # spawn 时不创建会话，模拟之后用户在别处手动开的 AtomCode 会话
+        self.make_atom_manager()
+        result = self.start(tool_key="atomcode", prompt=prompt)
+        task_id = result["task"].id
+        # 同目录下用户手动开的会话：prompt 与本次任务不同，绝不能认领
+        self.write_agent_session(SID_B, "用户手动开的另一段对话")
+        self.manager.tick()
+        self.assertEqual(self.manager.get_task(task_id).agent_session_id, "")
+        self.assertIsNone(self.manager.read_log(task_id)["agent_progress"])
+
+    def test_preexisting_snapshot_session_with_same_prompt_not_stolen(self):
+        prompt = "完全相同的提示词文本"
+        self.write_agent_session(SID_OLD_VAL, prompt)  # 启动前已存在
+        self.make_atom_manager(on_spawn=lambda argv, s: None)
+        result = self.start(tool_key="atomcode", prompt=prompt)
+        self.manager.tick()
+        self.assertEqual(self.manager.get_task(result["task"].id).agent_session_id, "")
+
+    def test_non_atomcode_tool_never_binds_even_if_session_appears(self):
+        prompt = "非 atomcode 任务"
+        self.make_atom_manager(on_spawn=lambda argv, s: self.write_agent_session(SID_A, prompt))
+        result = self.start(tool_key="opencode", prompt=prompt)
+        self.manager.tick()
+        task_id = result["task"].id
+        self.assertEqual(self.manager.get_task(task_id).agent_session_id, "")
+        self.assertIsNone(self.manager.read_log(task_id)["agent_progress"])
+
+    def test_short_task_finishing_within_first_tick_still_binds_before_finalize(self):
+        prompt = "跑一下很快就退出的任务"
+        def on_spawn(argv, session):
+            self.write_agent_session(SID_B, prompt)
+            session.feed("done\n")
+            session.finish(0)
+
+        self.make_atom_manager(on_spawn=on_spawn)
+        result = self.start(tool_key="atomcode", prompt=prompt)
+        self.manager.tick()  # 这一 tick 内进程结束并 finalize
+        bound = self.manager.get_task(result["task"].id)
+        self.assertEqual(bound.status, "succeeded")
+        self.assertEqual(bound.agent_session_id, SID_B)
+        self.assertIsNotNone(self.manager.read_log(bound.id)["agent_progress"])
+
+
+SID_OLD_VAL = "99999999-9999-4999-8999-999999999999"
 
 
 if __name__ == "__main__":

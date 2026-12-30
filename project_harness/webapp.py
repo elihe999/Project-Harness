@@ -24,9 +24,14 @@ import traceback
 import webbrowser
 from pathlib import Path
 from typing import Any, Callable, Optional
+from urllib.parse import parse_qs
 from wsgiref import simple_server
 
 from .bridge import Api
+
+# 一次 Range 最多读这么一段；大视频由浏览器继续要后面的段，不会一次性进内存
+MEDIA_RANGE_BYTES = 8 * 1024 * 1024
+MEDIA_STREAM_CHUNK = 1024 * 1024
 
 WEB_DIR = Path(__file__).resolve().parent / "web"
 TOKEN_PLACEHOLDER = 'name="harness-token" content=""'
@@ -72,6 +77,8 @@ class WebApp:
         if method == "POST" and path.startswith("/api/"):
             return self._call_api(environ, start_response, path[len("/api/"):])
         if method == "GET":
+            if path.startswith("/media/"):
+                return self._media(environ, start_response, path[len("/media/"):])
             return self._static(start_response, path)
         return self._send(start_response, "405 Method Not Allowed", "不支持的请求方法。")
 
@@ -108,6 +115,80 @@ class WebApp:
             return self._json(start_response, "500 Internal Server Error",
                               {"ok": False, "error": f"服务器内部错误：{exc}", "kind": "server_error"})
         return self._json(start_response, "200 OK", result)
+
+    # ── 缩略图与音视频（画布节点上的预览）──────────────────
+
+    def _media(self, environ, start_response, file_id: str):
+        """GET /media/<资料 id>?t=<令牌>：画布上图片节点的缩略图、音频 / 视频的播放源。
+
+        <img> / <audio> / <video> 带不了请求头，令牌只能走查询串；同源 + 回环 Host 校验 +
+        Referrer-Policy: no-referrer 一起挡住别的网页拿它当探测手段。file_id 只能是库里
+        登记过的资料，不接受路径，所以项目以外的文件也读不到。
+        """
+        query = parse_qs(environ.get("QUERY_STRING", ""))
+        if (query.get("t") or [""])[0] != self._token:
+            return self._send(start_response, "403 Forbidden", "令牌无效。")
+        try:
+            path, mime = self._api._media_file(file_id)
+            size = path.stat().st_size
+        except (LookupError, OSError):
+            return self._send(start_response, "404 Not Found", "找不到这份媒体文件。")
+        # 唯一允许缓存的一类响应：每次重画画布都不该重读一遍原文件
+        cache = "private, max-age=300"
+        accept = (("Accept-Ranges", "bytes"),)
+        spec = (environ.get("HTTP_RANGE") or "").strip()
+        if spec.startswith("bytes="):
+            # 浏览器取音视频、拖动进度都会发 Range；只认单段，多段就当整份发
+            start, end = self._parse_range(spec[len("bytes="):], size)
+            if start is None:
+                return self._send(start_response, "416 Range Not Satisfiable", "取不到这一段。", mime,
+                                  (("Content-Range", "bytes */%d" % size),), cache=cache)
+            end = min(end, start + MEDIA_RANGE_BYTES - 1)
+            try:
+                with path.open("rb") as handle:
+                    handle.seek(start)
+                    data = handle.read(end - start + 1)
+            except OSError:
+                return self._send(start_response, "404 Not Found", "找不到这份媒体文件。")
+            return self._send(
+                start_response, "206 Partial Content", data, mime,
+                accept + (("Content-Range", "bytes %d-%d/%d" % (start, start + len(data) - 1, size)),),
+                cache=cache,
+            )
+        try:
+            handle = path.open("rb")
+        except OSError:
+            return self._send(start_response, "404 Not Found", "找不到这份媒体文件。")
+        start_response("200 OK", self._response_headers(mime, size, cache, accept))
+        return self._read_chunks(handle)
+
+    @staticmethod
+    def _read_chunks(handle):
+        """WSGI 的流式响应体；生成器的 close() 会把文件句柄一起收掉。"""
+        try:
+            while True:
+                chunk = handle.read(MEDIA_STREAM_CHUNK)
+                if not chunk:
+                    break
+                yield chunk
+        finally:
+            handle.close()
+
+    @staticmethod
+    def _parse_range(spec: str, size: int) -> tuple:
+        """解析 `bytes=start-end` 的单段 range；看不懂或越界返回 (None, None)。"""
+        first, _, last = spec.split(",")[0].strip().partition("-")
+        try:
+            if not first:
+                start, end = max(size - int(last), 0), size - 1
+            else:
+                start = int(first)
+                end = int(last) if last else size - 1
+        except ValueError:
+            return None, None
+        if size <= 0 or start >= size or start > end:
+            return None, None
+        return start, min(end, size - 1)
 
     # ── 静态文件 ────────────────────────────────────────────
 
@@ -172,18 +253,22 @@ class WebApp:
                           "application/json; charset=utf-8")
 
     @staticmethod
-    def _send(start_response, status: str, body, content_type: str = "text/plain; charset=utf-8",
-              headers: tuple = ()) -> list:
-        data = body if isinstance(body, bytes) else str(body).encode("utf-8")
-        start_response(status, [
+    def _response_headers(content_type: str, length: int, cache: str, headers: tuple = ()) -> list:
+        return [
             ("Content-Type", content_type),
-            ("Content-Length", str(len(data))),
-            ("Cache-Control", "no-store"),
+            ("Content-Length", str(length)),
+            ("Cache-Control", cache),
             ("X-Content-Type-Options", "nosniff"),
             ("Referrer-Policy", "no-referrer"),
             ("Content-Security-Policy", _CSP),
             *headers,
-        ])
+        ]
+
+    @staticmethod
+    def _send(start_response, status: str, body, content_type: str = "text/plain; charset=utf-8",
+              headers: tuple = (), cache: str = "no-store") -> list:
+        data = body if isinstance(body, bytes) else str(body).encode("utf-8")
+        start_response(status, WebApp._response_headers(content_type, len(data), cache, headers))
         return [data]
 
 

@@ -56,6 +56,7 @@
   <symbol id="i-sliders" viewBox="0 0 16 16"><path d="M2.4 5.4h11.2M2.4 10.6h11.2"/><circle cx="5.8" cy="5.4" r="1.9" fill="currentColor" stroke="none"/><circle cx="10.2" cy="10.6" r="1.9" fill="currentColor" stroke="none"/></symbol>
   <symbol id="i-more" viewBox="0 0 16 16"><circle cx="3.4" cy="8" r="1.25" fill="currentColor" stroke="none"/><circle cx="8" cy="8" r="1.25" fill="currentColor" stroke="none"/><circle cx="12.6" cy="8" r="1.25" fill="currentColor" stroke="none"/></symbol>
   <symbol id="i-play" viewBox="0 0 16 16"><path d="m5 3.4 7 4.6-7 4.6z"/></symbol>
+  <symbol id="i-pause" viewBox="0 0 16 16"><path d="M6.1 3.8v8.4M9.9 3.8v8.4"/></symbol>
   <symbol id="i-stop" viewBox="0 0 16 16"><rect x="4" y="4" width="8" height="8" rx="1.2"/></symbol>
   <symbol id="i-history" viewBox="0 0 16 16"><path d="M2.8 8a5.2 5.2 0 1 1 1.5 3.7M2.8 8V4.8M2.8 8h3.2M8 5.4V8l2 1.6"/></symbol>
   <symbol id="i-bell" viewBox="0 0 16 16"><path d="M8 2.4a4 4 0 0 0-4 4v2.6l-1.2 2h10.4l-1.2-2V6.4a4 4 0 0 0-4-4zM6.6 12.6a1.5 1.5 0 0 0 2.8 0"/></symbol>
@@ -427,6 +428,7 @@
         <button type="button" class="tab" role="tab" id="section-tab-tests" data-section="tests" aria-controls="test-page">测试<span class="tab__count" id="test-count">0</span></button>
         <button type="button" class="tab" role="tab" id="section-tab-files" data-section="files" aria-controls="files-page">资料<span class="tab__count" id="files-count">0</span></button>
         <button type="button" class="tab" role="tab" id="section-tab-canvas" data-section="canvas" aria-controls="canvas-page">画布</button>
+        <button type="button" class="tab" role="tab" id="section-tab-coding" data-section="coding" aria-controls="coding-page">编码任务<span class="tab__count" id="coding-count">0</span></button>
         <button type="button" class="tab" role="tab" id="section-tab-automation" data-section="automation" aria-controls="automation-page">自动化<span class="tab__count" id="automation-count">0</span></button>
         <button type="button" class="tab" role="tab" id="section-tab-config" data-section="config" aria-controls="config-page">配置</button>
       </div>
@@ -515,6 +517,9 @@
         </section>
 
         <aside class="detail" id="detail-pane" aria-label="工单详情">
+          <div class="detail-resizer" id="detail-resizer" role="separator" aria-orientation="vertical"
+               aria-label="调整详情面板宽度" aria-valuemin="360" aria-valuemax="720" aria-valuenow="480"
+               tabindex="0" title="拖拽调整详情宽度（360–720px），双击恢复默认"></div>
           <div class="detail__placeholder" id="detail-placeholder">
             <svg class="icon icon--large" aria-hidden="true"><use href="#i-select"></use></svg>
             <p>在左侧选择一条工单，<br>查看描述和详情</p>
@@ -1038,6 +1043,81 @@
         </div>
       </section>
 
+      <!-- 编码任务：项目内跑过的 AI vibe coding 执行任务（列表 + AtomCode 进度 / 日志详情） -->
+      <section class="coding-page" id="coding-page" hidden aria-label="编码任务">
+        <div class="toolbar" id="coding-toolbar">
+          <div class="segmented" id="coding-filter" role="group" aria-label="按任务状态筛选">
+            <button type="button" data-coding-filter="all" aria-pressed="true">全部</button>
+            <button type="button" data-coding-filter="active" aria-pressed="false">进行中</button>
+            <button type="button" data-coding-filter="succeeded" aria-pressed="false">已完成</button>
+            <button type="button" data-coding-filter="failed" aria-pressed="false">失败</button>
+            <button type="button" data-coding-filter="cancelled" aria-pressed="false">已取消</button>
+          </div>
+          <div class="toolbar__select">
+            <select class="field__input field__input--sm" id="coding-tool-filter" aria-label="按开发工具筛选"></select>
+          </div>
+          <div class="toolbar__end">
+            <span class="coding-toolbar__hint" id="coding-toolbar-hint"></span>
+            <button type="button" class="button button--ghost" id="coding-refresh">刷新</button>
+          </div>
+        </div>
+
+        <div class="content coding-content" id="coding-content">
+          <section class="list coding-list" id="coding-list-pane" aria-label="编码任务列表">
+            <div class="inline-error" id="coding-error" role="alert" hidden>
+              <span class="inline-error__text" id="coding-error-text"></span>
+            </div>
+            <div id="coding-rows"></div>
+            <div class="blank blank--inline" id="coding-blank" hidden>
+              <h2 class="blank__title" id="coding-blank-title">还没有编码任务</h2>
+              <p class="blank__text" id="coding-blank-text">在工单详情里发起一次「自动 vibe coding」，执行记录与进度会出现在这里。</p>
+            </div>
+          </section>
+
+          <section class="coding-detail" id="coding-detail" aria-label="任务执行详情">
+            <div class="blank blank--inline" id="coding-detail-empty" hidden>
+              <h2 class="blank__title">选择一条执行任务</h2>
+              <p class="blank__text">左侧选中任务后，这里显示 AtomCode 会话进度与终端输出。</p>
+            </div>
+            <div id="coding-detail-body" hidden>
+              <div class="coding-detail__title-row">
+                <h2 class="coding-detail__title" id="coding-detail-title"></h2>
+                <span class="pill" id="coding-detail-status"></span>
+              </div>
+              <div class="coding-detail__actions">
+                <button type="button" class="button button--tiny button--primary" id="coding-open-terminal">打开终端</button>
+                <button type="button" class="button button--tiny button--ghost" id="coding-open-item">打开工单</button>
+                <button type="button" class="button button--tiny button--danger-text" id="coding-cancel" hidden>取消任务</button>
+                <button type="button" class="button button--tiny button--danger-text" id="coding-delete" hidden>删除记录</button>
+              </div>
+              <p class="coding-detail__meta" id="coding-detail-meta"></p>
+              <p class="coding-detail__path" id="coding-detail-path"></p>
+              <p class="coding-detail__error" id="coding-detail-error" hidden></p>
+
+              <section class="coding-agent" id="coding-agent" aria-label="AtomCode 会话进度" hidden>
+                <div class="coding-agent__head">
+                  <h3 class="coding-agent__title" id="coding-agent-title">会话进度</h3>
+                  <span class="pill" id="coding-agent-phase"></span>
+                </div>
+                <div class="coding-agent__ask" id="coding-agent-ask" hidden></div>
+                <div class="coding-todos" id="coding-agent-todos"></div>
+                <p class="coding-agent__line" id="coding-agent-tool"></p>
+                <p class="coding-agent__line" id="coding-agent-usage"></p>
+                <pre class="coding-agent__reply" id="coding-agent-reply" hidden></pre>
+              </section>
+
+              <section class="coding-log" aria-label="终端输出">
+                <div class="coding-log__bar">
+                  <span id="coding-log-hint">终端输出</span>
+                  <span class="coding-log__session" id="coding-session-id"></span>
+                </div>
+                <pre class="coding-log__pre" id="coding-log-pre"></pre>
+              </section>
+            </div>
+          </section>
+        </div>
+      </section>
+
       <section class="config-page" id="config-page" hidden aria-label="项目配置">
         <div class="config-page__body">
           <section class="config-card" aria-labelledby="config-basic-title">
@@ -1222,6 +1302,18 @@
       <button type="button" class="button button--ghost" data-close>取消</button>
       <button type="button" class="button button--primary" id="canvas-root-export" disabled>导出</button>
     </footer>
+  </div>
+</dialog>
+
+<dialog class="dialog dialog--video" id="canvas-video-dialog" aria-labelledby="canvas-video-title">
+  <div class="video-dialog">
+    <header class="dialog__head video-dialog__head">
+      <h2 class="dialog__title video-dialog__title" id="canvas-video-title">视频预览</h2>
+      <button type="button" class="icon-button" data-close aria-label="关闭视频"><svg class="icon" aria-hidden="true"><use href="#i-close"></use></svg></button>
+    </header>
+    <div class="video-dialog__stage">
+      <video class="video-dialog__player" id="canvas-video-player" controls playsinline preload="metadata"></video>
+    </div>
   </div>
 </dialog>
 
@@ -1995,8 +2087,8 @@
     </header>
     <p class="dialog__hint">选一个本机已安装的 AI 开发工具，确认后在后台启动开发；可打开执行弹窗交互，最小化后到后台任务列表随时查看。同一个工单同时只允许一个执行中的任务。</p>
     <div class="vibe-layout">
-      <div class="vibe-main">
-        <div class="field">
+      <div class="vibe-side">
+        <div class="field vibe-tools-block">
           <div class="vibe-tools-head">
             <span class="field__label">选择工具</span>
             <button type="button" class="button button--tiny button--ghost" id="vibe-refresh-tools" title="重新检测本机的 AI 开发工具">
@@ -2004,15 +2096,24 @@
             </button>
           </div>
           <ul class="pick-list vibe-tools" id="vibe-tools"></ul>
+          <button type="button" class="button button--ghost button--tiny vibe-tools-toggle" id="vibe-tools-toggle" aria-controls="vibe-tools" aria-expanded="false" hidden>
+            <svg class="icon vibe-tools-toggle__icon" aria-hidden="true"><use href="#i-chevron-down"></use></svg>
+            <span class="button__label">展开全部工具</span>
+          </button>
         </div>
-        <div class="field">
-          <label class="field__label" for="vibe-template">提示词模板</label>
-          <select class="field__input" id="vibe-template"></select>
-          <p class="field__hint">默认按工单已选 / 类型带出；换一个模板只重填下面的提示词，供本次启动使用。</p>
+        <div class="field vibe-templates-block">
+          <span class="field__label" id="vibe-template-label">提示词模板</span>
+          <div class="vibe-templates" id="vibe-template" role="radiogroup" aria-labelledby="vibe-template-label"></div>
+          <p class="field__hint">默认按工单已选 / 类型带出；换模板只重填中间提示词，不影响工单默认模板。</p>
         </div>
-        <div class="field">
-          <label class="field__label" for="vibe-prompt">提示词</label>
-          <textarea class="field__input field__input--area" id="vibe-prompt" rows="8"></textarea>
+      </div>
+      <div class="vibe-center">
+        <div class="field vibe-prompt-field">
+          <div class="vibe-prompt-head">
+            <label class="field__label" for="vibe-prompt">提示词</label>
+            <span class="vibe-prompt-hint">可直接编辑；点右侧术语插到光标处</span>
+          </div>
+          <textarea class="field__input field__input--area vibe-prompt-area" id="vibe-prompt" rows="22" spellcheck="false"></textarea>
         </div>
       </div>
       <aside class="vibe-terms" id="vibe-terms" aria-label="术语选词器">

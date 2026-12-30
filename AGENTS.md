@@ -26,6 +26,16 @@
   `sessionStorage` / cookie；窗口用 pywebview 的隐私模式打开，WebView2 的数据目录只在运行期间存在。
   唯一例外是自动 vibe coding 的任务输出日志：追加文本体积大，写在数据库旁的 `logs/<库名>/coding_tasks/<task_id>.log`，
   库里只存 `log_path`、`log_size`、`log_dropped`（超出上限裁掉的字节数）与字节游标；日志不进业务项目目录
+- **原生会话追踪**（只追踪本应用 `CodingTaskManager._launch` 启动的 `atomcode` / `opencode` / `codex` 任务，外部手动会话不追踪）：
+  `coding_tasks.agent_session_id` 存各工具原生会话 ID（AtomCode/Codex UUID、OpenCode `ses_...`，与内部 PTY 的 `session_id` 分开，旧库自动补列）。
+  `_launch` 前快照该 `norm_path` 下已有会话 ID，在 `tick` / `_finalize` 里按「新会话 + 同工作目录 + 首条用户 prompt 匹配」
+  认领并落库（终态后允许补写该字段，不改状态机；120s 超时放弃，不改启动参数，统一快照 + prompt 匹配）。三个纯只读适配模块
+  `atomcode_sessions.py` / `opencode_sessions.py` / `codex_sessions.py` 经 `_AGENT_SESSION_READERS` 按 `tool_key` 分发；
+  `get_coding_task_log` 在 `task` 外多带 `agent_progress`（phase / phase_label / 等待审批问题 / todos / usage / 最近工具与回复），
+  不新增 bridge 公开方法，绝不往工具数据目录写文件。坑：OpenCode 2.6+ 用 `session_v2` / `session_message` / `session_part`
+  新表（旧的 `session` / `message` / `part` 不再更新，须 v2 优先兼容 v1；`permission` 表是规则配置不是待审批队列）；
+  Codex 读 `state_<N>.sqlite`（最大 N）的 `threads` 与 `sessions/**/rollout-*.jsonl`，`cwd` 常带 `\\?\` 前缀、
+  rollout 的 user `response_item` 混有 `<INSTRUCTIONS>` 等系统包装段，匹配时优先用 `first_user_message` 并过滤包装段。
 - 可预期的错误（输入不合法、名称重复、对象不存在、类型名下还有工单、状态名下还有工单）用返回值 `{ok: False, …}` 表达，不靠异常
 
 ---
@@ -73,6 +83,9 @@ project_harness/
   aicoder.py                自动 vibe coding：检测本机 AI 开发命令行工具、拼提示词、在项目目录代开终端启动
   coding_tasks.py           自动 vibe coding 的执行层：CodingTaskManager（PTY 会话监督、日志追加、
                             排队唤起、协作取消 / 超时、启动恢复）；不 import storage，Store 由调用方注入
+  atomcode_sessions.py      AtomCode 本地会话只读解析：按工作区与首条 prompt 匹配 session_id、汇总 .events/.todos 进度
+  opencode_sessions.py      OpenCode opencode.db 只读解析：session_v2 优先兼容 v1，认领 ses_... 会话与进度/TODO/token
+  codex_sessions.py         Codex state_*.sqlite + rollout jsonl 只读解析：认领 thread id、过滤系统包装段、汇总进度/计划
   terminal.py               内嵌终端：用 pywinpty 的 Windows ConPTY 起伪终端，后台线程读、bridge 轮询转发
   todoist.py                Todoist REST v2 客户端（标准库 urllib）：projects / create / update /
                             close / reopen，以及 task_payload 这份工单→任务的字段映射
@@ -266,6 +279,11 @@ canvases      id, project_id(外键, 级联删除), name, storage_path, filename
   换项目的每个入口（`selectProject`、新建项目、归档 / 恢复、删项目后的 `bootstrap`）都先 `resetIterationState()`
   再 `refreshIterations()`。**别只清 `state.iterations` 不重新拉**：切到没有时间盒的项目后下拉会留着上一个项目的迭代
   （出过这个 bug，`tests/gui_scenarios.js` 里「迭代不跨项目」那一条盯着它）
+- **「编码任务」分区标签页**（`state.section = 'coding'`，在「画布」与「自动化」之间）：项目内全部
+  AI vibe coding 执行记录左列表右详情，只读 `list_coding_tasks` 与 `get_coding_task_log`（带
+  `agent_progress`）渲染 AtomCode / OpenCode / Codex 阶段 / TODO / token / 最近工具与终端预览；不另起 PTY，「打开终端」
+  复用 `openCodingTaskDialog`。2s 自续轮询挂在 `renderSection`，离开分区即停、切项目由 `reloadAndRender`
+  统一 `resetCodingSectionState` 作废；终端弹窗打开时页内不拉日志以免抢串行队列。
 - **自动化**（`automation_tasks` / `automation_runs`）：任务归属单个项目、名称项目内唯一，目前只有
   「禅道工单自动同步」（`zentao_sync`，仅在 `zentao_connected=1` 时可选）。调度是**单守护线程**
   （`Scheduler`，Condition 等待最近 `next_run_at`，错过不补跑、撞车记 `skipped`），执行是
@@ -390,6 +408,9 @@ node <design 插件>/scripts/audit.mjs http://127.0.0.1:8765/ 1440,1180,900 --su
   （「跟随系统」= 清掉 `theme` 这一项）、列表密度（`comfortable` / `compact`）、显示已归档的项目。
   新增设置项时加在 `storage.SETTINGS` 白名单里、`app.js` 里给个 `set*` 函数、控件放进设置页即可；
   **只把偏离默认值的那一档写进库**（比如密度只存 `compact`，切回舒适写字空串清掉）。
+  **主题同理**：库里 `theme` 只存 `light`/`dark`（跟随系统写空串清除）；根元素 `data-theme` 则始终等于当前生效的
+  `light`/`dark`（深色 CSS 只有 `:root[data-theme="dark"]` 没有媒体查询兜底，删掉会强制浅色），三态由 `themeMode` 区分，
+  顶栏按钮与设置页三选统一由 `applyTheme` 同步，跟随系统时监听 `matchMedia` 变化。
 - 「显示已归档的项目」有两个控件（侧栏勾选框、设置页开关），统一走 `setShowArchived()`：改状态、存库、
   重载项目列表、同步两处控件都在这一处，别在事件里各写一遍。
 - 列表密度只在根元素上挂 `data-density="compact"`（`applyDensity()`），CSS 用
@@ -440,6 +461,16 @@ node <design 插件>/scripts/audit.mjs http://127.0.0.1:8765/ 1440,1180,900 --su
   `bridge._canvas_nodes_meta` 塞进 `node["color"]`；前端 `nodeElement` 只设 `--canvas-node-color`
   自定义属性（CSP 不允许内联 style 属性），CSS 用左侧 3px 色条 + 8% 同色底，失效节点退回中性灰。
   改了类型颜色重开画布即生效。
+- **画布上的图片 / 音频 / 视频资料节点自带预览**：`storage.canvas_ref_summaries` 为 file 节点多带一个 `kind`
+  （`models.file_kind` 按扩展名算，不落库），`bridge._canvas_nodes_meta` 据此给 `file_kind`，图片加 `thumb`、音频加
+  `audio`、视频加 `video`（都是 `/media/<资料 id>`）。文件由 `webapp` 的 `GET /media/<id>?t=<令牌>` 现读本机文件返回，
+  **只认库里登记过的资料 id、不接受路径**，页面因此拿不到读本机任意文件的能力。`<img>` / `<audio>` / `<video>`
+  带不了请求头，令牌走查询串（同源 + 回环 Host 校验 + `Referrer-Policy: no-referrer` 兜住）；这是唯一允许缓存的响应
+  （`Cache-Control: private, max-age=300`，其余仍 `no-store`）。**不做服务端缩放 / 转码**：整份响应走流式、Range
+  每次只读一段，不能为了预览把视频整个读进内存。图片与视频封面按容器裁切（210×104）；音频是小播放器
+  （`▶` + `00:00/03:21`，`canvasAudio` 记着进度让重画之后接着播）；视频点播放键打开 `#canvas-video-dialog`
+  （90vw × 90vh，原生 controls），关闭 / Esc 后暂停并清掉 `src`、焦点还给节点，画布不跳转。同一张画布只响一段。
+  文件读不到或浏览器不支持这个格式 / 编码时，收回成普通节点或提示无法播放。
 - **画布自动画图**（`bridge.autodraw_canvas` → `Store.autodraw_canvas` → `canvas.plan_autodraw`）：
   把项目里未删除的工单全部铺到画布上（按类型分列、一列 8 个后换列，新节点排在已有内容右侧），
   并把 `item_links`（阻塞 / 关联 / 重复，标签取 `models.LINK_RELATION_LABELS`）与 `work_items.parent_id`

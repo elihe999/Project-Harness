@@ -21,7 +21,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
-from . import aicoder, terminal
+from . import aicoder, atomcode_sessions, codex_sessions, opencode_sessions, terminal
 from .models import CodingTask
 from .storage import (
     ActiveCodingTaskError,
@@ -40,6 +40,15 @@ POLL_INTERVAL = 0.15
 TASK_TIMEOUT = 3600.0
 # 取消时先发 Ctrl-C，等这么久还没退就强杀（秒）
 CANCEL_GRACE = 3.0
+# 启动后认领原生会话（AtomCode / OpenCode / Codex）的最长等待时间（秒）
+AGENT_SESSION_BIND_TIMEOUT = 120.0
+
+# 支持原生会话认领 / 进度追踪的工具 -> 纯只读会话适配模块
+_AGENT_SESSION_READERS = {
+    "atomcode": atomcode_sessions,
+    "opencode": opencode_sessions,
+    "codex": codex_sessions,
+}
 
 _INTERRUPT = "\x03"
 
@@ -76,6 +85,9 @@ class CodingTaskManager:
         task_timeout: float = TASK_TIMEOUT,
         cancel_grace: float = CANCEL_GRACE,
         now_fn: Optional[Callable[[], float]] = None,
+        agent_sessions_dir: Optional[Path] = None,
+        opencode_db_path: Optional[Path] = None,
+        codex_home: Optional[Path] = None,
         autostart: bool = True,
     ) -> None:
         self._store = store
@@ -86,6 +98,11 @@ class CodingTaskManager:
         self._task_timeout = max(0.0, float(task_timeout))
         self._cancel_grace = max(0.0, float(cancel_grace))
         self._now = now_fn or time.time
+        self._agent_sessions_dir = agent_sessions_dir
+        self._opencode_db_path = Path(opencode_db_path).expanduser() if opencode_db_path else None
+        self._codex_home = Path(codex_home).expanduser() if codex_home else None
+        # task_id -> 原生会话认领上下文（只登记由本管理器启动且尚未绑定的受支持工具任务）
+        self._unbound_agent: Dict[str, Dict[str, Any]] = {}
         self._lock = threading.RLock()
         self._sessions: Dict[str, Any] = {}
         self._cancel_at: Dict[str, float] = {}
@@ -134,6 +151,7 @@ class CodingTaskManager:
         with self._lock:
             sessions = list(self._sessions.values())
             self._sessions.clear()
+            self._unbound_agent.clear()
             self._cancel_at.clear()
             self._timed_out.clear()
         for session in sessions:
@@ -243,6 +261,7 @@ class CodingTaskManager:
             self._fail_task(task.id, "failed", error)
             return _fail(error, (resolved or {}).get("kind") or "validation", task_id=task.id)
         cwd = task.norm_path or _clean(task.norm_path)
+        before_agent_ids = self._snapshot_agent_sessions(task)
         try:
             session = self._spawn(list(resolved["argv"]), Path(cwd))
         except Exception as exc:
@@ -254,6 +273,14 @@ class CodingTaskManager:
         session_id = uuid.uuid4().hex
         with self._lock:
             self._sessions[task.id] = session
+            if before_agent_ids is not None:
+                self._unbound_agent[task.id] = {
+                    "tool_key": task.tool_key,
+                    "before_ids": before_agent_ids,
+                    "norm_path": task.norm_path,
+                    "prompt": task.prompt,
+                    "since_mono": time.monotonic(),
+                }
         try:
             pid = int(getattr(session, "pid", 0) or 0)
         except Exception:
@@ -263,6 +290,86 @@ class CodingTaskManager:
         except StoreError:
             pass
         return {"ok": True}
+
+    # ── 原生会话认领（AtomCode / OpenCode / Codex，仅追踪本管理器启动的任务） ──
+
+    def _session_store_arg(self, tool_key: str):
+        """各工具的只读存储位置参数（None 时由模块按环境变量/家目录解析默认位置）。"""
+        if tool_key == "atomcode":
+            return self._agent_sessions_dir
+        if tool_key == "opencode":
+            return self._opencode_db_path
+        if tool_key == "codex":
+            return self._codex_home
+        return None
+
+    def _snapshot_agent_sessions(self, task: CodingTask) -> Optional[set]:
+        if task.tool_key not in _AGENT_SESSION_READERS or getattr(task, "agent_session_id", ""):
+            return None
+        reader = _AGENT_SESSION_READERS[task.tool_key]
+        try:
+            return reader.session_ids_for_workspace(
+                task.norm_path, self._session_store_arg(task.tool_key)
+            )
+        except OSError:
+            return set()
+
+    def _bind_agent_sessions(self, only_task_id: Optional[str] = None) -> None:
+        """按启动前快照 + 首条 prompt 匹配认领新出现的原生会话，写入 agent_session_id。"""
+        with self._lock:
+            pending = [
+                (task_id, dict(info)) for task_id, info in self._unbound_agent.items()
+                if only_task_id is None or task_id == only_task_id
+            ]
+        for task_id, info in pending:
+            if time.monotonic() - float(info.get("since_mono") or 0) > AGENT_SESSION_BIND_TIMEOUT:
+                with self._lock:
+                    self._unbound_agent.pop(task_id, None)
+                continue
+            try:
+                task = self._store.get_coding_task(task_id)
+            except NotFoundError:
+                with self._lock:
+                    self._unbound_agent.pop(task_id, None)
+                continue
+            if getattr(task, "agent_session_id", ""):
+                with self._lock:
+                    self._unbound_agent.pop(task_id, None)
+                continue
+            tool_key = info.get("tool_key") or getattr(task, "tool_key", "")
+            reader = _AGENT_SESSION_READERS.get(tool_key)
+            if reader is None:
+                with self._lock:
+                    self._unbound_agent.pop(task_id, None)
+                continue
+            try:
+                session_id = reader.find_matching_session(
+                    info["before_ids"], info["norm_path"], info["prompt"],
+                    self._session_store_arg(tool_key),
+                )
+            except OSError:
+                continue
+            if not session_id:
+                continue
+            try:
+                self._store.update_coding_task(task_id, agent_session_id=session_id)
+            except StoreError:
+                continue  # 写库失败下一轮 tick 再试，不丢认领上下文
+            with self._lock:
+                self._unbound_agent.pop(task_id, None)
+
+    def agent_progress(self, task_id: str) -> Optional[Dict[str, Any]]:
+        """已绑定原生会话（AtomCode / OpenCode / Codex）的任务返回实时进度摘要；未绑定/不支持返回 None。"""
+        task = self.get_task(task_id)
+        session_id = getattr(task, "agent_session_id", "") if task is not None else ""
+        tool_key = getattr(task, "tool_key", "") if task is not None else ""
+        reader = _AGENT_SESSION_READERS.get(tool_key)
+        if not session_id or reader is None:
+            return None
+        try:
+            return reader.read_progress(session_id, self._session_store_arg(tool_key))
+        except OSError:
+            return None
 
     def _fail_task(self, task_id: str, status: str, error: str) -> None:
         try:
@@ -274,6 +381,7 @@ class CodingTaskManager:
 
     def tick(self) -> None:
         """跑一轮调度：收输出 → 收尾结束的会话 → 超时 → 取消强杀 → 唤起排队。"""
+        self._bind_agent_sessions()
         self._poll_sessions()
         self._enforce_timeouts()
         self._enforce_cancel_grace()
@@ -299,8 +407,11 @@ class CodingTaskManager:
             self._finalize(task_id, session)
 
     def _finalize(self, task_id: str, session) -> None:
+        # 极短任务可能一个 tick 内就跑完：收尾前最后认领一次，并把认领上下文清掉
+        self._bind_agent_sessions(only_task_id=task_id)
         with self._lock:
             self._sessions.pop(task_id, None)
+            self._unbound_agent.pop(task_id, None)
             cancelling = self._cancel_at.pop(task_id, None) is not None
             timed_out = task_id in self._timed_out
             self._timed_out.discard(task_id)
@@ -428,6 +539,7 @@ class CodingTaskManager:
             "truncated": log["truncated"],
             "log_size": log["log_size"],
             "alive": self.alive(task_id),
+            "agent_progress": self.agent_progress(task_id),
         }
 
     def set_view_mode(self, task_id: str, view_mode: str) -> Dict[str, Any]:

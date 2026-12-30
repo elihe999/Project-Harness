@@ -196,12 +196,16 @@ const state = {
   page: 'items', // items / settings：设置页整页替换工作区
   settingsTab: 'general', // general / types / tests / environment / archive / integrations：设置页里的分类
   density: 'comfortable', // comfortable / compact：工单列表的行高
+  detailWidth: 480, // 工单详情栏宽度（px）：360–720，拖拽后存进 settings.detail_width
   section: 'items', // items / tests / files / config：工作区分成工单、测试、资料、配置四块
   recycleItems: [], // 当前项目回收站里的工单（软删除）
   vibeItemId: null, // 「自动 vibe coding」对话框当前针对的工单
   vibeTools: [], // 检测到的 AI 开发工具（含是否安装）
   vibeToolsLoading: false, // 工具检测请求进行中
   vibeToolsSeq: 0, // 工具检测请求序号，丢弃过期响应
+  vibeToolsExpanded: false, // false 为收起态：只展示已选工具；true 展开全部工具
+  vibeTemplateSeq: 0, // 模板切换渲染序号，丢弃过期 preview_item_prompt 响应
+  vibeTemplateId: '', // vibe 对话框当前选中的模板卡片 id
   vibeActiveTask: null, // 该工单已有活跃执行任务时的任务对象（按钮改为「查看执行中任务」）
   vibeTermsIndex: null, // 选词器词库索引（assets/vibe-terms.json，只缓存在内存里）
   vibeTermsLoading: null, // 词库加载中的 Promise，避免重复 fetch
@@ -285,6 +289,23 @@ const state = {
     selected: null, note: '', tone: '',
   },
   // 自动化：任务列表 / 当前任务的历史 / 运行中进度；轮询定时器与播报集合是页面内存态
+  // 编码任务分区：只追踪与展示本项目的执行任务，列表与轮询都按项目隔离
+  coding: {
+    tasks: [],
+    selectedId: '',
+    visibleIds: [],
+    filter: 'all', // all / active / succeeded / failed / cancelled
+    tool: '', // '' 表示全部工具
+    limit: 200,
+    error: '',
+    loadedProjectId: '',
+    progress: null, // 选中任务的 agent_progress
+    logCursor: 0,
+    logText: '',
+    logTruncated: false,
+    renderedSignature: '',
+    renderedTodoSignature: '',
+  },
   automation: {
     tasks: [],
     runs: [], // 历史对话框当前任务的执行记录
@@ -481,6 +502,7 @@ const el = {
   blankText: $('blank-text'),
   blankAction: $('blank-action'),
   detailPane: $('detail-pane'),
+  detailResizer: $('detail-resizer'),
   detailPlaceholder: $('detail-placeholder'),
   detailBody: $('detail-body'),
   detailRef: $('detail-ref'),
@@ -626,6 +648,9 @@ const el = {
   canvasRootEmpty: $('canvas-root-empty'),
   canvasRootContext: $('canvas-root-context'),
   canvasRootExport: $('canvas-root-export'),
+  canvasVideoDialog: $('canvas-video-dialog'),
+  canvasVideoTitle: $('canvas-video-title'),
+  canvasVideoPlayer: $('canvas-video-player'),
   canvasFolderDialog: $('canvas-folder-dialog'),
   canvasFolderList: $('canvas-folder-list'),
   canvasFolderConfirm: $('canvas-folder-confirm'),
@@ -728,6 +753,40 @@ const el = {
   filesPage: $('files-page'),
   automationCount: $('automation-count'),
   automationPage: $('automation-page'),
+  codingCount: $('coding-count'),
+  codingPage: $('coding-page'),
+  codingFilter: $('coding-filter'),
+  codingToolFilter: $('coding-tool-filter'),
+  codingToolbarHint: $('coding-toolbar-hint'),
+  codingRefresh: $('coding-refresh'),
+  codingError: $('coding-error'),
+  codingErrorText: $('coding-error-text'),
+  codingRows: $('coding-rows'),
+  codingBlank: $('coding-blank'),
+  codingBlankTitle: $('coding-blank-title'),
+  codingBlankText: $('coding-blank-text'),
+  codingDetailEmpty: $('coding-detail-empty'),
+  codingDetailBody: $('coding-detail-body'),
+  codingDetailTitle: $('coding-detail-title'),
+  codingDetailStatus: $('coding-detail-status'),
+  codingOpenTerminal: $('coding-open-terminal'),
+  codingOpenItem: $('coding-open-item'),
+  codingCancel: $('coding-cancel'),
+  codingDelete: $('coding-delete'),
+  codingDetailMeta: $('coding-detail-meta'),
+  codingDetailPath: $('coding-detail-path'),
+  codingDetailError: $('coding-detail-error'),
+  codingAgent: $('coding-agent'),
+  codingAgentTitle: $('coding-agent-title'),
+  codingAgentPhase: $('coding-agent-phase'),
+  codingAgentAsk: $('coding-agent-ask'),
+  codingAgentTodos: $('coding-agent-todos'),
+  codingAgentTool: $('coding-agent-tool'),
+  codingAgentUsage: $('coding-agent-usage'),
+  codingAgentReply: $('coding-agent-reply'),
+  codingLogHint: $('coding-log-hint'),
+  codingSessionId: $('coding-session-id'),
+  codingLogPre: $('coding-log-pre'),
   automationRows: $('automation-rows'),
   automationError: $('automation-error'),
   automationErrorText: $('automation-error-text'),
@@ -852,6 +911,7 @@ const el = {
   vibeDialog: $('vibe-dialog'),
   vibeForm: $('vibe-form'),
   vibeTools: $('vibe-tools'),
+  vibeToolsToggle: $('vibe-tools-toggle'),
   vibeRefreshTools: $('vibe-refresh-tools'),
   vibeTemplate: $('vibe-template'),
 
@@ -1287,19 +1347,19 @@ function currentTheme() {
   return document.documentElement.dataset.theme || systemTheme();
 }
 
-/* 主题三态（跟随系统 / 浅 / 深）的权威记录：dataset.theme 会被 theme.js
-   在绘制前按系统偏好写上值，分不清「用户显式选的」和「跟随系统」，
-   所以循环位置以这个变量为准，由 applyTheme 统一维护。 */
+/* 主题三态（跟随系统 / 浅 / 深）的权威记录是 themeMode。
+   data-theme 只存「当前实际生效的配色」（light/dark）：app.css 的深色令牌
+   只挂在 :root[data-theme="dark"] 下、没有 prefers-color-scheme 媒体查询兜底，
+   所以「跟随系统」时也必须把 data-theme 钉成系统当前深浅色，否则会出现
+   按钮写着当前深色、页面却是浅色的脱节。显式选择还是跟随系统由 themeMode 区分，
+   数据库里跟随系统则不存 theme 这一项（空串清除）。 */
 let themeMode = 'system';
 
 function applyTheme(theme) {
   themeMode = theme === 'light' || theme === 'dark' ? theme : 'system';
-  if (theme) {
-    document.documentElement.dataset.theme = theme;
-  } else {
-    delete document.documentElement.dataset.theme;
-  }
-  const dark = currentTheme() === 'dark';
+  const effective = themeMode === 'system' ? systemTheme() : themeMode;
+  document.documentElement.dataset.theme = effective;
+  const dark = effective === 'dark';
   el.themeIcon.setAttribute('href', dark ? '#i-sun' : '#i-moon');
   // 三态循环：跟随系统 → 浅 → 深；aria-label 说明当前模式和下一步动作
   const label = themeMode === 'system'
@@ -1308,6 +1368,8 @@ function applyTheme(theme) {
       ? '主题：浅色，点击切换到深色'
       : '主题：深色，点击切换到跟随系统';
   el.themeToggle.setAttribute('aria-label', label);
+  // 顶栏按钮与设置页「主题三选」共用这个同步入口，谁改都让另一边立刻跟上
+  if (el.themeChoice) markChoice(el.themeChoice, themeMode);
 }
 
 /** 当前生效的应用名称：没设置时用默认的 project-harness。 */
@@ -1584,6 +1646,121 @@ function applyDensity(density) {
     document.documentElement.dataset.density = 'compact';
   } else {
     delete document.documentElement.dataset.density;
+  }
+}
+
+// ── 工单详情宽度拖拽 ──────────────────────────────────────
+
+const DETAIL_WIDTH_DEFAULT = 480;
+const DETAIL_WIDTH_MIN = 360;
+const DETAIL_WIDTH_MAX = 720;
+const DETAIL_LIST_MIN_WIDTH = 400; // 左右并排时给左侧列表 / 看板至少留出 400px
+const DETAIL_RESIZE_STEP = 16; // 键盘方向键每次调整的像素数
+
+/** 固定 360–720 上限之外，再按当前内容区宽度收窄，保证左侧列表不被挤没。 */
+function detailWidthBounds() {
+  const rect = el.itemsContent.getBoundingClientRect();
+  const maxByContainer = rect.width > 0
+    ? Math.floor(rect.width) - DETAIL_LIST_MIN_WIDTH
+    : DETAIL_WIDTH_MAX;
+  return {
+    min: DETAIL_WIDTH_MIN,
+    max: Math.max(DETAIL_WIDTH_MIN, Math.min(DETAIL_WIDTH_MAX, maxByContainer)),
+  };
+}
+
+function clampDetailWidth(value) {
+  const parsed = Number.parseInt(value, 10);
+  const width = Number.isFinite(parsed) ? parsed : DETAIL_WIDTH_DEFAULT;
+  const { min, max } = detailWidthBounds();
+  return Math.min(max, Math.max(min, width));
+}
+
+/** 只改 CSSOM 自定义属性（CSP 允许），同步 aria 值并返回实际生效宽度。 */
+function applyDetailWidth(value) {
+  const width = clampDetailWidth(value);
+  const { min, max } = detailWidthBounds();
+  state.detailWidth = width;
+  el.itemsContent.style.setProperty('--item-detail-width', `${width}px`);
+  if (el.detailResizer) {
+    el.detailResizer.setAttribute('aria-valuemin', String(min));
+    el.detailResizer.setAttribute('aria-valuemax', String(max));
+    el.detailResizer.setAttribute('aria-valuenow', String(width));
+  }
+  return width;
+}
+
+/** 持久化：等于默认宽度时写空串清掉设置项（库里只存偏离默认值的项）。 */
+function saveDetailWidth(width) {
+  return saveSetting('detail_width', width === DETAIL_WIDTH_DEFAULT ? '' : String(width));
+}
+
+function resetDetailWidth() {
+  const width = applyDetailWidth(DETAIL_WIDTH_DEFAULT);
+  return saveDetailWidth(width);
+}
+
+function beginDetailResize(event) {
+  if (event.button !== 0 || !el.detailResizer) return;
+  // 窄窗口上下布局时手柄 display:none，这里再兜一层不启动横向拖拽
+  if (window.getComputedStyle(el.detailResizer).display === 'none') return;
+  event.preventDefault();
+  const startX = event.clientX;
+  const startWidth = el.detailPane.getBoundingClientRect().width || state.detailWidth;
+  let currentWidth = state.detailWidth;
+  let moved = false;
+  const move = (moveEvent) => {
+    moved = true;
+    // 详情在右侧：分隔条往左拖（clientX 变小）详情变宽
+    currentWidth = applyDetailWidth(startWidth + (startX - moveEvent.clientX));
+  };
+  const up = () => {
+    window.removeEventListener('pointermove', move);
+    window.removeEventListener('pointerup', up);
+    window.removeEventListener('pointercancel', up);
+    el.detailResizer.classList.remove('is-dragging');
+    document.body.classList.remove('detail-resizing');
+    // 拖拽过程中只改界面，松手才写一次库，避免占满 bridge 串行队列
+    if (moved) saveDetailWidth(currentWidth);
+  };
+  el.detailResizer.classList.add('is-dragging');
+  document.body.classList.add('detail-resizing');
+  window.addEventListener('pointermove', move);
+  window.addEventListener('pointerup', up);
+  window.addEventListener('pointercancel', up);
+}
+
+function bindDetailResizer() {
+  if (!el.detailResizer) return;
+  applyDetailWidth(state.settings.detail_width || DETAIL_WIDTH_DEFAULT);
+  el.detailResizer.addEventListener('pointerdown', beginDetailResize);
+  el.detailResizer.addEventListener('dblclick', (event) => {
+    event.preventDefault();
+    resetDetailWidth();
+  });
+  el.detailResizer.addEventListener('keydown', (event) => {
+    // 手柄在详情左缘：往左（ArrowLeft / Home）详情变宽，往右变窄
+    const { min, max } = detailWidthBounds();
+    let next = null;
+    if (event.key === 'ArrowLeft') next = state.detailWidth + DETAIL_RESIZE_STEP;
+    else if (event.key === 'ArrowRight') next = state.detailWidth - DETAIL_RESIZE_STEP;
+    else if (event.key === 'Home') next = min;
+    else if (event.key === 'End') next = max;
+    else if (event.key === 'Enter') {
+      event.preventDefault();
+      resetDetailWidth();
+      return;
+    }
+    if (next === null) return;
+    event.preventDefault();
+    saveDetailWidth(applyDetailWidth(next));
+  });
+  // 窗口缩放后把已设宽度重新按当前容器上限收敛（视觉收敛，不改用户存的偏好值）
+  if (typeof ResizeObserver === 'function') {
+    const observer = new ResizeObserver(() => {
+      applyDetailWidth(state.detailWidth);
+    });
+    observer.observe(el.itemsContent);
   }
 }
 
@@ -3772,6 +3949,10 @@ async function openVibeDialog(itemId) {
   state.vibeItemId = item.id;
   el.vibeContext.textContent = `${item.ref} ${item.title}`;
   el.vibePrompt.value = '';
+  state.vibeToolsExpanded = false;
+  state.vibeTemplateId = '';
+  state.vibeTemplateSeq = (state.vibeTemplateSeq || 0) + 1;
+  el.vibeToolsToggle.hidden = true;
   el.vibeTermsSearch.value = '';
   el.vibeTermsCategory.value = 'all';
   showVibeError('');
@@ -3811,11 +3992,15 @@ function renderVibeActiveTask(task) {
   const active = state.vibeActiveTask;
   el.vibeActive.hidden = !active;
   el.vibeStart.textContent = active ? '查看执行中任务' : '开始开发';
-  for (const container of [el.vibeTools, el.vibeTemplate, el.vibePrompt]) {
+  for (const container of [el.vibeTools, el.vibeTemplate]) {
     container.querySelectorAll('input, select, textarea').forEach((field) => {
       field.disabled = Boolean(active);
     });
   }
+  el.vibePrompt.disabled = Boolean(active);
+  el.vibeTemplate.querySelectorAll('.vibe-template-card').forEach((card) => {
+    card.classList.toggle('is-disabled', Boolean(active));
+  });
   syncVibeTermsDisabled();
   if (active) {
     const where = active.status === 'queued' && active.queue_position
@@ -3828,23 +4013,70 @@ function renderVibeActiveTask(task) {
   }
 }
 
-/** vibe 对话框的模板下拉：列出项目提示词池；选中工单已选的，否则按类型默认。 */
+/** vibe 对话框的模板卡片列表：列出项目提示词池；选中工单已选的，否则按类型默认。 */
 function buildVibeTemplateOptions(item) {
-  const selectedId = item.prompt_template_id || defaultPromptTemplateId(item.type);
-  const options = (state.promptTemplates || []).map((template) =>
-    new Option(template.builtin ? `${template.name}（内置）` : template.name, template.id, false,
-      template.id === selectedId));
-  if (!options.length) options.push(new Option('（没有可用提示词）', '', false, true));
-  el.vibeTemplate.replaceChildren(...options);
+  const templates = state.promptTemplates || [];
+  if (!templates.length) {
+    state.vibeTemplateId = '';
+    el.vibeTemplate.dataset.value = '';
+    const empty = document.createElement('p');
+    empty.className = 'vibe-templates__empty';
+    empty.textContent = '（没有可用提示词）';
+    el.vibeTemplate.replaceChildren(empty);
+    return;
+  }
+  const preferred = item.prompt_template_id || defaultPromptTemplateId(item.type);
+  const activeId = templates.some((t) => t.id === preferred) ? preferred : templates[0].id;
+  state.vibeTemplateId = activeId;
+  el.vibeTemplate.dataset.value = activeId;
+  el.vibeTemplate.replaceChildren(...templates.map((template) => {
+    const label = document.createElement('label');
+    label.className = 'vibe-template-card' + (template.id === activeId ? ' is-selected' : '');
+    label.dataset.templateId = template.id;
+    const radio = document.createElement('input');
+    radio.type = 'radio';
+    radio.name = 'vibe-template';
+    radio.value = template.id;
+    radio.checked = template.id === activeId;
+    const body = document.createElement('span');
+    body.className = 'vibe-template-card__body';
+    const name = document.createElement('span');
+    name.className = 'vibe-template-card__name';
+    name.textContent = template.name;
+    const meta = document.createElement('span');
+    meta.className = 'vibe-template-card__meta';
+    meta.textContent = template.builtin ? '内置模板' : '自定义模板';
+    body.append(name, meta);
+    label.append(radio, body);
+    return label;
+  }));
 }
 
-/** 切换模板：用该模板正文重新渲染提示词填进文本框（不回写模板、不回写工单）。 */
+function selectedVibeTemplateId() {
+  const radio = el.vibeTemplate.querySelector('input[name="vibe-template"]:checked');
+  return radio ? radio.value : '';
+}
+
+function syncVibeTemplateSelectionState() {
+  const activeId = selectedVibeTemplateId();
+  state.vibeTemplateId = activeId;
+  el.vibeTemplate.dataset.value = activeId;
+  el.vibeTemplate.querySelectorAll('.vibe-template-card').forEach((card) => {
+    card.classList.toggle('is-selected', card.dataset.templateId === activeId);
+  });
+}
+
+/** 切换模板卡片：用该模板正文重新渲染提示词填进中间编辑框（不回写模板、不回写工单）。 */
 async function onVibeTemplateChange() {
   const itemId = state.vibeItemId;
   if (!itemId) return;
-  const template = (state.promptTemplates || []).find((t) => t.id === el.vibeTemplate.value);
+  const templateId = selectedVibeTemplateId();
+  syncVibeTemplateSelectionState();
+  const template = (state.promptTemplates || []).find((t) => t.id === templateId);
   if (!template) return;
+  const seq = (state.vibeTemplateSeq = (state.vibeTemplateSeq || 0) + 1);
   const result = await call('preview_item_prompt', itemId, template.content);
+  if (seq !== state.vibeTemplateSeq || itemId !== state.vibeItemId) return;
   if (result.ok) el.vibePrompt.value = result.content;
   else showVibeError(result.error || '提示词渲染失败');
 }
@@ -4055,11 +4287,13 @@ function renderVibeTools(tools, preferredKey = '') {
     empty.className = 'pick-empty';
     empty.textContent = '没有检测到可用的 AI 开发工具，先安装一个（如 opencode）再试。';
     el.vibeTools.replaceChildren(empty);
+    syncVibeToolSelectionState();
     return;
   }
   el.vibeTools.replaceChildren(
     ...list.map((tool) => {
       const li = document.createElement('li');
+      li.className = 'vibe-tool-item';
       const label = document.createElement('label');
       label.className = 'vibe-tool';
       const radio = document.createElement('input');
@@ -4072,7 +4306,7 @@ function renderVibeTools(tools, preferredKey = '') {
       name.textContent = tool.name;
       const meta = document.createElement('span');
       meta.className = 'pick-meta';
-      meta.textContent = tool.installed ? tool.version || tool.path || '已安装' : '未安装';
+      meta.textContent = tool.version || tool.path || '已安装';
       label.append(radio, name, meta);
       li.append(label);
       return li;
@@ -4086,6 +4320,33 @@ function renderVibeTools(tools, preferredKey = '') {
     const radio = el.vibeTools.querySelector(`input[value="${selected.key}"]`);
     if (radio) radio.checked = true;
   }
+  syncVibeToolSelectionState();
+}
+
+/** 同步工具行选中态与收起/展开（收起态隐藏未选项），以及底部箭头按钮的文案和方向。 */
+function syncVibeToolSelectionState() {
+  const items = Array.from(el.vibeTools.querySelectorAll('li.vibe-tool-item'));
+  const hasSelected = items.some((li) => {
+    const radio = li.querySelector('input[type="radio"]');
+    return Boolean(radio && radio.checked);
+  });
+  for (const li of items) {
+    const radio = li.querySelector('input[type="radio"]');
+    const checked = Boolean(radio && radio.checked);
+    li.classList.toggle('is-selected', checked);
+    li.classList.toggle('is-hidden', !state.vibeToolsExpanded && hasSelected && !checked);
+  }
+  const toggle = el.vibeToolsToggle;
+  toggle.hidden = items.length < 2;
+  toggle.classList.toggle('is-expanded', Boolean(state.vibeToolsExpanded));
+  toggle.setAttribute('aria-expanded', state.vibeToolsExpanded ? 'true' : 'false');
+  const label = toggle.querySelector('.button__label');
+  if (label) label.textContent = state.vibeToolsExpanded ? '收起其他工具' : '展开全部工具';
+}
+
+function toggleVibeToolsExpanded() {
+  state.vibeToolsExpanded = !state.vibeToolsExpanded;
+  syncVibeToolSelectionState();
 }
 
 /** 用户点「刷新」时强制后端重新扫描本机 AI 工具，并保留当前选中的工具（如果仍然可用）。 */
@@ -4102,6 +4363,7 @@ async function refreshVibeTools() {
   loading.className = 'pick-empty';
   loading.textContent = '正在重新检测本机的 AI 开发工具…';
   el.vibeTools.replaceChildren(loading);
+  el.vibeToolsToggle.hidden = true;
   let result;
   try {
     result = await call('list_coding_tools', true);
@@ -4544,6 +4806,9 @@ async function notifyCodingTasksChanged() {
       await refreshOverviewCodingTasks();
     } else if (currentItem()) {
       await refreshItemCodingTasks();
+    }
+    if (state.section === 'coding' && state.projectId) {
+      await refreshCodingSection(false);
     }
   } finally {
     codingRefreshing = false;
@@ -5213,6 +5478,475 @@ function renderAll() {
   renderSectionCounts();
 }
 
+// ── 编码任务分区：纯函数开始（tests/test_coding_section.mjs 抽取测试） ──
+function codingTaskBucket(task) {
+  const status = String((task && task.status) || '');
+  if (status === 'queued' || status === 'running' || (task && task.active)) return 'active';
+  if (status === 'succeeded') return 'succeeded';
+  if (status === 'failed' || status === 'timeout' || status === 'lost') return 'failed';
+  return 'cancelled';
+}
+
+function codingTaskMatchesFilter(task, filter, tool) {
+  if (tool && task.tool_key !== tool) return false;
+  if (!filter || filter === 'all') return true;
+  return codingTaskBucket(task) === filter;
+}
+
+function filterCodingTasks(tasks, filter, tool) {
+  const matched = (Array.isArray(tasks) ? tasks : []).filter(
+    (task) => codingTaskMatchesFilter(task, filter, tool),
+  );
+  // 「全部」时进行中的排前面，组内保持后端给的创建时间倒序（Array.sort 稳定）
+  return matched.sort((a, b) => {
+    const score = (t) => (codingTaskBucket(t) === 'active' ? 0 : 1);
+    return score(a) - score(b);
+  });
+}
+
+function parseCodingStamp(stamp) {
+  if (!stamp) return NaN;
+  return new Date(String(stamp).slice(0, 19).replace(' ', 'T')).getTime();
+}
+
+function formatCodingDuration(startStamp, endStamp, nowMs = Date.now()) {
+  const start = parseCodingStamp(startStamp);
+  if (Number.isNaN(start)) return '—';
+  const end = endStamp ? parseCodingStamp(endStamp) : nowMs;
+  const seconds = Math.max(0, Math.floor(((Number.isNaN(end) ? nowMs : end) - start) / 1000));
+  if (seconds < 60) return `${seconds}秒`;
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 60) return `${minutes}分${String(seconds % 60).padStart(2, '0')}秒`;
+  const hours = Math.floor(minutes / 60);
+  return `${hours}时${String(minutes % 60).padStart(2, '0')}分`;
+}
+
+function formatTokenCount(value) {
+  const n = Number(value) || 0;
+  if (n < 1000) return String(n);
+  if (n < 1000000) return `${(n / 1000).toFixed(1).replace(/\.0$/, '')}k`;
+  return `${(n / 1000000).toFixed(1).replace(/\.0$/, '')}M`;
+}
+
+function trimCodingLog(text, maxChars = 60000) {
+  const value = String(text || '');
+  return value.length > maxChars ? value.slice(value.length - maxChars) : value;
+}
+
+function codingTaskTone(task) {
+  const bucket = codingTaskBucket(task);
+  if (bucket === 'active') return task && task.status === 'running' ? 'busy' : '';
+  if (bucket === 'failed') return 'urgent';
+  return '';
+}
+// ── 编码任务分区：纯函数结束 ──
+
+let codingSectionTimer = null;
+let codingSectionSeq = 0;
+const CODING_LOG_TEXT_MAX = 60000;
+
+function codingEl(tag, className, text) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
+
+function resetSelectedCodingLog() {
+  state.coding.progress = null;
+  state.coding.logCursor = 0;
+  state.coding.logText = '';
+  state.coding.logTruncated = false;
+}
+
+/** 把 selectedId 收敛到当前筛选可见的列表里；变了时重置日志游标与进度。返回 selectedId 是否变化。 */
+function reconcileCodingSelection() {
+  const visible = filterCodingTasks(state.coding.tasks, state.coding.filter, state.coding.tool);
+  state.coding.visibleIds = visible.map((task) => task.id);
+  const before = state.coding.selectedId;
+  if (!visible.some((task) => task.id === state.coding.selectedId)) {
+    state.coding.selectedId = visible.length ? visible[0].id : '';
+  }
+  if (state.coding.selectedId !== before) resetSelectedCodingLog();
+  return state.coding.selectedId !== before;
+}
+
+function selectedCodingTask() {
+  return state.coding.tasks.find((task) => task.id === state.coding.selectedId) || null;
+}
+
+function resetCodingSectionState() {
+  stopCodingSectionPoll();
+  codingSectionSeq += 1;
+  Object.assign(state.coding, {
+    tasks: [],
+    selectedId: '',
+    visibleIds: [],
+    error: '',
+    loadedProjectId: '',
+    progress: null,
+    logCursor: 0,
+    logText: '',
+    logTruncated: false,
+    renderedSignature: '',
+    renderedTodoSignature: '',
+  });
+  if (el.codingCount) el.codingCount.textContent = '0';
+  if (el.codingToolFilter) {
+    el.codingToolFilter.replaceChildren();
+    el.codingToolFilter.dataset.signature = '';
+  }
+  if (state.section === 'coding' && state.projectId) {
+    setTimeout(() => {
+      if (state.section === 'coding') refreshCodingSection(true).catch(reportError);
+    }, 0);
+  }
+}
+
+function stopCodingSectionPoll() {
+  if (codingSectionTimer) {
+    clearTimeout(codingSectionTimer);
+    codingSectionTimer = null;
+  }
+}
+
+function scheduleCodingSectionPoll() {
+  if (codingSectionTimer || state.section !== 'coding') return;
+  codingSectionTimer = setTimeout(async () => {
+    codingSectionTimer = null;
+    if (state.section !== 'coding') return;
+    // 设置页 / 总览页开着时暂停拉日志；完整终端弹窗开着时日志由弹窗自己拉，不抢串行队列
+    if (state.page === 'items' && state.view === 'project' && state.projectId) {
+      try {
+        await refreshCodingSection(false);
+      } catch (error) {
+        /* 下一轮再试 */
+      }
+    }
+    scheduleCodingSectionPoll();
+  }, 2000);
+}
+
+async function refreshCodingSection(resetSelection = false) {
+  const projectId = state.projectId;
+  if (!projectId) return;
+  const seq = ++codingSectionSeq;
+  const result = await call('list_coding_tasks', '', projectId, false, state.coding.limit);
+  if (seq !== codingSectionSeq || projectId !== state.projectId) return;
+  state.coding.loadedProjectId = projectId;
+  if (!result.ok) {
+    state.coding.error = result.error || '加载编码任务失败';
+    renderCodingSection();
+    return;
+  }
+  state.coding.error = '';
+  state.coding.tasks = result.tasks || [];
+  el.codingCount.textContent = String(state.coding.tasks.filter((task) => task.active).length);
+  if (resetSelection) state.coding.selectedId = '';
+  reconcileCodingSelection();
+  renderCodingSection();
+  if (!el.terminalDialog.open) {
+    await refreshSelectedCodingLog(state.coding.logCursor === 0);
+  }
+}
+
+async function refreshSelectedCodingLog(forceFull = false) {
+  const taskId = state.coding.selectedId;
+  const projectId = state.projectId;
+  const seq = codingSectionSeq;
+  if (!taskId || !projectId) return;
+  const cursor = forceFull ? 0 : state.coding.logCursor;
+  const result = await call('get_coding_task_log', taskId, cursor);
+  if (
+    seq !== codingSectionSeq
+    || projectId !== state.projectId
+    || taskId !== state.coding.selectedId
+    || state.section !== 'coding'
+  ) {
+    return;
+  }
+  if (!result.ok) {
+    state.coding.logText = result.error || '任务日志读取失败';
+    renderCodingDetail();
+    return;
+  }
+  const entry = state.coding.tasks.find((task) => task.id === taskId);
+  if (entry && result.task) Object.assign(entry, result.task);
+  const base = forceFull ? '' : state.coding.logText;
+  state.coding.logText = trimCodingLog(base + (result.data || ''), CODING_LOG_TEXT_MAX);
+  state.coding.logCursor = result.cursor || 0;
+  state.coding.logTruncated = Boolean(result.truncated);
+  state.coding.progress = result.agent_progress || null;
+  renderCodingList();
+  renderCodingDetail();
+}
+
+function renderCodingSection() {
+  renderCodingToolbar();
+  renderCodingList();
+  renderCodingDetail();
+}
+
+function renderCodingToolbar() {
+  const labels = {
+    all: '全部',
+    active: '进行中',
+    succeeded: '已完成',
+    failed: '失败',
+    cancelled: '已取消',
+  };
+  Array.from(el.codingFilter.querySelectorAll('[data-coding-filter]')).forEach((button) => {
+    const key = button.dataset.codingFilter || 'all';
+    const count = state.coding.tasks.filter((task) => key === 'all' || codingTaskBucket(task) === key).length;
+    button.textContent = `${labels[key] || key} ${count}`;
+    button.setAttribute('aria-pressed', String(state.coding.filter === key));
+  });
+
+  const tools = Array.from(new Set(state.coding.tasks.map((task) => task.tool_key).filter(Boolean))).sort();
+  const signature = tools.join('|');
+  if (el.codingToolFilter.dataset.signature !== signature) {
+    el.codingToolFilter.dataset.signature = signature;
+    const options = [codingEl('option', '', '全部工具')];
+    options[0].value = '';
+    for (const tool of tools) {
+      const option = codingEl('option', '', tool);
+      option.value = tool;
+      options.push(option);
+    }
+    el.codingToolFilter.replaceChildren(...options);
+  }
+  if (state.coding.tool && !tools.includes(state.coding.tool)) state.coding.tool = '';
+  el.codingToolFilter.value = state.coding.tool;
+
+  el.codingError.hidden = !state.coding.error;
+  el.codingErrorText.textContent = state.coding.error;
+  el.codingToolbarHint.textContent = state.coding.tasks.some((task) => task.active)
+    ? '有任务正在执行，每 2 秒自动刷新'
+    : '';
+}
+
+function renderCodingList() {
+  reconcileCodingSelection();
+  const visible = filterCodingTasks(state.coding.tasks, state.coding.filter, state.coding.tool);
+  el.codingBlank.hidden = visible.length > 0;
+  el.codingRows.hidden = visible.length === 0;
+  if (!visible.length) {
+    const hasTasks = state.coding.tasks.length > 0;
+    el.codingBlankTitle.textContent = hasTasks ? '没有符合筛选条件的任务' : '还没有编码任务';
+    el.codingBlankText.textContent = hasTasks
+      ? '换个状态或工具筛选试试。'
+      : '在工单详情里发起一次「自动 vibe coding」，执行记录与进度会出现在这里。';
+  }
+
+  const signature = JSON.stringify([
+    visible.map((task) => [
+      task.id, task.status, task.queue_position, task.attempt, task.item_label,
+      task.tool_key, task.started_at, task.finished_at, task.agent_session_id, task.active,
+    ]),
+    state.coding.selectedId,
+  ]);
+  if (signature === state.coding.renderedSignature) return;
+  state.coding.renderedSignature = signature;
+
+  const cards = visible.map((task) => {
+    const card = codingEl('button', 'coding-card');
+    card.type = 'button';
+    card.dataset.taskId = task.id;
+    card.setAttribute('aria-pressed', String(task.id === state.coding.selectedId));
+
+    const top = codingEl('div', 'coding-card__top');
+    const status = codingEl('span', 'pill', task.status_label || task.status || '');
+    const tone = codingTaskTone(task);
+    if (tone) status.dataset.tone = tone;
+    const tool = codingEl('span', 'coding-card__tool', task.tool_key || '');
+    const stamp = String(task.started_at || task.created_at || '').slice(5, 16);
+    const time = codingEl('span', 'coding-card__time', stamp);
+    top.append(status, tool, time);
+
+    const title = codingEl('div', 'coding-card__title', task.item_label || '原工单已删除');
+    title.title = task.item_label || task.prompt || '';
+    const metaParts = [];
+    if (task.status === 'queued' && task.queue_position) metaParts.push(`排队第 ${task.queue_position} 位`);
+    else if (['atomcode', 'opencode', 'codex'].includes(task.tool_key)) {
+      metaParts.push(task.agent_session_id ? '已关联会话' : '等待关联会话');
+    }
+    metaParts.push(`第 ${task.attempt || 1} 次`);
+    if (task.started_at) {
+      metaParts.push(`耗时 ${formatCodingDuration(task.started_at, task.finished_at)}`);
+    }
+    const meta = codingEl('div', 'coding-card__meta', metaParts.join(' · '));
+    card.append(top, title, meta);
+    return card;
+  });
+  el.codingRows.replaceChildren(...cards);
+}
+
+function renderCodingDetail() {
+  const task = selectedCodingTask();
+  el.codingDetailEmpty.hidden = Boolean(task);
+  el.codingDetailBody.hidden = !task;
+  if (!task) return;
+
+  el.codingDetailTitle.textContent = task.item_label || task.prompt || `任务 ${task.id.slice(0, 8)}`;
+  let statusText = task.status_label || task.status || '';
+  if (task.status === 'queued' && task.queue_position) statusText += ` · 第 ${task.queue_position} 位`;
+  el.codingDetailStatus.textContent = statusText;
+  const tone = codingTaskTone(task);
+  if (tone) el.codingDetailStatus.dataset.tone = tone;
+  else delete el.codingDetailStatus.dataset.tone;
+
+  el.codingCancel.hidden = !task.active;
+  el.codingDelete.hidden = Boolean(task.active);
+  el.codingOpenItem.disabled = !task.item_id;
+  el.codingOpenTerminal.textContent = task.active ? '打开终端' : '查看终端日志';
+
+  el.codingDetailMeta.textContent = [
+    `工具 ${task.tool_key || '—'}`,
+    `第 ${task.attempt || 1} 次`,
+    `开始 ${task.started_at || '—'}`,
+    task.finished_at ? `结束 ${task.finished_at}` : '',
+    `耗时 ${formatCodingDuration(task.started_at, task.finished_at)}`,
+    task.exit_code !== null && task.exit_code !== undefined ? `退出码 ${task.exit_code}` : '',
+  ].filter(Boolean).join(' · ');
+  el.codingDetailPath.textContent = `工作目录：${task.norm_path || '—'}`;
+  el.codingDetailError.hidden = !task.error;
+  el.codingDetailError.textContent = task.error || '';
+
+  const progress = state.coding.progress;
+  el.codingAgent.hidden = !progress;
+  if (progress) {
+    const toolNames = { atomcode: 'AtomCode', opencode: 'OpenCode', codex: 'Codex' };
+    el.codingAgentTitle.textContent = `${toolNames[task.tool_key] || task.tool_key || 'AI'} 会话进度`;
+    el.codingAgentPhase.textContent = progress.phase_label || progress.phase || '';
+    if (progress.phase === 'waiting_approval') el.codingAgentPhase.dataset.tone = 'busy';
+    else delete el.codingAgentPhase.dataset.tone;
+
+    el.codingAgentAsk.hidden = !progress.pending_question;
+    el.codingAgentAsk.textContent = progress.pending_question
+      ? `等待人工确认：${progress.pending_question}（点上方「打开终端」处理后继续）`
+      : '';
+
+    const todos = Array.isArray(progress.todos) ? progress.todos : [];
+    const todoSig = JSON.stringify(todos);
+    if (todoSig !== state.coding.renderedTodoSignature) {
+      state.coding.renderedTodoSignature = todoSig;
+      if (!todos.length) {
+        el.codingAgentTodos.replaceChildren(codingEl('p', 'coding-todos__empty', '该会话还没有 TODO 清单。'));
+      } else {
+        const rows = todos.map((todo) => {
+          const row = codingEl('div', 'coding-todo');
+          row.dataset.status = todo.status || '';
+          const mark = todo.status === 'completed' ? '✓' : todo.status === 'in_progress' ? '●' : '○';
+          row.append(
+            codingEl('span', 'coding-todo__mark', mark),
+            codingEl('span', 'coding-todo__content', todo.content || ''),
+          );
+          return row;
+        });
+        el.codingAgentTodos.replaceChildren(...rows);
+      }
+    }
+
+    const lastTool = progress.last_tool;
+    el.codingAgentTool.textContent = lastTool
+      ? `最近工具：${lastTool.name || '—'}${lastTool.summary ? ` · ${lastTool.summary}` : ''}`
+      : '最近工具：—';
+    const usage = progress.usage || {};
+    el.codingAgentUsage.textContent = [
+      `轮次 ${progress.turn || 0}`,
+      `Token：输入 ${formatTokenCount(usage.prompt)} · 输出 ${formatTokenCount(usage.completion)} · 缓存 ${formatTokenCount(usage.cached)}`,
+    ].join('　');
+    el.codingAgentReply.hidden = !progress.last_assistant;
+    el.codingAgentReply.textContent = progress.last_assistant || '';
+  } else {
+    state.coding.renderedTodoSignature = '';
+  }
+
+  el.codingLogHint.textContent = state.coding.logTruncated
+    ? '终端输出（超出上限，仅保留末尾；完整交互点「打开终端」）'
+    : '终端输出预览（点「打开终端」可进行交互与审批）';
+  el.codingSessionId.textContent = task.agent_session_id ? `会话 ${task.agent_session_id.slice(0, 8)}` : '';
+  const pre = el.codingLogPre;
+  const nextText = state.coding.logText || '（暂无终端输出）';
+  if (pre.textContent !== nextText) {
+    const atBottom = pre.scrollHeight - pre.scrollTop - pre.clientHeight < 40;
+    pre.textContent = nextText;
+    if (atBottom) pre.scrollTop = pre.scrollHeight;
+  }
+}
+
+function selectCodingRow(taskId) {
+  if (!taskId || taskId === state.coding.selectedId) return;
+  if (!state.coding.tasks.some((task) => task.id === taskId)) return;
+  state.coding.selectedId = taskId;
+  resetSelectedCodingLog();
+  renderCodingSection();
+  refreshSelectedCodingLog(true).catch(reportError);
+}
+
+async function cancelCodingSectionTask() {
+  const task = selectedCodingTask();
+  if (!task || !task.active) return;
+  const ok = await confirmDialog({
+    title: '取消执行任务',
+    message: '会先给任务发送 Ctrl-C，若未及时退出将强制结束；已产生的文件改动不会自动回滚。',
+    okLabel: '取消任务',
+  });
+  if (!ok) return;
+  const result = await call('cancel_coding_task', task.id);
+  if (!result.ok) {
+    toast(result.error || '取消失败', 'error');
+    return;
+  }
+  toast('任务已取消');
+  await refreshCodingSection(false);
+}
+
+async function deleteCodingSectionTask() {
+  const task = selectedCodingTask();
+  if (!task || task.active) return;
+  const ok = await confirmDialog({
+    title: '删除执行记录',
+    message: '会同时删除该任务的日志文件，删除后无法恢复（不会删除已改动的代码）。',
+    okLabel: '删除',
+  });
+  if (!ok) return;
+  const result = await call('delete_coding_task', task.id);
+  if (!result.ok) {
+    toast(result.error || '删除失败', 'error');
+    return;
+  }
+  resetSelectedCodingLog();
+  await refreshCodingSection(false);
+}
+
+/** 跳到这条任务对应的工单：跨类型页签、带筛选遮挡时都能定位到。 */
+async function openCodingSectionItem() {
+  const task = selectedCodingTask();
+  if (!task || !task.item_id) return;
+  const projectId = state.projectId;
+  const found = await call('list_work_items', projectId, 'all', 'all', '', 'all', '');
+  if (state.projectId !== projectId) return;
+  const target = found.ok ? (found.items || []).find((entry) => entry.id === task.item_id) : null;
+  if (!target) {
+    toast('原工单不存在或已被删除', 'error');
+    return;
+  }
+  await setSection('items');
+  state.keyword = '';
+  state.status = 'all';
+  state.priority = 'all';
+  state.iterationFilter = '';
+  el.search.value = '';
+  if (target.type !== state.type && state.types.some((type) => type.key === target.type)) {
+    await setType(target.type);
+  } else {
+    await reloadAndRender();
+  }
+  state.selectedId = null;
+  selectItem(target.id);
+}
+
 // ── 渲染：测试 ────────────────────────────────────────────
 
 /** “2026-12-20 17:42:25” → “12-20”；只用来挤在窄列里，完整时间留在 data 里。 */
@@ -5231,7 +5965,7 @@ function planRange(plan) {
 
 /** 工单 / 测试 / 资料 / 自动化 / 配置互斥：切走时把本区的工具栏、列表整块收起来。 */
 function renderSection() {
-  const section = ['tests', 'files', 'canvas', 'automation', 'config'].includes(state.section) ? state.section : 'items';
+  const section = ['tests', 'files', 'canvas', 'coding', 'automation', 'config'].includes(state.section) ? state.section : 'items';
   el.workspace.dataset.section = section;
   Array.from(el.sectionTabs.querySelectorAll('[role="tab"]')).forEach((tab) => {
     const active = tab.dataset.section === section;
@@ -5244,6 +5978,9 @@ function renderSection() {
   el.testPage.hidden = section !== 'tests';
   el.filesPage.hidden = section !== 'files';
   el.canvasPage.hidden = section !== 'canvas';
+  el.codingPage.hidden = section !== 'coding';
+  if (section === 'coding') scheduleCodingSectionPoll();
+  else stopCodingSectionPoll();
   el.automationPage.hidden = section !== 'automation';
   el.configPage.hidden = section !== 'config';
 }
@@ -7247,6 +7984,9 @@ async function reloadAndRender() {
   if (state.automation.loadedProjectId && state.automation.loadedProjectId !== state.projectId) {
     resetAutomationState();
   }
+  if (state.coding.loadedProjectId && state.coding.loadedProjectId !== state.projectId) {
+    resetCodingSectionState();
+  }
   requestSeq += 1;
   const mine = requestSeq;
   state.itemsLoading = true;
@@ -7355,7 +8095,7 @@ async function reloadPlan() {
 }
 
 async function setSection(section) {
-  const next = ['tests', 'files', 'canvas', 'automation', 'config'].includes(section) ? section : 'items';
+  const next = ['tests', 'files', 'canvas', 'coding', 'automation', 'config'].includes(section) ? section : 'items';
   if (state.section === next) return;
   state.section = next;
   closeMenu();
@@ -7366,6 +8106,8 @@ async function setSection(section) {
     await refreshTests();
   } else if (next === 'files') {
     await refreshFiles();
+  } else if (next === 'coding') {
+    await refreshCodingSection(true);
   } else if (next === 'automation') {
     await refreshAutomation();
   } else if (next === 'config') {
@@ -9279,12 +10021,21 @@ function anyDialogOpen() {
 }
 
 function bind() {
+  bindDetailResizer();
+
   // 主题与设置
   el.themeToggle.addEventListener('click', () => {
     const next = themeMode === 'system' ? 'light' : themeMode === 'light' ? 'dark' : 'system';
     applyTheme(next === 'system' ? null : next);
     saveSetting('theme', next === 'system' ? '' : next);
   });
+  // 跟随系统期间，操作系统深浅色一变就实时重算根元素上的 data-theme
+  const themeMedia = window.matchMedia('(prefers-color-scheme: dark)');
+  const onSystemThemeChange = () => {
+    if (themeMode === 'system') applyTheme(null);
+  };
+  if (themeMedia.addEventListener) themeMedia.addEventListener('change', onSystemThemeChange);
+  else if (themeMedia.addListener) themeMedia.addListener(onSystemThemeChange);
 
   // 关窗前拦住未保存的配置修改（浏览器模式；窗口模式由应用自己的确认框覆盖切换路径）
   window.addEventListener('beforeunload', (event) => {
@@ -9468,6 +10219,36 @@ function bind() {
     if (target) target.focus();
     setSection(target.dataset.section).catch(reportError);
   });
+
+  // 编码任务分区：筛选、选中、轮询与操作
+  el.codingFilter.addEventListener('click', (event) => {
+    const button = event.target.closest('[data-coding-filter]');
+    if (!button) return;
+    state.coding.filter = button.dataset.codingFilter || 'all';
+    const changed = reconcileCodingSelection();
+    renderCodingSection();
+    if (changed) refreshSelectedCodingLog(true).catch(reportError);
+  });
+  el.codingToolFilter.addEventListener('change', () => {
+    state.coding.tool = el.codingToolFilter.value || '';
+    const changed = reconcileCodingSelection();
+    renderCodingSection();
+    if (changed) refreshSelectedCodingLog(true).catch(reportError);
+  });
+  el.codingRows.addEventListener('click', (event) => {
+    const card = event.target.closest('[data-task-id]');
+    if (card) selectCodingRow(card.dataset.taskId);
+  });
+  el.codingRefresh.addEventListener('click', guard(() => refreshCodingSection(false)));
+  el.codingOpenTerminal.addEventListener(
+    'click',
+    guard(async () => {
+      if (state.coding.selectedId) await openCodingTaskDialog(state.coding.selectedId);
+    }),
+  );
+  el.codingOpenItem.addEventListener('click', guard(() => openCodingSectionItem()));
+  el.codingCancel.addEventListener('click', guard(() => cancelCodingSectionTask()));
+  el.codingDelete.addEventListener('click', guard(() => deleteCodingSectionTask()));
 
   // 资料：一次性快照登记、手工登记、打开与移除
   el.filesAdd.addEventListener('click', guard(startAddFiles));
@@ -9999,6 +10780,10 @@ function bind() {
   el.vibeForm.addEventListener('submit', guard(startVibeCoding));
   el.vibeRefreshTools.addEventListener('click', guard(() => refreshVibeTools()));
   el.vibeTemplate.addEventListener('change', onVibeTemplateChange);
+  el.vibeTools.addEventListener('change', (event) => {
+    if (event.target && event.target.name === 'vibe-tool') syncVibeToolSelectionState();
+  });
+  el.vibeToolsToggle.addEventListener('click', toggleVibeToolsExpanded);
   el.vibeTermsSearch.addEventListener('input', renderVibeTerms);
   el.vibeTermsSearch.addEventListener('keydown', (event) => {
     if (event.key === 'Enter') event.preventDefault();
@@ -10320,7 +11105,7 @@ function bind() {
     // 设置页里没有列表和搜索框，N 与 / 不该在背后弹出东西
     if (state.page === 'settings') return;
     // 总览页没有列表和搜索框，/ 与 N 同样不该在背后动工作区
-    if (event.key === '/' && state.view !== 'overview' && state.section !== 'canvas') {
+    if (event.key === '/' && state.view !== 'overview' && state.section !== 'canvas' && state.section !== 'coding') {
       event.preventDefault();
       const target = state.section === 'tests' ? el.testSearch : el.search;
       target.focus();
@@ -10350,6 +11135,163 @@ function bind() {
 const CANVAS_COLORS = ['default', 'yellow', 'green', 'blue', 'pink'];
 const CANVAS_NODE_WIDTH = 190;
 
+// 图片缩略图 / 音频播放源都走本机服务的 /media/<资料 id>；
+// <img>、<audio> 带不了请求头，令牌放查询串
+function canvasMediaUrl(path) {
+  const meta = document.querySelector('meta[name="harness-token"]');
+  return path + '?t=' + encodeURIComponent(meta ? meta.content : '');
+}
+
+// 画布上的音频节点：一个 ▶ 按钮 + 「当前时间/总时长」。播放进度记在这个内存对象里，
+// 节点被重画（选中、拖动落定）之后接着播，不至于每点一下都从头开始
+const canvasAudio = { nodeId: '', time: 0, playing: false };
+
+function formatClock(seconds) {
+  if (!Number.isFinite(seconds) || seconds < 0) return '--:--';
+  const total = Math.floor(seconds);
+  const ss = String(total % 60).padStart(2, '0');
+  const mm = String(Math.floor(total / 60) % 60).padStart(2, '0');
+  const hh = Math.floor(total / 3600);
+  return hh ? hh + ':' + mm + ':' + ss : mm + ':' + ss;
+}
+
+function canvasAudioPlayer(div, node) {
+  div.classList.add('has-audio');
+  const row = document.createElement('div');
+  row.className = 'canvas-node__player';
+  const play = document.createElement('button');
+  play.type = 'button';
+  play.className = 'canvas-node__play';
+  play.setAttribute('aria-label', '播放');
+  const glyph = icon('i-play', 'icon canvas-node__glyph');
+  const use = glyph.querySelector('use');
+  play.appendChild(glyph);
+  const clock = document.createElement('span');
+  clock.className = 'canvas-node__clock';
+  clock.textContent = '00:00/--:--';
+  row.appendChild(play);
+  row.appendChild(clock);
+  div.appendChild(row);
+
+  const audio = document.createElement('audio');
+  audio.className = 'canvas-node__audio';
+  audio.preload = 'metadata';
+  audio.src = canvasMediaUrl(node.audio);
+  div.appendChild(audio);
+
+  let total = NaN; // 记住拿到过的总时长：seek / 缓冲时 duration 会短暂变 NaN
+  const paint = () => {
+    if (Number.isFinite(audio.duration)) total = audio.duration;
+    clock.textContent = formatClock(audio.currentTime) + '/' + formatClock(total);
+  };
+  const mark = (playing) => {
+    use.setAttribute('href', playing ? '#i-pause' : '#i-play');
+    play.setAttribute('aria-label', playing ? '暂停' : '播放');
+    play.dataset.playing = playing ? '1' : '0';
+  };
+  audio.addEventListener('loadedmetadata', () => {
+    if (canvasAudio.nodeId === node.id && canvasAudio.time > 0) audio.currentTime = canvasAudio.time;
+    paint();
+  });
+  audio.addEventListener('durationchange', paint);
+  audio.addEventListener('seeked', paint);
+  audio.addEventListener('timeupdate', () => {
+    paint();
+    if (canvasAudio.nodeId === node.id) canvasAudio.time = audio.currentTime;
+  });
+  audio.addEventListener('play', () => {
+    // 同一张画布上只让一段声音响着
+    el.canvasNodes.querySelectorAll('audio').forEach((other) => {
+      if (other !== audio) other.pause();
+    });
+    canvasAudio.nodeId = node.id;
+    canvasAudio.playing = true;
+    mark(true);
+  });
+  audio.addEventListener('pause', () => {
+    if (canvasAudio.nodeId === node.id) canvasAudio.playing = false;
+    mark(false);
+  });
+  audio.addEventListener('ended', () => {
+    audio.currentTime = 0;
+    if (canvasAudio.nodeId === node.id) {
+      canvasAudio.time = 0;
+      canvasAudio.playing = false;
+    }
+    mark(false);
+  });
+  // 浏览器放不了的格式（wma / amr 之类）或文件已被移走：收回成普通节点
+  audio.addEventListener('error', () => {
+    row.remove();
+    audio.remove();
+    div.classList.remove('has-audio');
+  });
+  play.addEventListener('click', (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    if (audio.paused) audio.play().catch(() => mark(false));
+    else audio.pause();
+  });
+  if (canvasAudio.nodeId === node.id && canvasAudio.playing) {
+    audio.play().catch(() => mark(false));
+  }
+}
+
+// 视频节点只取首帧当封面，真正的播放放进 90% 视口的模态框，避免在画布里铺开大播放器
+let canvasVideoReturnFocus = null;
+
+function canvasVideoPreview(div, node) {
+  div.classList.add('has-video');
+  const frame = document.createElement('video');
+  frame.className = 'canvas-node__video';
+  frame.muted = true;
+  frame.preload = 'metadata';
+  frame.playsInline = true;
+  frame.tabIndex = -1;
+  frame.setAttribute('aria-hidden', 'true');
+  frame.src = canvasMediaUrl(node.video) + '#t=0.1';
+  const play = document.createElement('button');
+  play.type = 'button';
+  play.className = 'canvas-node__play canvas-node__video-play';
+  play.setAttribute('aria-label', '播放视频：' + (node.summary || ''));
+  play.appendChild(icon('i-play', 'icon canvas-node__glyph'));
+  play.addEventListener('click', (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    openCanvasVideo(node, play);
+  });
+  // 文件被移走或浏览器解不了这个格式：收回成普通资料节点
+  frame.addEventListener('error', () => {
+    frame.remove();
+    play.remove();
+    div.classList.remove('has-video');
+  });
+  div.appendChild(frame);
+  div.appendChild(play);
+}
+
+function openCanvasVideo(node, trigger) {
+  canvasVideoReturnFocus = trigger || document.activeElement;
+  // 视频响起来之前先停掉画布上的音频，不叠着放
+  el.canvasNodes.querySelectorAll('audio').forEach((audio) => audio.pause());
+  el.canvasVideoTitle.textContent = node.summary || '视频预览';
+  el.canvasVideoPlayer.src = canvasMediaUrl(node.video);
+  openDialog(el.canvasVideoDialog);
+  // 点击按钮属于用户手势，一般能直接播；被浏览器拦住时原生控件仍可手动播放
+  el.canvasVideoPlayer.play().catch(() => {});
+}
+
+function settleCanvasVideo() {
+  const player = el.canvasVideoPlayer;
+  player.pause();
+  player.removeAttribute('src');
+  player.load();  // 关掉就停止下载与播放；画布本身没跳转，缩放和位置都保持原样
+  if (canvasVideoReturnFocus && canvasVideoReturnFocus.isConnected) {
+    canvasVideoReturnFocus.focus({ preventScroll: true });
+  }
+  canvasVideoReturnFocus = null;
+}
+
 function canvasRow() {
   return state.canvas.canvases.find((entry) => entry.id === state.canvas.id) || null;
 }
@@ -10360,6 +11302,9 @@ function canvasReady() {
 
 function resetCanvasState() {
   const box = state.canvas;
+  canvasAudio.nodeId = '';
+  canvasAudio.time = 0;
+  canvasAudio.playing = false;
   if (box.viewTimer) clearTimeout(box.viewTimer);
   if (box.picker.timer) clearTimeout(box.picker.timer);
   box.viewTimer = null;
@@ -10547,6 +11492,25 @@ function nodeElement(node) {
   } else {
     // 工单节点用类型的配置色：只设自定义属性（CSP 不允许内联 style 属性），颜色不落画布文件
     if (node.kind === 'item' && node.color) div.style.setProperty('--canvas-node-color', node.color);
+    if (node.kind === 'file' && node.thumb) {
+      // 图片资料直接给一张缩略图：节点只比常规节点大一点，原图多大都按容器裁切
+      div.classList.add('has-thumb');
+      const thumb = document.createElement('img');
+      thumb.className = 'canvas-node__thumb';
+      thumb.alt = '';
+      thumb.draggable = false;
+      thumb.loading = 'lazy';
+      thumb.decoding = 'async';
+      thumb.src = canvasMediaUrl(node.thumb);
+      // 图片被移走 / 格式认不出来时收回成普通节点，别留一块空白
+      thumb.addEventListener('error', () => {
+        div.classList.remove('has-thumb');
+        thumb.remove();
+      });
+      div.appendChild(thumb);
+    }
+    if (node.kind === 'file' && node.audio) canvasAudioPlayer(div, node);
+    if (node.kind === 'file' && node.video) canvasVideoPreview(div, node);
     const summary = document.createElement('div');
     summary.className = 'canvas-node__summary';
     summary.textContent = node.summary || '';
@@ -11359,7 +12323,8 @@ function beginCanvasDrag(event) {
   if (event.button) return; // 右键留给右键菜单，不拖动节点
   const nodeDiv = event.target.closest ? event.target.closest('.canvas-node') : null;
   if (!nodeDiv || state.canvas.editing) return;
-  if (event.target.closest('.canvas-handle') || event.target.closest('.canvas-palette')) return;
+  if (event.target.closest('.canvas-handle') || event.target.closest('.canvas-palette')
+    || event.target.closest('.canvas-node__play')) return; // 播放按钮归它自己，别当成拖动节点
   const node = (state.canvas.doc.nodes || []).find((entry) => entry.id === nodeDiv.dataset.nodeId);
   if (!node || !canvasReady()) return;
   event.preventDefault();
@@ -11475,6 +12440,20 @@ function beginCanvasPan(event) {
 
 function bindCanvasEvents() {
   if (!el.canvasPage) return;
+  el.canvasVideoDialog.addEventListener('close', settleCanvasVideo);
+  el.canvasVideoDialog.addEventListener('click', (event) => {
+    if (event.target !== el.canvasVideoDialog) return;
+    const rect = el.canvasVideoDialog.getBoundingClientRect();
+    if (event.clientX < rect.left || event.clientX > rect.right
+      || event.clientY < rect.top || event.clientY > rect.bottom) {
+      closeDialog(el.canvasVideoDialog);
+    }
+  });
+  el.canvasVideoPlayer.addEventListener('error', () => {
+    if (el.canvasVideoDialog.open && el.canvasVideoPlayer.getAttribute('src')) {
+      toast('这个视频格式或编码当前无法播放');
+    }
+  });
   el.canvasDelete.addEventListener('click', () => deleteCurrentCanvas());
   el.canvasAddElement.addEventListener('click', () => openCanvasPicker());
   el.canvasAddSticky.addEventListener('click', () => addCanvasSticky());
@@ -11688,6 +12667,7 @@ window.harness = {
     page: state.page,
     view: state.view,
     density: state.density,
+    detailWidth: state.detailWidth,
     projects: state.projects.map((project) => [project.id, project.name, project.status]),
     projectId: state.projectId,
     project: state.project ? state.project.name : null,
@@ -11921,6 +12901,17 @@ window.harness = {
     linkDialog: el.linkDialog.open,
     iterationDialog: el.iterationDialog.open,
     section: state.section,
+    codingSection: {
+      filter: state.coding.filter,
+      tool: state.coding.tool,
+      selectedId: state.coding.selectedId,
+      taskIds: state.coding.visibleIds.slice(),
+      taskCount: state.coding.tasks.length,
+      loadedProjectId: state.coding.loadedProjectId,
+      phase: state.coding.progress ? state.coding.progress.phase : '',
+      todoTotal: state.coding.progress ? state.coding.progress.todo_total : 0,
+      todoDone: state.coding.progress ? state.coding.progress.todo_done : 0,
+    },
     statuses: (state.statuses || []).map((entry) => ({
       key: entry.key,
       label: entry.label,
@@ -12015,6 +13006,7 @@ window.harness = {
     state.fileDetailNote = '';
     el.filesSearch.value = '';
     el.filesKind.value = '';
+    resetCodingSectionState();
     state.section = 'items';
     state.itemView = 'list';
     state.testView = 'cases';

@@ -639,6 +639,26 @@ class SettingTestCase(StoreTestCase):
         self.store.set_setting("density", "")
         self.assertEqual(self.store.get_settings(), {})
 
+    def test_detail_width_bounds_normalization_and_clear(self):
+        self.assertEqual(self.store.get_settings(), {})
+        self.store.set_setting("detail_width", " 560 ")
+        self.assertEqual(self.store.get_settings(), {"detail_width": "560"})
+        self.store.close()
+        with Store(self.db_path) as store:
+            self.assertEqual(store.get_settings(), {"detail_width": "560"})
+            store.set_setting("detail_width", "360")
+            store.set_setting("detail_width", "720")
+            self.assertEqual(store.get_settings(), {"detail_width": "720"})
+            store.set_setting("detail_width", "")
+            self.assertEqual(store.get_settings(), {})
+
+    def test_detail_width_rejects_out_of_range_and_non_integers(self):
+        for bad in ("359", "721", "0", "-480", "48.5", "480px", "abc"):
+            with self.subTest(bad=bad):
+                with self.assertRaises(ValidationError):
+                    self.store.set_setting("detail_width", bad)
+        self.assertEqual(self.store.get_settings(), {})
+
     def test_rejects_unknown_keys_and_values(self):
         with self.assertRaises(ValidationError):
             self.store.set_setting("font", "large")

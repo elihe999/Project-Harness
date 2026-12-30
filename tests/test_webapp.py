@@ -24,9 +24,13 @@ from project_harness.webapp import (
 def call(app, method="GET", path="/", body=b"", **headers):
     environ = {}
     setup_testing_defaults(environ)
+    query = ""
+    if "?" in path:  # 真实服务器会把查询串从 PATH_INFO 里切出来放进 QUERY_STRING
+        path, query = path.split("?", 1)
     environ.update({
         "REQUEST_METHOD": method,
         "PATH_INFO": path,
+        "QUERY_STRING": query,
         "wsgi.input": io.BytesIO(body),
         "CONTENT_LENGTH": str(len(body)),
     })
@@ -171,6 +175,46 @@ class WebAppTestCase(unittest.TestCase):
 
     def test_only_get_and_api_post_are_allowed(self):
         self.assertEqual(call(self.app, "DELETE", "/")[0], "405 Method Not Allowed")
+
+    # ── /media（画布节点上的缩略图与音视频）────────────────
+
+    def test_media_endpoint_serves_registered_media(self):
+        png = self.root / "截图.png"
+        png.write_bytes(b"\x89PNG\r\n\x1a\n" + b"0" * 24)
+        mp3 = self.root / "录音.mp3"
+        mp3.write_bytes(b"ID3" + b"0" * 24)
+        movie = self.root / "演示.mp4"
+        movie.write_bytes(b"\x00\x00\x00\x18ftypmp42" + b"0" * 24)
+        note = self.root / "说明.md"
+        note.write_text("x", encoding="utf-8")
+        image = self.store.create_project_file(self.blog.id, str(png), "截图.png")
+        audio = self.store.create_project_file(self.blog.id, str(mp3), "录音.mp3")
+        video = self.store.create_project_file(self.blog.id, str(movie), "演示.mp4")
+        text = self.store.create_project_file(self.blog.id, str(note), "说明.md")
+        for file, mime in ((image, "image/png"), (audio, "audio/mpeg"), (video, "video/mp4")):
+            status, headers, body = call(self.app, path=f"/media/{file.id}?t=t0ken")
+            self.assertEqual((status, headers["Content-Type"]), ("200 OK", mime))
+            self.assertEqual(body, Path(file.path).read_bytes())
+            self.assertNotEqual(headers["Cache-Control"], "no-store")  # 重画画布时不该重读原文件
+        # 浏览器取音频时会发 Range：回 206 和正确的那一段
+        status, headers, body = call(
+            self.app, path=f"/media/{audio.id}?t=t0ken", Range="bytes=4-9")
+        self.assertEqual(status, "206 Partial Content")
+        self.assertEqual(body, Path(audio.path).read_bytes()[4:10])
+        self.assertEqual(headers["Content-Range"], "bytes 4-9/%d" % Path(audio.path).stat().st_size)
+        status, headers, _ = call(self.app, path=f"/media/{audio.id}?t=t0ken")
+        self.assertEqual(headers["Accept-Ranges"], "bytes")
+        self.assertEqual(
+            call(self.app, path=f"/media/{audio.id}?t=t0ken", Range="bytes=999999-")[0],
+            "416 Range Not Satisfiable",
+        )
+        # 没令牌、不是图片 / 音频 / 视频、id 不存在、想借路径读别的文件：都拿不到内容
+        self.assertEqual(call(self.app, path=f"/media/{image.id}")[0], "403 Forbidden")
+        self.assertEqual(call(self.app, path=f"/media/{text.id}?t=t0ken")[0], "404 Not Found")
+        self.assertEqual(call(self.app, path="/media/nope?t=t0ken")[0], "404 Not Found")
+        status, _, body = call(self.app, path="/media/..%2F..%2Fneighbor.txt?t=t0ken")
+        self.assertEqual(status, "404 Not Found")
+        self.assertNotIn(b"secret", body)
 
     # ── /api ────────────────────────────────────────────────
 

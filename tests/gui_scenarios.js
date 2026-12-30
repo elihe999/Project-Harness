@@ -620,8 +620,10 @@ window.runScenarios = async function () {
     await until(() => state().settings.theme === 'dark', '深色选择记进数据库');
     expect($('#theme-toggle').getAttribute('aria-label') === '主题：深色，点击切换到跟随系统', '按钮的无障碍标签应说明当前模式');
     expect($('#theme-icon').getAttribute('href') === '#i-sun', '图标应变成太阳');
+    expect($('#theme-choice [data-value="dark"]').getAttribute('aria-checked') === 'true', '顶栏切到深色后设置页「深色」同步选中');
     click('#theme-toggle');
-    expect(!document.documentElement.dataset.theme, '第二下回到跟随系统');
+    expect($('#theme-toggle').getAttribute('aria-label').startsWith('主题：跟随系统'), '第二下回到跟随系统');
+    expect(document.documentElement.dataset.theme === (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'), '跟随系统时根元素按系统深浅色上色');
     await until(() => !state().settings.theme, '跟随系统后数据库里清掉这条设置');
     click('#theme-toggle');
     expect(document.documentElement.dataset.theme === 'light' && state().theme === 'light', '第三下从跟随系统切回浅色');
@@ -665,7 +667,8 @@ window.runScenarios = async function () {
     clickNode(themeChoice('system'), '主题里的“跟随系统”');
     await until(() => !state().settings.theme, '选“跟随系统”后库里不再留主题');
     expect(themeChoice('system').getAttribute('aria-checked') === 'true', '“跟随系统”应变成选中态');
-    expect(!document.documentElement.dataset.theme, '跟随系统时根元素上不该钉死主题');
+    expect($('#theme-toggle').getAttribute('aria-label').startsWith('主题：跟随系统'), '设置页选跟随系统后顶栏按钮同步');
+    expect(document.documentElement.dataset.theme === (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'), '跟随系统时按系统深浅色上色');
 
     clickNode(themeChoice('light'), '主题里的“浅色”');
     await until(() => state().settings.theme === 'light', '切回浅色');
@@ -2425,27 +2428,29 @@ window.runScenarios = async function () {
     clickNode(vibeEntry, '「自动 vibe coding」菜单项');
     await until(() => dialogOpen('vibe-dialog'), 'vibe 对话框打开');
 
-    // 模板下拉随项目提示词池加载出现，默认带出该工单的生效模板
-    await until(() => $('#vibe-template') && $('#vibe-template').options.length >= 2, '模板下拉加载');
-    const select = $('#vibe-template');
-    const defaultId = select.value;
+    // 模板卡片列表随项目提示词池加载出现，默认带出该工单的生效模板
+    await until(
+      () => $('#vibe-template') && $$('#vibe-template input[name="vibe-template"]').length >= 2,
+      '模板卡片列表加载',
+    );
+    const checkedCard = () => $('#vibe-template input[name="vibe-template"]:checked');
+    const defaultId = checkedCard() && checkedCard().value;
     expect(defaultId, '默认应选中一个模板');
     expect($('#vibe-prompt').value.trim().length > 0, '提示词已预填');
     expect(!$('#vibe-template-save'), '不该再有「设为该工单默认」按钮');
 
-    // 切到另一个模板：文本框内容跟着重填，但工单上的选用保持不动（只影响本次启动）
-    const other = Array.from(select.options).find((opt) => opt.value && opt.value !== defaultId);
+    // 切到另一个模板卡片：文本框内容跟着重填，但工单上的选用保持不动（只影响本次启动）
+    const other = $$('#vibe-template input[name="vibe-template"]').find((r) => r.value && r.value !== defaultId);
     expect(other, '提示词池里应有可切换的另一个模板');
     const before = $('#vibe-prompt').value;
-    select.value = other.value;
-    select.dispatchEvent(new Event('change'));
+    clickNode(other.closest('.vibe-template-card') || other, '点击另一个模板卡片');
     await until(() => $('#vibe-prompt').value !== before, '切换模板后提示词重填');
     expect(
       state().items.find((entry) => entry.ref === ref).prompt_template_id === defaultId,
       '切换模板不该回写工单选用的模板',
     );
 
-    // 关掉再打开：工单的生效模板没变，下拉仍默认带出原来的
+    // 关掉再打开：工单的生效模板没变，卡片列表仍默认带出原来的
     click('#vibe-form .dialog__actions [data-close]');
     await until(() => !dialogOpen('vibe-dialog'), 'vibe 对话框关闭');
     const rowAgain = rowOf();
@@ -2456,10 +2461,10 @@ window.runScenarios = async function () {
       '「自动 vibe coding」菜单项',
     );
     await until(() => dialogOpen('vibe-dialog'), 'vibe 对话框再次打开');
-    // 下拉先是灌选项、之后才把工单的生效模板选上，直接等它变成原模板（等"有值"会撞上中间态）
+    // 卡片列表先渲染、再按工单生效模板选中，直接等 checked 的那张变成原模板
     await until(
-      () => $('#vibe-template') && $('#vibe-template').value === defaultId,
-      `重新打开应仍默认带出原模板：${$('#vibe-template') ? $('#vibe-template').value : '→ 没有下拉'} != ${defaultId}`,
+      () => checkedCard() && checkedCard().value === defaultId,
+      `重新打开应仍默认带出原模板：${checkedCard() ? checkedCard().value : '→ 未选中卡片'} != ${defaultId}`,
     );
     click('#vibe-form .dialog__actions [data-close]');
     await until(() => !dialogOpen('vibe-dialog'), 'vibe 对话框关闭');
