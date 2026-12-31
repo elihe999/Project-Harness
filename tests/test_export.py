@@ -424,6 +424,26 @@ class RenderPromptTestCase(unittest.TestCase):
         self.assertIn("邮箱和密码登录", text)
         self.assertIn("能进入首页", text)
         self.assertNotIn("{{", text)
+        self.assertIn("先阅读项目结构和相关代码", text)
+        self.assertIn("只修改", text)
+        self.assertIn("文件清单", text)
+
+    def test_requirement_prompt_has_new_rules(self):
+        from project_harness.export import DEFAULT_REQUIREMENT_PROMPT
+        text = render_prompt(DEFAULT_REQUIREMENT_PROMPT, make_project(), make_item())
+        self.assertNotIn("{{", text)
+        self.assertIn("先阅读项目结构和相关代码", text)
+        self.assertIn("只修改与本需求直接相关的代码", text)
+        self.assertIn("文件清单", text)
+
+    def test_bug_prompt_has_new_rules(self):
+        from project_harness.export import DEFAULT_BUG_PROMPT
+        text = render_prompt(DEFAULT_BUG_PROMPT, make_project(), make_item())
+        self.assertNotIn("{{", text)
+        self.assertIn("先阅读项目结构和相关代码", text)
+        self.assertIn("定位问题根源", text)
+        self.assertIn("复现步骤", text)
+        self.assertIn("文件清单", text)
 
     def test_extra_variables_are_used(self):
         text = render_prompt("{{greeting}} {{title}}", make_project(), make_item(), {"greeting": "嗨"})

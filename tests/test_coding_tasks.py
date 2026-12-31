@@ -497,6 +497,19 @@ class VerificationAutoRunTestCase(unittest.TestCase):
         with self.assertRaises(ValidationError):
             self.store.save_item_verification(self.item.id, auto_run="maybe")
 
+    def test_coding_max_running_setting_is_validated(self):
+        """并发上限是设置项：1–8 的整数，非法值拒绝，空串＝恢复默认。"""
+        self.assertNotIn("coding_max_running", self.store.get_settings())
+        self.store.set_setting("coding_max_running", "4")
+        self.assertEqual(self.store.get_settings()["coding_max_running"], "4")
+        for bad in ("9", "0", "abc", "-1", "2.5"):
+            with self.assertRaises(ValidationError):
+                self.store.set_setting("coding_max_running", bad)
+        self.assertEqual(self.store.get_settings()["coding_max_running"], "4")
+        # 空串＝清除这一项，回到默认
+        self.store.set_setting("coding_max_running", "")
+        self.assertNotIn("coding_max_running", self.store.get_settings())
+
     def test_item_run_trigger_default_and_auto(self):
         manual = self.store.append_item_run(self.item.id, "verify", result="passed")
         self.assertEqual(manual.trigger, "manual")

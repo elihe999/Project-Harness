@@ -109,7 +109,8 @@ class FrontendDetailWidthTestCase(unittest.TestCase):
         self.page.mouse.up()
 
     def test_default_width_is_480(self):
-        self.page.evaluate("() => document.getElementById('detail-resizer').dblclick()")
+        # 双击复位用 Playwright 的双击（DOM 元素上没有 dblclick() 方法）
+        self.page.dblclick("#detail-resizer")
         self.page.wait_for_function("() => window.harness.state().detailWidth === 480")
         self.assertAlmostEqual(self._panel_width(), 480, delta=1)
 

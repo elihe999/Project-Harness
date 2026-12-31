@@ -63,6 +63,7 @@ PUBLIC_METHODS = {
     "add_canvas_edge", "delete_canvas_edge", "set_canvas_edge_label", "save_canvas_view",
     "autodraw_canvas",
     "export_canvas", "save_bytes",
+    "get_spec_phases", "save_spec_phase", "approve_spec_phase", "set_work_item_spec_phase",
 }
 
 
@@ -2217,6 +2218,49 @@ class CodingTaskApiTestCase(unittest.TestCase):
         manual = self.api.verify_item(self.item.id)
         self.assertTrue(manual["ok"], manual)
         self.assertEqual(manual["run"]["trigger"], "manual")
+
+    def test_coding_max_running_setting_controls_concurrency(self):
+        """并发上限做成设置项：默认 2，改设置立刻生效，越界会被拒绝。"""
+        # 没设过就是默认值，settings 里不出现这一项（只存偏离默认的那一档）
+        self.assertNotIn("coding_max_running", self.api.get_settings()["settings"])
+        self.assertEqual(self.manager.max_running, 2)
+
+        # 调到 1：第二个任务（不同文件夹）只能排队
+        saved = self.api.save_setting("coding_max_running", "1")
+        self.assertTrue(saved["ok"], saved)
+        self.assertEqual(saved["settings"]["coding_max_running"], "1")
+        self.assertEqual(self.manager.max_running, 1)
+
+        first = self.api.start_coding_task(self.item.id, "opencode", "写搜索")
+        self.assertTrue(first["ok"], first)
+        self.assertEqual(first["task"]["status"], "running")
+        other = self.store.create_work_item(self.project.id, "第二个任务")
+        second = self.api.start_coding_task(other.id, "opencode", "写别的")
+        self.assertTrue(second["ok"], second)
+        self.assertTrue(second["queued"])
+        self.assertEqual(second["task"]["status"], "queued")
+
+        # 调到 2：空出位置后排队的那条接上
+        self.api.save_setting("coding_max_running", "2")
+        self.assertEqual(self.manager.max_running, 2)
+        self.sessions[0].finish(0)
+        self.manager.tick()
+        self.assertEqual(
+            self.store.get_coding_task(second["task"]["id"]).status, "running"
+        )
+
+        # 越界与非法值直接拒绝，库里原来的值不变
+        for bad in ("9", "0", "abc", "-1"):
+            result = self.api.save_setting("coding_max_running", bad)
+            self.assertFalse(result["ok"], bad)
+            self.assertEqual(result["field"], "coding_max_running")
+        self.assertEqual(self.manager.max_running, 2)
+
+        # 清空＝恢复默认（库里不再有这一项）
+        cleared = self.api.save_setting("coding_max_running", "")
+        self.assertTrue(cleared["ok"], cleared)
+        self.assertNotIn("coding_max_running", cleared["settings"])
+        self.assertEqual(self.manager.max_running, 2)
 
 
 if __name__ == "__main__":

@@ -212,6 +212,20 @@
               </label>
             </div>
           </section>
+
+          <section class="setting setting--stack">
+            <div class="setting__main">
+              <h2 class="setting__title">同时运行的编码任务</h2>
+              <p class="setting__hint">自动 vibe coding 的全局并发上限：不同工作区文件夹之间最多同时跑几个任务，超出的按先后排队等位。默认 2，最多 8。调小不会打断已经在跑的任务，排在后面的等前面的结束再接上。</p>
+            </div>
+            <div class="setting__control setting__control--stack">
+              <label class="setting__field">
+                <span class="setting__field-label">同时运行的任务数</span>
+                <input type="number" class="field__input setting__text-input" id="settings-coding-max-running"
+                       min="1" max="8" step="1" inputmode="numeric" autocomplete="off">
+              </label>
+            </div>
+          </section>
         </section>
 
         <!-- 终端：内嵌终端（xterm）的字体与配色 -->
@@ -2085,7 +2099,7 @@
         <svg class="icon" aria-hidden="true"><use href="#i-close"></use></svg>
       </button>
     </header>
-    <p class="dialog__hint">选一个本机已安装的 AI 开发工具，确认后在后台启动开发；可打开执行弹窗交互，最小化后到后台任务列表随时查看。同一个工单同时只允许一个执行中的任务。</p>
+    <p class="dialog__hint" id="vibe-hint">选一个本机已安装的 AI 开发工具，确认后在后台启动开发；可打开执行弹窗交互，最小化后到后台任务列表随时查看。同一个工单同时只允许一个执行中的任务。</p>
     <div class="vibe-layout">
       <div class="vibe-side">
         <div class="field vibe-tools-block">

@@ -432,6 +432,8 @@ const el = {
   settingsEnvironmentRefresh: $('settings-environment-refresh'),
   settingsEnvironmentState: $('settings-environment-state'),
   settingsAppName: $('settings-app-name'),
+  settingsCodingMaxRunning: $('settings-coding-max-running'),
+  vibeHint: $('vibe-hint'),
   settingsTerminalFont: $('settings-terminal-font'),
   settingsTerminalSize: $('settings-terminal-size'),
   settingsTerminalColors: $('settings-terminal-colors'),
@@ -1654,6 +1656,10 @@ function applyDensity(density) {
 const DETAIL_WIDTH_DEFAULT = 480;
 const DETAIL_WIDTH_MIN = 360;
 const DETAIL_WIDTH_MAX = 720;
+// 编码任务的全局并发上限（与后端 storage.CODING_MAX_RUNNING_* 保持一致）
+const CODING_MAX_RUNNING_DEFAULT = 2;
+const CODING_MAX_RUNNING_MIN = 1;
+const CODING_MAX_RUNNING_MAX = 8;
 const DETAIL_LIST_MIN_WIDTH = 400; // 左右并排时给左侧列表 / 看板至少留出 400px
 const DETAIL_RESIZE_STEP = 16; // 键盘方向键每次调整的像素数
 
@@ -1778,6 +1784,7 @@ function syncSettingsControls() {
   el.settingsPythonPath.value = state.settings.python_path || '';
   el.settingsPhpunitPath.value = state.settings.phpunit_path || '';
   el.settingsAppName.value = state.settings.app_name || '';
+  el.settingsCodingMaxRunning.value = codingMaxRunning();
   renderTerminalSettings();
   el.settingsRunnerState.textContent = '';
   delete el.settingsRunnerState.dataset.tone;
@@ -1812,6 +1819,33 @@ async function setAppName(input) {
   state.settings = result.settings || state.settings;
   input.value = state.settings.app_name || '';
   applyBranding();
+}
+
+/** 当前生效的编码任务并发上限（库里没存就是默认 2）。 */
+function codingMaxRunning() {
+  const value = parseInt(state.settings.coding_max_running, 10);
+  return Number.isFinite(value) && value >= 1 ? value : CODING_MAX_RUNNING_DEFAULT;
+}
+
+/** 并发上限：失焦或回车保存；越界就退回库里原来的值。填默认值的存空串（等于恢复默认）。 */
+async function setCodingMaxRunning(input) {
+  const raw = input.value.trim();
+  const count = parseInt(raw, 10);
+  if (!raw || !Number.isFinite(count) || count < CODING_MAX_RUNNING_MIN || count > CODING_MAX_RUNNING_MAX) {
+    toast(`同时运行的任务数需在 ${CODING_MAX_RUNNING_MIN}–${CODING_MAX_RUNNING_MAX} 之间`, 'error');
+    input.value = codingMaxRunning();
+    return;
+  }
+  const value = count === CODING_MAX_RUNNING_DEFAULT ? '' : String(count);
+  const result = await call('save_setting', 'coding_max_running', value);
+  if (!result.ok) {
+    toast(result.error || '并发上限没有保存成功', 'error');
+    input.value = codingMaxRunning();
+    return;
+  }
+  state.settings = result.settings || state.settings;
+  input.value = codingMaxRunning();
+  toast(`同时运行的任务数：${codingMaxRunning()}`);
 }
 
 function setIconStatus(message, tone) {
@@ -3948,6 +3982,11 @@ async function openVibeDialog(itemId) {
   if (!item) return;
   state.vibeItemId = item.id;
   el.vibeContext.textContent = `${item.ref} ${item.title}`;
+  // 顺带把当前的全局并发上限写在提示里（用户改过设置后这里会跟着变）
+  el.vibeHint.textContent =
+    '选一个本机已安装的 AI 开发工具，确认后在后台启动开发；可打开执行弹窗交互，'
+    + `最小化后到后台任务列表随时查看。同一个工单同时只允许一个执行中的任务；`
+    + `当前全局并发上限 ${codingMaxRunning()} 个（设置页可改）。`;
   el.vibePrompt.value = '';
   state.vibeToolsExpanded = false;
   state.vibeTemplateId = '';
@@ -10129,6 +10168,17 @@ function bind() {
   el.settingsIconReset.addEventListener('click', guard(() => saveAppIcon('')));
   el.settingsIconFile.addEventListener('change', guard(handleAppIconFile));
 
+  // 并发上限：失焦或回车才存，边打字边存会把半截数字写进库
+  el.settingsCodingMaxRunning.addEventListener(
+    'change', guard(() => setCodingMaxRunning(el.settingsCodingMaxRunning)),
+  );
+  el.settingsCodingMaxRunning.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      el.settingsCodingMaxRunning.blur();
+    }
+  });
+
   // 运行器路径：失焦或回车才存，边打字边存会把半截路径写进库
   el.settingsPythonPath.addEventListener(
     'change',
@@ -12628,6 +12678,7 @@ async function boot() {
     state.showArchived = state.settings.show_archived === '1';
     el.settingsShowArchived.checked = state.showArchived;
     el.settingsAppName.value = state.settings.app_name || '';
+    el.settingsCodingMaxRunning.value = codingMaxRunning();
     applyDensity(state.settings.density);
     state.projectId = state.settings.last_project || null;
 

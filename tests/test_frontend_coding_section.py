@@ -120,6 +120,47 @@ class CodingSectionMarkupTestCase(unittest.TestCase):
             self.assertIn(token, defined, f"undefined design token var({token})")
 
 
+class CodingLimitSettingMarkupTestCase(unittest.TestCase):
+    """并发上限的接线：设置页有输入框，前端存的是 coding_max_running 这项设置。"""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.html = (WEB / "index.html").read_text(encoding="utf-8")
+        cls.js = (WEB / "app.js").read_text(encoding="utf-8")
+
+    def test_settings_panel_has_the_number_input(self):
+        self.assertIn('id="settings-coding-max-running"', self.html)
+        position = self.html.index('id="settings-coding-max-running"')
+        start = self.html.rindex("<input", 0, position)
+        block = self.html[start:position + 200]
+        self.assertIn('type="number"', block)
+        self.assertIn('min="1"', block)
+        self.assertIn('max="8"', block)
+        # 必须在「常规」设置面板里
+        panel_start = self.html.index('id="settings-panel-general"')
+        panel_end = self.html.index('id="settings-panel-terminal"')
+        self.assertLess(panel_start, self.html.index('id="settings-coding-max-running"'))
+        self.assertLess(self.html.index('id="settings-coding-max-running"'), panel_end)
+
+    def test_frontend_saves_the_setting_key(self):
+        self.assertIn("settingsCodingMaxRunning: $('settings-coding-max-running')", self.js)
+        self.assertIn("call('save_setting', 'coding_max_running', value)", self.js)
+        self.assertIn("function codingMaxRunning()", self.js)
+        self.assertIn("el.settingsCodingMaxRunning.value = codingMaxRunning();", self.js)
+        # vibe 弹窗里要能看到当前上限
+        self.assertIn('id="vibe-hint"', self.html)
+        self.assertIn("codingMaxRunning()", self.js)
+
+    def test_backend_accepts_the_setting_key(self):
+        from project_harness.storage import SETTINGS, ValidationError, _validate_setting
+        self.assertIn("coding_max_running", SETTINGS)
+        self.assertEqual(_validate_setting("coding_max_running", "4"), "4")
+        self.assertEqual(_validate_setting("coding_max_running", ""), "")
+        for bad in ("9", "0", "abc"):
+            with self.assertRaises(ValidationError):
+                _validate_setting("coding_max_running", bad)
+
+
 class CodingSectionNodeTestCase(unittest.TestCase):
     def test_node_syntax_and_pure_helpers(self):
         node = shutil.which("node")

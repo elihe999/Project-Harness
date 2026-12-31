@@ -255,6 +255,45 @@ class FrontendAutoRunTestCase(unittest.TestCase):
         self.assertFalse((self.workspace / "verified.txt").exists())
         self.assertEqual(self.page_errors, [], "界面不应有 JS 异常")
 
+    def test_concurrency_limit_editable_in_settings_page(self):
+        """设置页里改并发上限：存进库，并且后端的任务管理器立刻用上这个值。"""
+        page = self.page
+        page.click("#open-settings")
+        page.wait_for_function("() => window.harness.state().page === 'settings'")
+        field = page.locator("#settings-coding-max-running")
+        self.assertTrue(field.is_visible(), "设置页应能看到并发上限输入框")
+        self.assertEqual(field.input_value(), "2", "默认应是 2")
+
+        field.fill("1")
+        page.press("#settings-coding-max-running", "Tab")
+        page.wait_for_function(
+            "() => window.harness.state().settings.coding_max_running === '1'",
+            timeout=10000,
+        )
+        self.assertEqual(self.api._coding.max_running, 1, "后端应立刻用上新的上限")
+
+        # 填回默认：前端存空串（等于恢复默认），库里不再有这一项，后端回到 2
+        field.fill("2")
+        page.press("#settings-coding-max-running", "Tab")
+        page.wait_for_function(
+            "() => !window.harness.state().settings.coding_max_running", timeout=10000,
+        )
+        page.wait_for_function(
+            "() => document.getElementById('settings-coding-max-running').value === '2'",
+            timeout=10000,
+        )
+        self.assertEqual(self.api._coding.max_running, 2)
+
+        # 越界值：前端直接退回库里原来的值，并提示
+        field.fill("9")
+        page.press("#settings-coding-max-running", "Tab")
+        page.wait_for_function(
+            "() => document.getElementById('settings-coding-max-running').value === '2'",
+            timeout=10000,
+        )
+        self.assertEqual(self.api._coding.max_running, 2)
+        self.assertEqual(self.page_errors, [], "界面不应有 JS 异常")
+
 
 if __name__ == "__main__":
     unittest.main()

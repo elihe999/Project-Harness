@@ -83,6 +83,8 @@ project_harness/
   aicoder.py                自动 vibe coding：检测本机 AI 开发命令行工具、拼提示词、在项目目录代开终端启动
   coding_tasks.py           自动 vibe coding 的执行层：CodingTaskManager（PTY 会话监督、日志追加、
                             排队唤起、协作取消 / 超时、启动恢复）；不 import storage，Store 由调用方注入
+                            （全局并发上限 = 设置项 settings.coding_max_running，1–8、默认 2；
+                              `set_max_running()` 运行时可改，调小不打断在跑的任务，只影响新任务与排队唤起）
   atomcode_sessions.py      AtomCode 本地会话只读解析：按工作区与首条 prompt 匹配 session_id、汇总 .events/.todos 进度
   opencode_sessions.py      OpenCode opencode.db 只读解析：session_v2 优先兼容 v1，认领 ses_... 会话与进度/TODO/token
   codex_sessions.py         Codex state_*.sqlite + rollout jsonl 只读解析：认领 thread id、过滤系统包装段、汇总进度/计划
@@ -147,6 +149,7 @@ work_items    id, project_id(外键, 级联删除), type(→ item_types.key), nu
               created_at, updated_at, iteration_id(→ iterations.id, 删迭代置空),
               parent_id(→ work_items.id, 删父置空), deleted_at（软删除标记，空＝未删除）
 settings      key(主键), value          界面偏好：theme / last_project / show_archived / density，
+                                        coding_max_running（编码任务全局并发上限，1–8，空＝默认 2），
                                         以及 todoist_token / todoist_project
 todoist_links item_id(主键, → work_items.id, 级联删除), task_id, synced_at, synced_status
 zentao_links item_id(主键, → work_items.id, 级联删除), project_id(→ projects.id, 级联删除),
@@ -413,6 +416,11 @@ node <design 插件>/scripts/audit.mjs http://127.0.0.1:8765/ 1440,1180,900 --su
   顶栏按钮与设置页三选统一由 `applyTheme` 同步，跟随系统时监听 `matchMedia` 变化。
 - 「显示已归档的项目」有两个控件（侧栏勾选框、设置页开关），统一走 `setShowArchived()`：改状态、存库、
   重载项目列表、同步两处控件都在这一处，别在事件里各写一遍。
+- **编码任务的并发上限是设置项**（`settings.coding_max_running`，1–8，空＝默认 2）：
+  设置页「常规」里的数字输入 `#settings-coding-max-running` → `setCodingMaxRunning()` → `save_setting`；
+  后端 `bridge.save_setting` 存完立刻调 `_sync_coding_limits()` 把值交给 `CodingTaskManager.set_max_running()`，
+  `Api.__init__` 与 `start_coding_task` 也会各同步一次（库里可能被别处改过）。
+  `bridge._public_settings` 用 `setdefault` 补默认值，所以页面永远拿得到当前生效的那个数。
 - 列表密度只在根元素上挂 `data-density="compact"`（`applyDensity()`），CSS 用
   `:root[data-density="compact"] .item-table td { height: 30px }` 收紧行高；默认「舒适」不挂属性。
   设置页里量行高要先回到工单页——设置页打开时列表是 `hidden` 的，量出来是 0。

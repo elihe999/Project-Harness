@@ -32,7 +32,8 @@ from .storage import (
     normalize_workspace_path,
 )
 
-# 不同工作区文件夹之间最多同时跑几个任务（全局并发上限）
+# 不同工作区文件夹之间最多同时跑几个任务（全局并发上限）。
+# 默认值在这里，实际值由设置项 settings.coding_max_running 决定（1–8），运行时可改。
 MAX_RUNNING = 2
 # 调度线程的轮询间隔（秒）
 POLL_INTERVAL = 0.15
@@ -117,6 +118,22 @@ class CodingTaskManager:
             self.start()
 
     # ── 线程与生命周期 ──────────────────────────────────────
+
+    def set_max_running(self, count: int) -> int:
+        """改全局并发上限，返回生效后的值。
+
+        调小不会打断已经在跑的任务：超出上限的排队任务等前面的结束后自然接上；
+        调大后下一次启动任务或下一次调度就能多开一条。
+        """
+        with self._lock:
+            self._max_running = max(1, int(count))
+            return self._max_running
+
+    @property
+    def max_running(self) -> int:
+        """当前生效的全局并发上限。"""
+        with self._lock:
+            return self._max_running
 
     def start(self) -> None:
         with self._lock:

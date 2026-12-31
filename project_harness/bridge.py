@@ -67,9 +67,11 @@ from .models import (
     TestPlan,
     TestRun,
     WorkItem,
+    SPEC_PHASE_LABELS,
     file_kind,
 )
 from .storage import (
+    CODING_MAX_RUNNING_DEFAULT,
     DuplicateNameError,
     NotFoundError,
     Store,
@@ -137,7 +139,7 @@ PROJECT_FIELDS = ("id", "name", "description", "status", "path")
 # type 只在新建时生效：一条工单属于哪个类型，创建之后就不再变
 WORK_ITEM_FIELDS = (
     "id", "type", "title", "description", "outcome", "status", "priority", "start_at", "end_at",
-    "iteration_id", "parent_id",
+    "iteration_id", "parent_id", "spec_phase",
 )
 ITERATION_FIELDS = ("id", "name", "kind", "start_at", "end_at", "description")
 ITEM_TYPE_FIELDS = ("key", "name", "prefix", "detail_title", "extra_title", "color")
@@ -261,6 +263,8 @@ def _item_json(item: WorkItem) -> Dict[str, Any]:
     data = {key: value for key, value in asdict(item).items() if key != "item_type"}
     data["ref"] = item.ref
     data["type_name"] = item.type_name
+    data["spec_phase_label"] = item.spec_phase_label
+    data["spec_phase_index"] = item.spec_phase_index
     return data
 
 
@@ -417,6 +421,7 @@ class Api:
         self._coding = coding_tasks.CodingTaskManager(store, autostart=False)
         self._coding.on_task_succeeded = self._on_coding_task_succeeded
         self._coding.reconcile()
+        self._sync_coding_limits()  # 并发上限按设置里的值起效（默认 2）
 
     def _automation_client_factory(self) -> "automation.ZentaoClient":
         """每次执行现读配置构造禅道客户端（配置在执行之间可能被改过）。"""
@@ -468,16 +473,34 @@ class Api:
         return {"settings": self._public_settings()}
 
     def _public_settings(self) -> Dict[str, str]:
-        """给页面看的那份设置：机密项的值抹掉。填过没有看 ``todoist_status().has_token``。"""
+        """给页面看的那份设置：机密项的值抹掉。填过没有看 ``todoist_status().has_token``。
+
+        只返回库里真存着的项（偏离默认值的那一档），默认值的兜底由调用方负责：
+        前端 ``codingMaxRunning()`` 与后端 ``_sync_coding_limits()`` 各自兜底，
+        这里补默认值会破坏「settings 只存偏离默认的项」这个约定。
+        """
         return {
             key: ("" if key in secrets.SECRET_KEYS else value)
             for key, value in self._store.get_settings().items()
         }
 
+    def _sync_coding_limits(self) -> None:
+        """把设置里的并发上限同步给任务管理器（设置一改就生效，不用重启应用）。"""
+        if self._coding is None:
+            return
+        raw = (self._store.get_settings().get("coding_max_running") or "").strip()
+        try:
+            count = int(raw)
+        except ValueError:
+            count = CODING_MAX_RUNNING_DEFAULT
+        self._coding.set_max_running(count)
+
     @_endpoint(validation_field="setting")
     def save_setting(self, key: str, value: str = "") -> Dict[str, Any]:
         """保存一项设置，空值表示清除；返回保存后的全部设置。"""
         self._store.set_setting(key, value)
+        if key == "coding_max_running":
+            self._sync_coding_limits()
         return {"settings": self._public_settings()}
 
     @_endpoint()
@@ -949,9 +972,19 @@ class Api:
 
     @_endpoint()
     def check_item_gate(self, item_id: str) -> Dict[str, Any]:
-        """完成前的验收门禁：列出未通过的用例 / 验收命令，以及仍在排队或执行的编码任务。"""
+        """完成前的验收门禁：列出未通过的用例 / 验收命令、Spec 阶段门禁，以及仍在排队或执行的编码任务。"""
         self._pair(item_id)  # 不存在会抛 NotFoundError
+        item = self._store.get_work_item(item_id)
         blockers = []
+        # Spec 门禁：工单还在需求/设计/计划阶段时不能完成
+        if item.spec_phase in ("requirements", "design", "plan"):
+            blockers.append({
+                "kind": "spec_phase",
+                "ref": "Spec 阶段",
+                "title": f"当前阶段：{item.spec_phase_label}，需先完成 Spec 流程",
+                "state": item.spec_phase,
+                "state_label": item.spec_phase_label,
+            })
         for case in self._store.list_work_item_cases(item_id):
             run = self._store.latest_case_run(case.case_id)
             state = run.result if run is not None else "untested"
@@ -984,6 +1017,41 @@ class Api:
                 "task_id": active.id,
             })
         return {"blocked": bool(blockers), "blockers": blockers}
+
+    # ── Spec 分阶段 ──────────────────────────────────────────
+
+    @_endpoint()
+    def get_spec_phases(self, item_id: str) -> Dict[str, Any]:
+        """取一条工单的所有 Spec 阶段文档（requirements / design / plan）。"""
+        self._pair(item_id)
+        phases = self._store.get_spec_phases(item_id)
+        item = self._store.get_work_item(item_id)
+        return {
+            "phases": phases,
+            "current_phase": item.spec_phase,
+            "current_phase_label": item.spec_phase_label,
+        }
+
+    @_endpoint(validation_field="phase")
+    def save_spec_phase(self, item_id: str, phase: str, content: str = "") -> Dict[str, Any]:
+        """保存或更新一条阶段文档正文。"""
+        self._pair(item_id)
+        result = self._store.save_spec_phase(item_id, phase, content)
+        return {"phase": result}
+
+    @_endpoint(validation_field="phase")
+    def approve_spec_phase(self, item_id: str, phase: str) -> Dict[str, Any]:
+        """批准一个阶段并自动推进到下一阶段。"""
+        self._pair(item_id)
+        item = self._store.approve_spec_phase(item_id, phase)
+        return {"item": _item_json(item)}
+
+    @_endpoint(validation_field="spec_phase")
+    def set_work_item_spec_phase(self, item_id: str, spec_phase: str) -> Dict[str, Any]:
+        """直接设置工单的 Spec 阶段（切换 Spec 模式 / 快速模式）。"""
+        self._pair(item_id)
+        item = self._store.set_spec_phase(item_id, spec_phase)
+        return {"item": _item_json(item)}
 
     # ── 迭代（P1-R01） ──────────────────────────────────────
 
@@ -1214,6 +1282,7 @@ class Api:
             type=fields.get("type") or "requirement",
             iteration_id=fields.get("iteration_id", ""),
             parent_id=fields.get("parent_id", ""),
+            spec_phase=fields.get("spec_phase", "requirements"),
         )
         return {"item": _item_json(item), "created": True}
 
@@ -1748,6 +1817,8 @@ class Api:
         text = (prompt or "").strip() or aicoder.build_prompt(item)
         if self._background:
             self._coding.start()
+        # 启动前再对一次并发上限：设置可能在应用运行期间被改过
+        self._sync_coding_limits()
         result = self._coding.start_task(
             item.id, tool_key, text, workspace_path=target, view_mode=view_mode
         )

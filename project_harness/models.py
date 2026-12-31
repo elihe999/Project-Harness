@@ -33,6 +33,23 @@ DEFAULT_STATUS_LABELS = {
     "cancelled": "已取消",
 }
 
+# ── Spec 分阶段工作流 ──────────────────────────────────────
+# 工单可选走四阶段 Spec 闭环：需求澄清 → 设计文档 → 实现计划 → 执行。
+# 存量工单 spec_phase 默认 execution（跳过 Spec，直接执行）；新建工单默认 requirements。
+# 阶段门禁：design/plan 未批准时不能开始执行。
+SPEC_PHASES = ("requirements", "design", "plan", "execution", "done")
+SPEC_PHASE_LABELS = {
+    "requirements": "需求澄清",
+    "design": "设计文档",
+    "plan": "实现计划",
+    "execution": "执行",
+    "done": "已完成",
+}
+# 阶段顺序：用于进度条与门禁判断（done 是终态，不参与流转）
+SPEC_PHASE_ORDER = ("requirements", "design", "plan", "execution")
+# 新建工单默认走的阶段
+DEFAULT_SPEC_PHASE = "requirements"
+
 
 @dataclass
 class StatusDef:
@@ -234,6 +251,7 @@ class WorkItem:
     iteration_id: str = ""
     parent_id: str = ""
     prompt_template_id: str = ""
+    spec_phase: str = DEFAULT_SPEC_PHASE
     deleted_at: str = ""
     status_label: str = ""
     status_role: str = ""
@@ -258,6 +276,17 @@ class WorkItem:
     @property
     def priority_label(self) -> str:
         return PRIORITY_LABELS.get(self.priority, self.priority)
+
+    @property
+    def spec_phase_label(self) -> str:
+        return SPEC_PHASE_LABELS.get(self.spec_phase, self.spec_phase)
+
+    @property
+    def spec_phase_index(self) -> int:
+        """当前阶段在 SPEC_PHASE_ORDER 里的序号（0-3）；done 返回 4。"""
+        if self.spec_phase == "done":
+            return 4
+        return SPEC_PHASE_ORDER.index(self.spec_phase) if self.spec_phase in SPEC_PHASE_ORDER else 3
 
     @property
     def detail_titles(self) -> Tuple[str, str]:

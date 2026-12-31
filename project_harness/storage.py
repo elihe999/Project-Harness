@@ -55,6 +55,8 @@ from .models import (
     LINK_RELATIONS,
     PRIORITIES,
     PROJECT_STATUSES,
+    SPEC_PHASE_LABELS,
+    SPEC_PHASES,
     TEST_CASE_STATUSES,
     TEST_PLAN_STATUSES,
     TEST_RESULTS,
@@ -168,6 +170,7 @@ _WORK_ITEMS_TABLE = """CREATE TABLE IF NOT EXISTS work_items (
     updated_at  TEXT NOT NULL,
     deleted_at  TEXT NOT NULL DEFAULT '',
     prompt_template_id TEXT NOT NULL DEFAULT '',
+    spec_phase  TEXT NOT NULL DEFAULT 'requirements',
     UNIQUE (project_id, type, number)
 )"""
 
@@ -502,11 +505,16 @@ _GLOBAL_PROMPT_DEFAULTS = (
     ("bug", "缺陷默认", export.DEFAULT_BUG_PROMPT),
 )
 
-# 新建项目时自动灌入的两条内置提示词：(显示名, 默认正文, 对应的工单类型 key)。
+# 新建项目时自动灌入的内置提示词：(显示名, 默认正文, 对应的工单类型 key)。
 # 类型 key 只用于「工单没显式选用时按类型回退」，不是强绑定；正文优先取全局默认（可在侧栏改）。
+# Spec 提示词不绑定工单类型，type_key 传空串。
 _BUILTIN_PROMPT_TEMPLATES = (
     ("需求默认", export.DEFAULT_REQUIREMENT_PROMPT, "requirement"),
     ("缺陷默认", export.DEFAULT_BUG_PROMPT, "bug"),
+    ("Spec需求澄清", export.SPEC_REQUIREMENTS_PROMPT, ""),
+    ("Spec设计文档", export.SPEC_DESIGN_PROMPT, ""),
+    ("Spec实现计划", export.SPEC_PLAN_PROMPT, ""),
+    ("Spec任务执行", export.SPEC_EXECUTION_PROMPT, ""),
 )
 
 
@@ -569,6 +577,25 @@ _CODING_TASKS_INDEXES = (
     "CREATE INDEX IF NOT EXISTS idx_coding_tasks_status ON coding_tasks(status, created_at)",
 )
 
+# Spec 分阶段文档：一条工单最多三行（requirements / design / plan），content 存阶段文档正文。
+# status 为 draft（待批准）或 approved（已批准）；approved_at 记录批准时间。
+# work_items.spec_phase 是当前所处阶段，spec_phases 存各阶段文档正文与批准状态。
+_SPEC_PHASES_TABLE = """CREATE TABLE IF NOT EXISTS spec_phases (
+    id          TEXT PRIMARY KEY,
+    item_id     TEXT NOT NULL REFERENCES work_items(id) ON DELETE CASCADE,
+    phase       TEXT NOT NULL,
+    content     TEXT NOT NULL DEFAULT '',
+    status      TEXT NOT NULL DEFAULT 'draft',
+    approved_at TEXT NOT NULL DEFAULT '',
+    created_at  TEXT NOT NULL DEFAULT '',
+    updated_at  TEXT NOT NULL DEFAULT '',
+    UNIQUE (item_id, phase)
+)"""
+
+_SPEC_PHASES_INDEX = (
+    "CREATE INDEX IF NOT EXISTS idx_spec_phases_item ON spec_phases(item_id)"
+)
+
 # 任务输出的追加式日志写成数据库旁的文本文件：<库目录>/logs/<库名>/coding_tasks/<task_id>.log。
 # 不放进业务项目目录（不污染 git、不依赖项目路径是否还在）；库里只存 log_path、log_size
 # 与 log_dropped（超出上限时从开头裁掉的字节数）。读回放用字节游标做增量。
@@ -615,6 +642,8 @@ _SCHEMA = "\n".join(
         *_CANVASES_INDEX,
         _CODING_TASKS_TABLE,
         *_CODING_TASKS_INDEXES,
+        _SPEC_PHASES_TABLE,
+        _SPEC_PHASES_INDEX,
     )
 )
 
@@ -631,7 +660,7 @@ _ITEM_SELECT = (
 
 _PROJECT_FIELDS = ("name", "description", "status", "path")
 # 工单创建之后还能修改的字段。type 不在其中：一条工单属于哪种类型，创建时就定下了
-_ITEM_FIELDS = ("title", "description", "outcome", "status", "priority", "start_at", "end_at", "iteration_id", "parent_id")
+_ITEM_FIELDS = ("title", "description", "outcome", "status", "priority", "start_at", "end_at", "iteration_id", "parent_id", "spec_phase")
 # 工单类型能改的字段（key / builtin / position 由程序维护）
 _TYPE_FIELDS = ("name", "prefix", "detail_title", "extra_title", "color")
 # 项目状态能改的字段（key / project_id / builtin / position 由程序维护）
@@ -679,10 +708,16 @@ SETTINGS = {
     "app_name": None,  # 侧栏与窗口标题显示的名称（空＝project-harness）
     "app_icon": None,  # 应用图标，data URL（空＝内置标记）
     "terminal_theme": None,  # 内嵌终端的字体与配色（JSON；空＝内置默认深色）
+    "coding_max_running": None,  # 同时运行的编码任务数（整数 1–8；空＝默认 2）
 }
 
 _DETAIL_WIDTH_MIN = 360
 _DETAIL_WIDTH_MAX = 720
+
+# 同时运行的编码任务数：默认 2，最多 8（再多机器也跑不动，也没必要）
+CODING_MAX_RUNNING_DEFAULT = 2
+CODING_MAX_RUNNING_MIN = 1
+CODING_MAX_RUNNING_MAX = 8
 
 # 应用名称：只允许中英文、数字、空格与少量标点。白名单本身就把引号、分号、尖括号、
 # 注释符等 SQL / HTML 注入会用到的字符挡在外面；SQL 仍全部走参数化查询，这是第二道保险。
@@ -1005,6 +1040,18 @@ def _validate_setting(key: str, value) -> str:
                 field="detail_width",
             )
         return str(width)
+    if key == "coding_max_running":
+        if not text:
+            return ""
+        if not re.fullmatch(r"[0-9]+", text):
+            raise ValidationError("同时运行的任务数必须是整数", field="coding_max_running")
+        count = int(text)
+        if not (CODING_MAX_RUNNING_MIN <= count <= CODING_MAX_RUNNING_MAX):
+            raise ValidationError(
+                f"同时运行的任务数需在 {CODING_MAX_RUNNING_MIN}–{CODING_MAX_RUNNING_MAX} 之间",
+                field="coding_max_running",
+            )
+        return str(count)
     allowed = SETTINGS[key]
     if allowed is not None and text and text not in allowed:
         raise ValidationError(f"设置项 {key} 的取值无效：{text!r}")
@@ -1433,6 +1480,7 @@ class Store:
             self._migrate_prompt_templates_builtin()
             self._migrate_project_variables()
             self._migrate_work_item_prompt_template()
+            self._migrate_work_item_spec_phase()
             self._migrate_project_prompt_path()
             self._migrate_item_type_color()
             self._migrate_automation_voice_notify()
@@ -1875,6 +1923,20 @@ class Store:
             self._conn.execute(
                 "ALTER TABLE work_items ADD COLUMN prompt_template_id TEXT NOT NULL DEFAULT ''"
             )
+
+    def _migrate_work_item_spec_phase(self) -> None:
+        """给旧库补上 work_items.spec_phase（Spec 当前阶段）；已有列就跳过。
+
+        存量工单设为 execution（跳过 Spec，直接执行），保持向后兼容；
+        新建库时 _WORK_ITEMS_TABLE 默认 'requirements'，新建工单走完整 Spec 流程。
+        """
+        columns = {item["name"] for item in self._conn.execute("PRAGMA table_info(work_items)")}
+        if columns and "spec_phase" not in columns:
+            self._conn.execute(
+                "ALTER TABLE work_items ADD COLUMN spec_phase TEXT NOT NULL DEFAULT 'requirements'"
+            )
+            # 存量工单跳过 Spec，直接进入执行阶段
+            self._conn.execute("UPDATE work_items SET spec_phase = 'execution' WHERE spec_phase = 'requirements'")
 
     # ── 项目提示词池 ────────────────────────────────────────
 
@@ -2524,11 +2586,13 @@ class Store:
         iteration_id="",
         parent_id="",
         source: Optional[dict] = None,
+        spec_phase: str = DEFAULT_SPEC_PHASE,
     ) -> WorkItem:
         """新建一条工单：type 是 item_types 里的键（需求 / 缺陷 / 自定义类型）。
 
         传入 source（来自 bridge 的禅道来源信息）时，工单与来源记录在同一个显式事务里
         写入，任一失败整体回滚，保证不会留下没有来源的半成品同步工单。
+        spec_phase 是 Spec 当前阶段，默认 requirements（新建工单走完整 Spec 流程）。
         """
         fields: Dict[str, object] = {
             "title": title,
@@ -2549,15 +2613,18 @@ class Store:
         iteration_value = _clean(iteration_id)
         parent_value = _clean(parent_id)
         self._check_planning_refs(project_id, iteration_value, parent_value)
+        spec_phase_value = _clean(spec_phase) or DEFAULT_SPEC_PHASE
+        if spec_phase_value not in SPEC_PHASES:
+            raise ValidationError("Spec 阶段不合法", field="spec_phase")
         item_id = uuid.uuid4().hex
         now = _now()
         # 编号在“项目 + 类型”内取 MAX(number) + 1，由单条语句完成，天然原子
         insert_item = (
             "INSERT INTO work_items "
             "(id, project_id, type, number, title, description, outcome, status, priority, "
-            "start_at, end_at, created_at, updated_at, iteration_id, parent_id) "
+            "start_at, end_at, created_at, updated_at, iteration_id, parent_id, spec_phase) "
             "VALUES (?, ?, ?, (SELECT COALESCE(MAX(number), 0) + 1 FROM work_items "
-            "WHERE project_id = ? AND type = ?), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+            "WHERE project_id = ? AND type = ?), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
         )
         item_params = (
             item_id,
@@ -2576,6 +2643,7 @@ class Store:
             now,
             iteration_value,
             parent_value,
+            spec_phase_value,
         )
         if source is None:
             self._conn.execute(insert_item, item_params)
@@ -2706,6 +2774,11 @@ class Store:
         """
         self._check_fields("工单", fields, _ITEM_FIELDS)
         _validate_item(fields)
+        if "spec_phase" in fields:
+            phase = _clean(fields["spec_phase"])
+            if phase not in SPEC_PHASES:
+                raise ValidationError("Spec 阶段不合法", field="spec_phase")
+            fields["spec_phase"] = phase
         current = self.get_work_item(item_id)
         if "status" in fields:
             fields["status"] = self._check_status(current.project_id, fields["status"])
@@ -2738,6 +2811,100 @@ class Store:
             "UPDATE work_items SET deleted_at = ?, updated_at = ? WHERE id = ?",
             (now, now, item_id),
         )
+
+    # ── Spec 分阶段 ──────────────────────────────────────────
+
+    @staticmethod
+    def _spec_phase_json(row) -> Dict[str, object]:
+        return {
+            "id": row["id"],
+            "item_id": row["item_id"],
+            "phase": row["phase"],
+            "content": row["content"],
+            "status": row["status"],
+            "approved_at": row["approved_at"],
+            "created_at": row["created_at"],
+            "updated_at": row["updated_at"],
+        }
+
+    @_synchronized
+    def get_spec_phases(self, item_id: str) -> List[Dict[str, object]]:
+        """取一条工单的所有 Spec 阶段文档（requirements / design / plan），按阶段顺序。"""
+        rows = self._conn.execute(
+            "SELECT * FROM spec_phases WHERE item_id = ? "
+            "ORDER BY CASE phase WHEN 'requirements' THEN 0 WHEN 'design' THEN 1 "
+            "WHEN 'plan' THEN 2 ELSE 3 END",
+            (item_id,),
+        ).fetchall()
+        return [self._spec_phase_json(row) for row in rows]
+
+    @_synchronized
+    def save_spec_phase(self, item_id: str, phase: str, content: str) -> Dict[str, object]:
+        """保存或更新一条阶段文档正文；phase 必须是 requirements / design / plan 之一。"""
+        if phase not in ("requirements", "design", "plan"):
+            raise ValidationError("阶段只能是 requirements / design / plan", field="phase")
+        item = self.get_work_item(item_id)  # 校验工单存在
+        now = _now()
+        existing = self._conn.execute(
+            "SELECT id FROM spec_phases WHERE item_id = ? AND phase = ?", (item_id, phase)
+        ).fetchone()
+        if existing:
+            self._conn.execute(
+                "UPDATE spec_phases SET content = ?, updated_at = ? WHERE id = ?",
+                (content, now, existing["id"]),
+            )
+            row_id = existing["id"]
+        else:
+            row_id = uuid.uuid4().hex
+            self._conn.execute(
+                "INSERT INTO spec_phases (id, item_id, phase, content, status, approved_at, "
+                "created_at, updated_at) VALUES (?, ?, ?, ?, 'draft', '', ?, ?)",
+                (row_id, item_id, phase, content, now, now),
+            )
+        row = self._conn.execute(
+            "SELECT * FROM spec_phases WHERE id = ?", (row_id,)
+        ).fetchone()
+        return self._spec_phase_json(row)
+
+    @_synchronized
+    def approve_spec_phase(self, item_id: str, phase: str) -> WorkItem:
+        """批准一个阶段并自动推进 spec_phase 到下一阶段。
+
+        批准 requirements → 推进到 design；批准 design → 推进到 plan；
+        批准 plan → 推进到 execution（解锁开始开发）。
+        """
+        if phase not in ("requirements", "design", "plan"):
+            raise ValidationError("只能批准 requirements / design / plan 阶段", field="phase")
+        item = self.get_work_item(item_id)
+        now = _now()
+        row = self._conn.execute(
+            "SELECT * FROM spec_phases WHERE item_id = ? AND phase = ?", (item_id, phase)
+        ).fetchone()
+        if row is None:
+            raise NotFoundError("该阶段文档还不存在，请先保存")
+        if row["status"] == "approved":
+            raise ValidationError("该阶段已批准")
+        self._conn.execute(
+            "UPDATE spec_phases SET status = 'approved', approved_at = ?, updated_at = ? WHERE id = ?",
+            (now, now, row["id"]),
+        )
+        next_phase = {"requirements": "design", "design": "plan", "plan": "execution"}[phase]
+        self._conn.execute(
+            "UPDATE work_items SET spec_phase = ?, updated_at = ? WHERE id = ?",
+            (next_phase, now, item_id),
+        )
+        return self.get_work_item(item_id)
+
+    @_synchronized
+    def set_spec_phase(self, item_id: str, phase: str) -> WorkItem:
+        """直接设置工单的 Spec 阶段（用于切换 Spec 模式 / 快速模式）。"""
+        if phase not in SPEC_PHASES:
+            raise ValidationError("Spec 阶段不合法", field="spec_phase")
+        self._conn.execute(
+            "UPDATE work_items SET spec_phase = ?, updated_at = ? WHERE id = ?",
+            (phase, _now(), item_id),
+        )
+        return self.get_work_item(item_id)
 
     @_synchronized
     def list_deleted_work_items(self, project_id: str) -> List[WorkItem]:

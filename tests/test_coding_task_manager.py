@@ -237,6 +237,53 @@ class QueueTestCase(ManagerTestCase):
         self.assertEqual(self.store.get_coding_task(first["task"].id).status, "succeeded")
 
 
+class MaxRunningTestCase(ManagerTestCase):
+    """全局并发上限可配置：设置改了立刻生效，调小不打断在跑的任务。"""
+
+    def test_set_max_running_changes_the_cap(self):
+        manager = self.make_manager(max_running=2)
+        self.assertEqual(manager.max_running, 2)
+        self.assertEqual(manager.set_max_running(4), 4)
+        self.assertEqual(manager.max_running, 4)
+        self.assertEqual(manager.set_max_running(0), 1)  # 至少留一个位置
+
+    def test_lower_cap_queues_new_tasks_but_keeps_running_ones(self):
+        manager = self.make_manager(max_running=3)
+        spaces = []
+        for index in range(3):
+            folder = self.tmp / f"space{index}"
+            folder.mkdir()
+            spaces.append(folder)
+        items = [self.new_item(f"工单{i}") for i in range(3)]
+        running = [
+            self.start(item=item, ws=folder)
+            for item, folder in zip(items, spaces)
+        ]
+        self.assertEqual([r["queued"] for r in running], [False, False, False])
+        self.assertEqual(len(self.sessions), 3)
+
+        # 调到 1：已经在跑的三条照旧跑完，新来的只能排队
+        manager.set_max_running(1)
+        fourth = self.tmp / "space3"
+        fourth.mkdir()
+        queued = self.start(item=self.new_item("后来的"), ws=fourth)
+        self.assertTrue(queued["queued"])
+        self.assertEqual(queued["task"].status, "queued")
+        self.assertEqual(len(self.sessions), 3)
+
+        # 调回 2：还有两条在跑，仍然占满位置，排队的那条继续等
+        manager.set_max_running(2)
+        self.sessions[0].finish(0)
+        self.manager.tick()
+        self.assertEqual(self.store.get_coding_task(queued["task"].id).status, "queued")
+
+        # 再空出一个位置，排队的那条接上
+        self.sessions[1].finish(0)
+        self.manager.tick()
+        self.assertEqual(self.store.get_coding_task(queued["task"].id).status, "running")
+        self.assertEqual(len(self.sessions), 4)
+
+
 class LogTestCase(ManagerTestCase):
     def test_log_appends_and_cursor_reads_incrementally(self):
         self.make_manager()
